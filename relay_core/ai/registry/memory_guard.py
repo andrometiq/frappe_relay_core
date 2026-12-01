@@ -1,7 +1,9 @@
 """Memory guards of code mode scripts. Every value a script makes is at most MAX_SIZE items or characters and all the
 values it makes count against MAX_TOTAL, so a script cannot fill a web worker's memory. Operations that multiply a
-size (`*`, `**`, `<<`, `ljust`, `join`, `replace`, `%` formatting) are checked before they run; copies and joins of
+size (`*`, `**`, `<<`, `join`, `replace`, `%` formatting) are checked before they run or, like `ljust` and
+`to_bytes`, refused; copies and joins of
 values that already exist are counted after."""
+import datetime
 import json
 import operator
 from collections.abc import Callable
@@ -14,9 +16,11 @@ MAX_TOTAL = 1_000_000
 MAX_INT_BITS = 100_000
 SIZED = (str, bytes, list, tuple, dict, set, frozenset)
 SCALARS = (str, bytes, int, float, bool, type(None))
+CONTAINERS = (list, tuple, dict, set, frozenset)
 TEXT = (str, bytes)
-# Text methods whose result size is an argument, not the text size.
-BLOCKED_TEXT_METHODS = frozenset({'ljust', 'rjust', 'center', 'zfill', 'expandtabs', 'translate', 'maketrans'})
+# Methods whose result size is an argument, not the target size, and `mro`, which reaches BaseException and object.
+BLOCKED_ATTRIBUTES = frozenset({'ljust', 'rjust', 'center', 'zfill', 'expandtabs', 'translate', 'maketrans', 'to_bytes',
+                                'mro'})
 # Methods that hand back a value the script already holds.
 NOT_NEW = frozenset({'get', 'pop', 'popitem', 'setdefault'})
 OPERATORS = {'+': operator.add, '-': operator.sub, '*': operator.mul, '/': operator.truediv, '//': operator.floordiv,
@@ -28,16 +32,41 @@ def size(value) -> int:
     return len(value) if isinstance(value, SIZED) else 0
 
 
+def describe(value) -> str:
+    """The text of a value that is neither plain nor a container: dates and guarded callables as themselves, anything
+    else (exceptions, iterators, namespaces) by type name only, so no nested value or address shows."""
+    return str(value) if isinstance(value, (datetime.date, datetime.timedelta, Guarded)) else f'<{type(value).__name__}>'
+
+
 def render(value, limit: int) -> str:
     """JSON text of `value`, built in pieces and refused past `limit` characters, so shared nested values cannot
-    expand into a huge text. Unknown objects become their str()."""
+    expand into a huge text."""
     pieces, length = [], 0
-    for piece in json.JSONEncoder(default=str).iterencode(value):
+    for piece in json.JSONEncoder(default=describe).iterencode(value):
         length += len(piece)
         if length > limit:
             raise OverflowError(limit)
         pieces.append(piece)
     return ''.join(pieces)
+
+
+class Guarded:
+    """A callable a script holds: its own checks run on each call and its repr shows no internals."""
+    __slots__ = ()
+
+
+class Method(Guarded):
+    """A method of a script value, called through MemoryGuard.call_method."""
+    __slots__ = ('_guard', '_target', '_name', '_method')
+
+    def __init__(self, guard, target, name: str, method: Callable):
+        self._guard, self._target, self._name, self._method = guard, target, name, method
+
+    def __call__(self, *args, **kwargs):
+        return self._guard.call_method(self._target, self._name, self._method, args, kwargs)
+
+    def __repr__(self):
+        return f'<method {self._name}>'
 
 
 class MemoryGuard:
@@ -84,7 +113,9 @@ class MemoryGuard:
 
     def text(self, value):
         """A value inside an f-string: plain values as they are, others as bounded JSON text."""
-        if not isinstance(value, SCALARS):
+        if not isinstance(value, (*SCALARS, *CONTAINERS)):
+            value = describe(value)
+        elif not isinstance(value, SCALARS):
             try:
                 value = render(value, MAX_SIZE)
             except (OverflowError, ValueError):
@@ -96,12 +127,13 @@ class MemoryGuard:
         return self.charge(value) if isinstance(key, slice) else value
 
     def getattr(self, target, name, default=None):
-        value = _getattr_for_safe_exec(target, name, default)
-        if not isinstance(target, SIZED) or not callable(value):
-            return value
-        if isinstance(target, TEXT) and name in BLOCKED_TEXT_METHODS:
+        """Attributes by Frappe's script rules; every method, of any value, comes back counted."""
+        if name in BLOCKED_ATTRIBUTES:
             self.stop(f'{name} is not allowed')
-        return lambda *args, **kwargs: self.call_method(target, name, value, args, kwargs)
+        value = _getattr_for_safe_exec(target, name, default)
+        if not callable(value) or isinstance(value, (type, Guarded)):
+            return value
+        return Method(self, target, name, value)
 
     def call_method(self, target, name, method, args, kwargs):
         if isinstance(target, TEXT) and name == 'join' and args:

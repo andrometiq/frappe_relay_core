@@ -175,3 +175,37 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(run(code), {'names': 'SO-0-SO-1-SO-2-SO-3-SO-4-SO-X', 'total': '33.33', 'label': "'SO-0' 5",
                                      'parts': ['a', 'b'], 'top': 'SO-4', 'counts': {'all': 5}, 'pairs': {'a': 1},
                                      'unique': [1, 3]})
+
+
+class EscapeTests(unittest.TestCase):
+    def test_size_argument_methods_of_any_value_are_refused(self):
+        for code in ('result = (0).to_bytes(300_000_000, "big")', 'result = len((0).to_bytes)',
+                     'result = "a".center(10**9)'):
+            with self.subTest(code=code), self.assertRaisesRegex(CodeError, 'is not allowed'):
+                run(code)
+
+    def test_methods_of_every_value_are_counted(self):
+        code = 'big = list(range(9000))\nkeep = []\nfor index in range(200):\n    keep.append(big.copy())'
+        with self.assertRaisesRegex(CodeError, 'in total'):
+            run(code)
+        self.assertEqual(run('result = [datetime.date(2026, 1, 2).isoformat(), (255).bit_length()]'), ['2026-01-02', 8])
+
+    def test_mro_and_base_exceptions_end_as_code_errors(self):
+        with self.assertRaisesRegex(CodeError, 'mro is not allowed'):
+            run('raise ValueError.mro()[2]("x")')
+        with self.assertRaisesRegex(CodeError, 'mro is not allowed'):
+            run('result = datetime.date.mro()')
+        with self.assertRaisesRegex(CodeError, '^Code failed: BaseError: raised'):
+            sandbox.run('result = tools.escape()', {'escape': lambda arguments: (_ for _ in ()).throw(BaseError('raised'))},
+                        seconds=1, max_calls=1, max_chars=100)
+
+    def test_tools_and_methods_show_no_internals(self):
+        self.assertEqual(run('result = [f"{tools.orders}", str(tools.orders), str([1].append)]'),
+                         ['<tool orders>', '<tool orders>', '<method append>'])
+        self.assertEqual(run('a = [1]\nfor index in range(60):\n    a = [a, a]\ntools.x = a\n'
+                             'result = [f"{tools}", str(ValueError(a)), str(map(len, a)), str(datetime.date(2026, 1, 2))]'),
+                         ['<SimpleNamespace>', '<ValueError>', '<map>', '2026-01-02'])
+
+
+class BaseError(BaseException):
+    """A BaseException that is not the sandbox's own stop."""

@@ -15,7 +15,7 @@ from frappe.utils.safe_exec import FrappeTransformer, _write
 from RestrictedPython import compile_restricted
 from RestrictedPython.Guards import guarded_iter_unpack_sequence, guarded_unpack_sequence
 
-from relay_core.ai.registry.memory_guard import MemoryGuard, render
+from relay_core.ai.registry.memory_guard import Guarded, MemoryGuard, render
 
 FILENAME = '<relay-code>'
 MAX_STEPS = 200_000
@@ -90,7 +90,7 @@ def run(code: str, functions: dict[str, Callable[[dict], object]], *, seconds: f
     # Fresh namespaces per run: a script may reassign their attributes, never another run's.
     scope = {'__builtins__': {**BUILTINS, **memory.builtins()}, 'result': None,
              'datetime': types.SimpleNamespace(date=datetime.date, datetime=datetime.datetime, timedelta=datetime.timedelta),
-             'tools': types.SimpleNamespace(**{name: limits.wrap(function) for name, function in functions.items()}),
+             'tools': types.SimpleNamespace(**{name: limits.wrap(name, function) for name, function in functions.items()}),
              '_getattr_': memory.getattr, '_getitem_': memory.getitem, '_write_': _write, '_getiter_': iter,
              '_iter_unpack_sequence_': guarded_iter_unpack_sequence, '_unpack_sequence_': guarded_unpack_sequence,
              '_inplacevar_': memory.inplace, '_operate_': memory.operate, '_text_': memory.text,
@@ -101,9 +101,9 @@ def run(code: str, functions: dict[str, Callable[[dict], object]], *, seconds: f
         exec(program, scope)  # noqa: S102 - restricted bytecode with the minimal globals above
     except Stop:
         pass
-    except CodeError:
+    except (CodeError, KeyboardInterrupt, SystemExit):
         raise
-    except Exception as error:
+    except BaseException as error:  # Also a BaseException the script made itself; none leaves as a server error.
         raise CodeError(f'Code failed: {type(error).__name__}: {error}'[:500]) from None
     finally:
         sys.settrace(previous)
@@ -137,14 +137,29 @@ class Limits:
         self.check_time()
         return self.trace_line
 
-    def wrap(self, function: Callable[[dict], object]) -> Callable:
-        def call(**arguments):
-            self.check_time()
-            if self.stopped or self.calls >= self.max_calls:
-                self.stop(f'Code made more than {self.max_calls} tool calls')
-            self.calls += 1
-            return function(arguments)
-        return call
+    def wrap(self, name: str, function: Callable[[dict], object]) -> 'Tool':
+        return Tool(self, name, function)
+
+    def call(self, function: Callable[[dict], object], arguments: dict):
+        self.check_time()
+        if self.stopped or self.calls >= self.max_calls:
+            self.stop(f'Code made more than {self.max_calls} tool calls')
+        self.calls += 1
+        return function(arguments)
+
+
+class Tool(Guarded):
+    """`tools.<name>` of a script: keyword arguments only, within the run's limits."""
+    __slots__ = ('_limits', '_name', '_function')
+
+    def __init__(self, limits: Limits, name: str, function: Callable[[dict], object]):
+        self._limits, self._name, self._function = limits, name, function
+
+    def __call__(self, **arguments):
+        return self._limits.call(self._function, arguments)
+
+    def __repr__(self):
+        return f'<tool {self._name}>'
 
 
 def as_data(value, max_chars: int):
