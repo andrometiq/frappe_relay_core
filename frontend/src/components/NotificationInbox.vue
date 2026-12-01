@@ -46,8 +46,10 @@ async function visit(row) {
     await coreApi("collaboration.mark_notification", { name: row.name }, true);
     row.is_read = 1;
     open.value = false;
-    window.location.hash =
-      "/messages?contact=" + encodeURIComponent(row.relay_contact) + "&notes=1";
+    // Feedback opens the message it is about; other notifications open the chat's notes.
+    window.location.hash = row.message
+      ? "/messages?message=" + encodeURIComponent(row.message)
+      : "/messages?contact=" + encodeURIComponent(row.relay_contact) + "&notes=1";
   } catch (e) {
     error.value = e.message;
   }

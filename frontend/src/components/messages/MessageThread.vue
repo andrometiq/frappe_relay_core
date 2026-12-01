@@ -10,6 +10,8 @@ import { useRealtimeRefresh } from "../../composables/useRealtimeRefresh";
 import MessageMenu from "./MessageMenu.vue";
 import ReactionPicker from "./ReactionPicker.vue";
 import MessageInfoDialog from "./MessageInfoDialog.vue";
+import MessageFeedback from "./MessageFeedback.vue";
+import { canGiveFeedback } from "../../services/messageFeedback";
 import { useMobileLayout } from "../../composables/useMobileLayout";
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, inject } from "vue";
 import { Avatar, Button, FeatherIcon } from "@relay/ui";
@@ -148,6 +150,8 @@ const viewport = ref(null), content = ref(null);
 // Before the newest page is loaded, the reader keeps their message while newer pages append below it.
 const scroll = createScrollHold(() => viewport.value, () => !props.newer);
 const reactionTarget = ref(null);
+// The message whose feedback box is open; one at a time.
+const feedbackTarget = ref(null);
 // One menu for the whole thread: a menu per bubble made every older page slow to draw.
 const isMobile = useMobileLayout();
 const menu = ref(null);
@@ -320,6 +324,8 @@ function actions(message) {
         icon: "bookmark",
         onClick: () => emit("ticket", message),
       });
+  if (canGiveFeedback(message))
+    items.push({ label: "Feedback", icon: "message-circle", onClick: () => { feedbackTarget.value = message.name; } });
   return items.map((item) => ({ ...item, disabled: props.busy }));
 }
 </script>
@@ -347,7 +353,7 @@ function actions(message) {
     <div ref="content" class="message-thread-content">
     <!-- A row re-renders only when one of these changes, so a page load leaves the rest of a long thread alone. -->
     <template v-for="message in threadRows" :key="message.name"
-      v-memo="[starts.has(message.name), selecting, selection.includes(message.name), fresh.has(message.name), message, message.status, message.error, message.action, busy, message.name === anchor, reactionTarget === message.name, menu?.message.name === message.name, readersByMessage[message.name], quoted(message), showChannel, contactName, capabilities, dividers.get(message.name), message.name === unread, numberTags[message.name], message._pending, message.direction, message.reactions, message.sends, message.note, message.contact_label, message.sender, message.provider_context, message.delivery_error, message.emailRequest, message.edited_at, isMobile, reasonShown === message.name]">
+      v-memo="[starts.has(message.name), selecting, selection.includes(message.name), fresh.has(message.name), message, message.status, message.error, message.action, busy, message.name === anchor, reactionTarget === message.name, feedbackTarget === message.name, menu?.message.name === message.name, readersByMessage[message.name], quoted(message), showChannel, contactName, capabilities, dividers.get(message.name), message.name === unread, numberTags[message.name], message._pending, message.direction, message.reactions, message.sends, message.note, message.contact_label, message.sender, message.provider_context, message.delivery_error, message.emailRequest, message.edited_at, isMobile, reasonShown === message.name]">
       <div v-if="dividers.has(message.name)" class="message-date-divider">
         <span>{{ dividers.get(message.name) }}</span>
       </div>
@@ -470,6 +476,8 @@ function actions(message) {
         <div v-if="reactionLabels(message.reactions).length" class="message-reactions" aria-label="Reactions">
           <span v-for="reaction in reactionLabels(message.reactions)" :key="reaction" class="message-reaction">{{ reaction }}</span>
         </div>
+        <MessageFeedback v-if="message.feedback?.length || feedbackTarget === message.name" :message="message"
+          :open="feedbackTarget === message.name" @close="feedbackTarget = null" />
         <ReadByBubble v-if="!message._pending && readersByMessage[message.name]?.length" :message="message.name" :readers="readersByMessage[message.name]" />
       </article>
     </template>
