@@ -211,7 +211,8 @@ def normalize(kind, detail, *, provider, body='', errors=None):
         selected=detail.get('button_reply') or detail.get('list_reply')
         if isinstance(selected,dict):
             return {'kind':'text','text':text(selected.get('title') or selected.get('id') or 'Selection received',1000),
-                    'selection_id':text(selected.get('id') or '',1000)}
+                    'selection_id':text(selected.get('id') or '',1000),
+                    'selection_type':'button_reply' if detail.get('button_reply') else 'list_reply'}
         permission=detail.get('call_permission_reply')
         if isinstance(permission,dict):
             return {'kind':'text','text':'Call permission: '+text(permission.get('response') or 'Response received',100)}

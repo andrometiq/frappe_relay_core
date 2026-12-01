@@ -63,6 +63,17 @@ class HandOverTests(unittest.TestCase):
         self.assertEqual((body['text'], body['transcript'], body['transcript_status'], body['business'], body['contact_name'],
                           body['has_media']), ('Send the bill', 'Send the bill', '', None, 'Asha', False))
 
+    def test_a_tapped_choice_carries_its_id_and_type_and_other_messages_do_not(self):
+        self.frappe.db.get_value.side_effect = None
+        self.frappe.db.get_value.return_value = 'Asha'
+        tap = json.dumps({'kind': 'text', 'text': 'Size M', 'selection_id': 'size-m', 'selection_type': 'button_reply'})
+        old_tap = json.dumps({'kind': 'text', 'text': 'Size M', 'selection_id': 'size-m'})
+        with patch.object(hand_over, 'get_system_timezone', return_value='UTC'):
+            bodies = [hand_over.payload(message(message_data=data)) for data in (tap, old_tap, None)]
+        self.assertEqual([(body.get('selection_id'), body.get('selection_type')) for body in bodies],
+                         [('size-m', 'button_reply'), ('size-m', 'interactive'), (None, None)])
+        self.assertNotIn('selection_id', bodies[2])
+
     def test_only_real_customer_messages_go_while_ai_features_are_on(self):
         self.assertTrue(hand_over.handles(message()))
         for doc in (message(direction='Outgoing'), message(legacy_source='old'), message(message_type='system'),

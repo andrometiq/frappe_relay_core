@@ -129,7 +129,8 @@ class InboundPollTests(unittest.TestCase):
                    'interactive': {'type': 'button_reply', 'button_reply': {'id': 'poll-2', 'title': 'Blue'}}}
         row, = projection.extract_messages({'entry': [{'changes': [{'value': {'messages': [message]}}]}]})
         self.assertEqual(row['provider_context']['reply_to_message_id'], 'wamid.poll')
-        self.assertEqual(row['message_data'], {'kind': 'text', 'text': 'Blue', 'selection_id': 'poll-2'})
+        self.assertEqual(row['message_data'], {'kind': 'text', 'text': 'Blue', 'selection_id': 'poll-2',
+                                               'selection_type': 'button_reply'})
 
 
 if __name__ == '__main__':

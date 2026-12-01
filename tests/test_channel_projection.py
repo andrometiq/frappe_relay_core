@@ -156,6 +156,7 @@ class WhatsAppWebhookShapeTests(unittest.TestCase):
         row, = self.row({'from': '16505551234', 'type': 'interactive', 'interactive': {'type': 'list_reply',
             'list_reply': {'id': 'priority_express', 'title': 'Priority Mail Express', 'description': 'Next Day to 2 Days'}}})
         self.assertEqual(row['message_data']['text'], 'Priority Mail Express')
+        self.assertEqual((row['message_data']['selection_id'], row['message_data']['selection_type']), ('priority_express', 'list_reply'))
 
     def test_system_messages_are_notes_on_the_old_identity(self):
         from relay_core.message_types import preview

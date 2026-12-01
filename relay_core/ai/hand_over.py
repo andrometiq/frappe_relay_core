@@ -158,10 +158,17 @@ def utc_stamp(value) -> str:
     return local.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def has_media(doc) -> bool:
+def message_data(doc) -> dict:
     data = doc.get('message_data')
     data = json.loads(data) if isinstance(data, str) and data else data
-    return bool(isinstance(data, dict) and data.get('media'))
+    return data if isinstance(data, dict) else {}
+
+
+def selection(data: dict) -> dict:
+    """The tapped choice of a button or list reply; absent for other messages."""
+    if not data.get('selection_id'):
+        return {}
+    return {'selection_id': data['selection_id'], 'selection_type': data.get('selection_type') or 'interactive'}
 
 
 def business(doc) -> dict | None:
@@ -174,12 +181,14 @@ def business(doc) -> dict | None:
 def payload(doc) -> dict:
     """The contract body. It carries no phone number, email address or secret."""
     name = frappe.db.get_value('Relay Contact', doc.relay_contact, 'display_name') or ''
+    data = message_data(doc)
     return {'version': 1, 'site': frappe.local.site, 'message_id': doc.name, 'chat': doc.relay_contact,
             'contact': doc.relay_contact, 'contact_name': '' if CONTACT_DETAIL.search(name) else name,
             'channel': frappe.db.get_value('Relay Channel', doc.channel, 'channel'),
             'text': doc.get('transcript') or doc.get('content') or '', 'transcript': doc.get('transcript') or '',
             'transcript_status': doc.get('transcript_status') or '', 'message_type': doc.get('message_type') or 'text',
-            'has_media': has_media(doc), 'business': business(doc), 'timestamp': utc_stamp(doc.get('sent_at') or doc.creation)}
+            'has_media': bool(data.get('media')), 'business': business(doc),
+            'timestamp': utc_stamp(doc.get('sent_at') or doc.creation), **selection(data)}
 
 
 def deliver(message: str) -> None:
