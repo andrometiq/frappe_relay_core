@@ -408,14 +408,17 @@ def action_permission(doc, user=None, permission_type=None):
     if not all(business):
         if not any(business) and payload.get('start') and doc.get('start_contact'):
             return unlinked_start(doc.start_contact, user)
-        # Only pre-snapshot, source-anchored actions can inherit ownership.
+        # A source-anchored action with no business: a pre-snapshot one inherits the source's record, and one whose
+        # snapshot says its chat had no record belongs to its sender while the source stays readable, as action_query
+        # lists it. A repeat of the sender's own send in such a chat reconciles instead of being refused.
         if any(business) or not doc.get('source_message'):
             return False
         try:
             source = frappe.get_doc('Relay Message', doc.source_message)
-            return bool(reference(source) and source.has_permission('read', user=user))
         except frappe.DoesNotExistError:
             return False
+        unlinked = 'business' in payload and not source.get('legacy_triage')
+        return bool((unlinked or reference(source)) and source.has_permission('read', user=user))
     try:
         return business[0] in allowed_types(user) and record_covered(*business, user)
     except frappe.DoesNotExistError:
