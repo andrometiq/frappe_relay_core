@@ -44,9 +44,9 @@ def is_bulk(row) -> bool:
 
 def authors(rows, found) -> dict:
     """{message name: {'kind', 'user', 'run', 'skill'}} of the outgoing rows a person or the Relay AI wrote. `found` is
-    message_display.origins of the rows. An AI run with a skill is the Relay AI; a user with the Relay AI Agent role
-    (an MCP agent) is AI too. Automation without a skill, flows, events, routing, automatic email, handoff notices,
-    Administrator's and system sends have no author."""
+    message_display.origins of the rows, which may be dicts or Documents. An AI run with a skill, also a flow's AI skill
+    step, is the Relay AI; a user with the Relay AI Agent role (an MCP agent) is AI too. Automation without a skill,
+    flow replies, events, routing, automatic email, handoff notices, Administrator's and system sends have no author."""
     runs = sorted({origin['run'] for origin in found.values() if origin['run']})
     skills = dict(frappe.get_all('Relay Automation Run', filters={'name': ['in', runs]}, fields=['name', 'skill'],
                                  as_list=True)) if runs else {}
@@ -54,14 +54,15 @@ def authors(rows, found) -> dict:
     agents = {user for user in users if AI_AGENT in frappe.get_roles(user)}
     result = {}
     for row in rows:
-        origin = found.get(row.get('name'))
+        name = row.get('name')
+        origin = found.get(name)
         if not origin or is_bulk(row):
             continue
         if origin['run'] and skills.get(origin['run']):
-            result[row['name']] = {'kind': 'AI', 'user': None, 'run': origin['run'], 'skill': skills[origin['run']]}
+            result[name] = {'kind': 'AI', 'user': None, 'run': origin['run'], 'skill': skills[origin['run']]}
         elif not origin['automatic'] and origin['user'] in users:
-            result[row['name']] = {'kind': 'AI' if origin['user'] in agents else 'Staff', 'user': origin['user'],
-                                   'run': None, 'skill': None}
+            result[name] = {'kind': 'AI' if origin['user'] in agents else 'Staff', 'user': origin['user'],
+                            'run': None, 'skill': None}
     return result
 
 
@@ -216,10 +217,10 @@ def recover():
         enqueue_transcript(name)
 
 
-@ai_features.when_enabled
 def transcribe(name):
     """The voice note's transcript, with the same transcriber as received voice notes. An AI reply's feedback without
-    text then learns from the transcript. A provider error fails at once; a lost job is retried by recover()."""
+    text then learns from the transcript. A provider error fails at once; a lost job is retried by recover(). With AI
+    features off the voice note is Unavailable."""
     actor = frappe.session.user
     frappe.set_user('Administrator')
     try:
@@ -227,7 +228,9 @@ def transcribe(name):
         if doc.transcript_status != 'Pending':
             return
         doc.transcript_attempts = (doc.transcript_attempts or 0) + 1
-        if doc.transcript_attempts > MAX_TRANSCRIPT_ATTEMPTS:
+        if not ai_features.is_enabled():
+            doc.transcript_status = 'Unavailable'
+        elif doc.transcript_attempts > MAX_TRANSCRIPT_ATTEMPTS:
             doc.transcript_status = 'Failed'
         else:
             doc.save(ignore_permissions=True)
@@ -267,19 +270,22 @@ def learn(doc):
     from relay_core.ai.fact_memory import MAX_LENGTH, feedback_fact
     content = ' '.join((doc.text or doc.transcript or '').split())[:MAX_LENGTH]
     doc.learn_reason = None
+    if not ai_features.is_enabled():
+        doc.learn_reason = 'AI features are off'
+        return
     if not content:
         if doc.transcript_status != 'Pending':
             doc.learn_reason = 'The feedback has no text or transcript to learn from'
         return
-    if not ai_features.is_enabled():
-        doc.learn_reason = 'AI features are off'
-        return
     doc.skill = doc.skill or fallback_skill(doc)
     business = {'business_doctype': doc.business_doctype, 'business_name': doc.business_name} if doc.business_name else None
     fact = feedback_fact(doc.skill, 'Business' if business else 'Skill', business, content)
+    shown = len(frappe.local.message_log)
     try:
         fact.insert(ignore_permissions=True)  # require_giver authorized the giver, as Relay AI Admin has no DocPerm.
     except frappe.ValidationError as error:
+        # The reason goes back as learn_reason, not as a server message on a request that saved the feedback.
+        del frappe.local.message_log[shown:]
         doc.learn_reason = str(error) or 'The fact could not be saved'
         return
     doc.memory = fact.name

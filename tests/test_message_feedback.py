@@ -19,6 +19,15 @@ def origin(user=None, automatic=False, run=None):
     return {'user': user, 'automatic': automatic, 'run': run}
 
 
+class Document:
+    """Like a Frappe Document: attributes and get(), but no item access."""
+    def __init__(self, **values):
+        self.__dict__.update(values)
+
+    def get(self, key, default=None):
+        return self.__dict__.get(key, default)
+
+
 def throw(message, exc=ValueError):
     raise exc(message)
 
@@ -30,10 +39,11 @@ class FeedbackCase(unittest.TestCase):
         self.f.ValidationError = type('ValidationError', (Exception,), {})
         self.f.parse_json = lambda value: __import__('json').loads(value)
         self.f.session.user = OWNER
+        self.f.local.message_log = []
         self.f.get_roles = Mock(side_effect=lambda user=None: [AI_AGENT] if user == MEERA else ['Relay Communication User'])
         self.inserted = []
         self.f.get_doc.side_effect = self.get_doc
-        self.runs = [('RUN-AI', 'Orders'), ('RUN-RULE', None)]
+        self.runs = [('RUN-AI', 'Orders'), ('RUN-RULE', None), ('RUN-FLOW-SKILL', 'Orders')]
         self.f.get_all.side_effect = self.get_all
         self.feedback_rows, self.files = [], []
         self.enterContext(patch.object(message_feedback, 'frappe', self.f))
@@ -60,8 +70,8 @@ class FeedbackCase(unittest.TestCase):
         return [fixtures.Doc(row) for row in self.files]
 
     def message(self, origin_value, **changes):
-        source = fixtures.Doc(dict(name=MSG, direction='Outgoing', relay_contact='RELAY-CON-0000000001', message_data={},
-                                   business_doctype='Customer', business_name='Kestrel Traders') | changes)
+        source = Document(**(dict(name=MSG, direction='Outgoing', relay_contact='RELAY-CON-0000000001', message_data='{}',
+                                  business_doctype='Customer', business_name='Kestrel Traders') | changes))
         self.enterContext(patch.object(message_feedback, 'readable_message', return_value=(source, None)))
         self.enterContext(patch('relay_core.message_display.origins', return_value={MSG: origin_value}))
         return source
@@ -70,16 +80,17 @@ class FeedbackCase(unittest.TestCase):
 class AuthorTests(FeedbackCase):
     def test_a_person_or_the_ai_writes_and_automatic_sends_have_no_author(self):
         rows = [{'name': name, 'direction': 'Outgoing', 'message_data': data} for name, data in (
-            ('staff', {}), ('ai', {}), ('rule', {}), ('agent', {}), ('flow', {}), ('admin', {}), ('notice', {}),
+            ('staff', {}), ('ai', {}), ('flow-ai', {}), ('rule', {}), ('agent', {}), ('flow', {}), ('admin', {}), ('notice', {}),
             ('template', {'kind': 'text', 'template': {'name': 'offer'}}), ('campaign', '{"campaign": "C1"}'))]
-        found = {'staff': origin(STAFF), 'ai': origin(None, True, 'RUN-AI'), 'rule': origin('Administrator', True, 'RUN-RULE'),
+        found = {'staff': origin(STAFF), 'ai': origin(None, True, 'RUN-AI'), 'flow-ai': origin(None, True, 'RUN-FLOW-SKILL'), 'rule': origin('Administrator', True, 'RUN-RULE'),
                  'agent': origin(MEERA), 'flow': origin(STAFF, True), 'admin': origin('Administrator'),
                  'notice': origin(STAFF, True), 'template': origin(STAFF), 'campaign': origin(None, True)}
         authors = message_feedback.authors(rows, found)
         self.assertEqual(authors['staff'], {'kind': 'Staff', 'user': STAFF, 'run': None, 'skill': None})
         self.assertEqual(authors['ai'], {'kind': 'AI', 'user': None, 'run': 'RUN-AI', 'skill': 'Orders'})
         self.assertEqual(authors['agent']['kind'], 'AI', 'An MCP agent with the Relay AI Agent role is the AI')
-        self.assertEqual(set(authors), {'staff', 'ai', 'agent'},
+        self.assertEqual(authors['flow-ai']['kind'], 'AI', "A flow's AI skill step replies through its own skill run")
+        self.assertEqual(set(authors), {'staff', 'ai', 'flow-ai', 'agent'},
                          'Rule automation, flows, notices, Administrator, templates and campaigns take no feedback')
 
     def test_rows_show_feedback_to_a_giver_and_to_the_author_only(self):
@@ -158,13 +169,19 @@ class AddTests(FeedbackCase):
 
     def test_a_full_memory_keeps_the_feedback_and_says_why_it_was_not_learned(self):
         self.message(origin(None, True, 'RUN-AI'), business_name=None)
+        self.f.local.message_log = ['earlier notice']
+
+        def full(**kwargs):
+            self.f.local.message_log.append('This skill has 100 active facts.')
+            raise self.f.ValidationError('This skill has 100 active facts.')
         fact = Mock()
-        fact.insert.side_effect = self.f.ValidationError('This skill has 100 active facts.')
+        fact.insert.side_effect = full
         with patch('relay_core.ai.fact_memory.feedback_fact', return_value=fact) as make, \
                 patch.object(message_feedback.ai_features, 'is_enabled', return_value=True):
             self.add()
         self.assertEqual(make.call_args.args[1:3], ('Skill', None), 'Without a business the fact is for the skill')
         self.assertEqual((self.inserted[0].memory, self.inserted[0].learn_reason), (None, 'This skill has 100 active facts.'))
+        self.assertEqual(self.f.local.message_log, ['earlier notice'], 'The saved request shows no error message')
 
     def test_ai_features_off_keeps_the_feedback_and_says_why(self):
         self.message(origin(None, True, 'RUN-AI'))
@@ -299,6 +316,13 @@ class TranscribeTests(FeedbackCase):
         self.assertEqual(transcribe.call_args.args[1:], (b'webm', 'audio/webm', (message_feedback.DOCTYPE, 'FBK-1')))
         self.assertEqual((self.doc.transcript, self.doc.transcript_status, self.doc.transcript_attempts), ('Say sir', 'Completed', 1))
         learn.assert_called_once_with(self.doc)
+
+    def test_with_ai_off_the_voice_note_is_unavailable_not_pending(self):
+        message_feedback.ai_features.is_enabled.return_value = False
+        with patch('relay_core.voice_transcripts.transcribe') as transcribe:
+            message_feedback.transcribe('FBK-1')
+        transcribe.assert_not_called()
+        self.assertEqual((self.doc.transcript_status, self.doc.learn_reason), ('Unavailable', 'AI features are off'))
 
     def test_a_provider_failure_marks_the_transcript_failed(self):
         with patch('relay_core.voice_transcripts.transcribe', side_effect=ValueError('Choose supported audio up to 4 MiB')), \
