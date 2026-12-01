@@ -72,7 +72,7 @@ ROWS = ('contact', 'business')
 
 @frappe.whitelist(methods=['GET'])
 def directory(query='', before=None, after=None, starred=0, folder='', mode='all', team=None, medium=None, since=None, channel=None,
-              channels=None, business_type=None, business_name=None, rows='contact', assigned=None):
+              channels=None, business_type=None, business_name=None, rows='contact', assigned=None, limit=None):
     """Filter before pagination and expose only accessible conversation previews.
 
     `since` returns only conversations active at or after that time, so a live client can update the changed rows.
@@ -80,6 +80,7 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
     `business_type` and `business_name` keep the chats of one business type or record; `none` keeps chats without one.
     Read keeps the chats without unread incoming messages for the session user; Unlinked keeps chats without a business record.
     `assigned='me'` keeps the chats assigned to the session user.
+    `limit` sets the rows of a `rows='business'` page, 1 to 100; it defaults to 30.
     A search matches every word of the name in any order, or a mobile number or email of the chat.
     `rows='business'` gives the Relay Chat rows: one per readable business record and one per chat whose messages name
     no record. Star, folder and team keep the rows whose last writer is such a chat. Its cursor is opaque and it pages
@@ -100,7 +101,7 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
         from relay_core import inbox_records
         return inbox_records.page(query=query, mode=mode, after=after, since=activity_time(since) if since else None,
                                   channels=channel_names, business_type=business_type, business_name=business_name,
-                                  contacts=chosen_contacts(starred, folder, team, assigned))
+                                  contacts=chosen_contacts(starred, folder, team, assigned), **({'limit': limit} if limit else {}))
     activity=Coalesce(contact.last_message_at,contact.creation)
     search=frappe.qb.get_query('Relay Contact',fields=['name','contact','display_name','last_message_at','creation'],filters={},
                                ignore_permissions=False,order_by='',limit=31)

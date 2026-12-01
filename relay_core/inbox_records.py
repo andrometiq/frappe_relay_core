@@ -7,6 +7,7 @@ import frappe
 from relay_core.relay_chats import CHAT, CONTACT
 
 PAGE = 30
+MAX_PAGE = 100
 MAX_WORDS = 5
 FIELDS = ['name', 'business_doctype', 'business_name', 'title', 'last_contact', 'last_message', 'last_message_preview',
           'last_message_at', 'last_channel', 'unread_count']
@@ -106,7 +107,7 @@ def encode_cursor(rows):
 def decode_cursor(value):
     try:
         at, names = json.loads(value)
-        if not isinstance(at, str) or not isinstance(names, list) or not 0 < len(names) <= PAGE + 1 \
+        if not isinstance(at, str) or not isinstance(names, list) or not 0 < len(names) <= MAX_PAGE + 1 \
                 or not all(isinstance(name, str) and len(name) <= 140 for name in names):
             raise ValueError
         return frappe.utils.get_datetime(at), names
@@ -114,8 +115,12 @@ def decode_cursor(value):
         frappe.throw('Invalid conversation cursor')
 
 
-def page(*, query='', mode='all', after=None, since=None, channels=None, business_type=None, business_name=None, contacts=None):
-    """One page of inbox rows, newest activity first, in one Relay Chat query under its permission query."""
+def page(*, query='', mode='all', after=None, since=None, channels=None, business_type=None, business_name=None, contacts=None, limit=PAGE):
+    """One page of inbox rows, newest activity first, in one Relay Chat query under its permission query. `limit` is 1 to MAX_PAGE rows."""
+    try:
+        size = min(max(int(limit), 1), MAX_PAGE)
+    except (TypeError, ValueError):
+        size = PAGE
     filters = scope_filters(mode, channels, business_type, business_name, contacts)
     if after:
         at, names = decode_cursor(after)
@@ -125,9 +130,9 @@ def page(*, query='', mode='all', after=None, since=None, channels=None, busines
     if query.strip():
         filters += search_filters(query)
     rows = frappe.get_list(CHAT, fields=FIELDS, filters=filters,
-                           order_by='last_message_at desc, name desc', limit_page_length=PAGE + 1)
-    more = len(rows) > PAGE
-    rows = rows[:PAGE]
+                           order_by='last_message_at desc, name desc', limit_page_length=size + 1)
+    more = len(rows) > size
+    rows = rows[:size]
     return {'items': items(rows), 'previous': None, 'next': {'after': encode_cursor(rows)} if more else None}
 
 

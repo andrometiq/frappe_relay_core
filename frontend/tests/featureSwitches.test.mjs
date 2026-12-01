@@ -18,7 +18,7 @@ test('Access replaces team controls and Settings is available to managers', asyn
 test('the inbox shows folder controls only while folders are on', async () => {
   const inbox = await read('components/messages/InboxDirectory.vue')
   assert.match(inbox, /<InboxFolders v-if="capabilities\.folders/)
-  assert.match(inbox, /v-if="capabilities\.folders && row\.folder/)
+  assert.match(await read('components/messages/InboxRow.vue'), /v-if="capabilities\.folders && row\.folder/)
   const actions = await read('components/messages/InboxRowActions.vue')
   assert.match(actions, /<MoveToFolderDialog v-if="capabilities\.folders"/)
   assert.match(actions, /rowActionKeys\(item, \{ folders: capabilities\.value\.folders/)
@@ -28,7 +28,7 @@ test('the inbox tabs come from TABS, rows carry no assignment control and Assign
   const inbox = await read('components/messages/InboxDirectory.vue')
   assert.match(inbox, /v-for="\[value, label, hint\] in TABS"/)
   assert.match(inbox, /:title="hint"/)
-  const rows = inbox.split('<TransitionGroup :name="animate ? \'inbox-row\' : \'inbox-row-still\'">')[1].split('</TransitionGroup>')[0]
+  const rows = inbox.split('<InboxRow v-for')[1].split('/>')[0]
   assert.doesNotMatch(rows, /assignment|assigned|Mine|Unassigned/i)
   const sidebar = await read('components/messages/InboxSidebar.vue')
   assert.match(sidebar, /mine: props\.counts\.mine/, 'The view count is the server count')

@@ -60,6 +60,13 @@ class InboxRecordTests(unittest.TestCase):
         sql = self.fake.qb.from_('Relay Contact').select('name').where(inbox_records.contact_search('98765')).get_sql()
         self.assertIn("`endpoint` LIKE '%98765%'", sql)
 
+    def test_a_limit_sets_the_page_size_up_to_the_maximum(self):
+        self.chats = [chat('RC-1', title='Kestrel Traders')]
+        for limit, size in ((None, inbox_records.PAGE), ('60', 60), (500, inbox_records.MAX_PAGE), (0, 1), ('bad', inbox_records.PAGE)):
+            with self.subTest(limit=limit):
+                inbox_records.page(**({} if limit is None else {'limit': limit}))
+                self.assertEqual(self.chat_call().kwargs['limit_page_length'], size + 1)
+
     def test_search_text_cannot_act_as_a_wildcard(self):
         self.assertEqual(inbox_records.search_values('50%_off')['word0'], '%50\\%\\_off%')
         self.assertIn("LIKE '%50\\%\\_off%'", inbox_records.search_filters('50%_off')[0].get_sql())

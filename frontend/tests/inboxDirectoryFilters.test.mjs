@@ -1,5 +1,8 @@
 import { useLoadMore } from '../src/composables/useLoadMore.js'
 import test from 'node:test'
+globalThis.ResizeObserver ??= class { observe() {} disconnect() {} }
+globalThis.requestAnimationFrame ??= callback => setImmediate(callback)
+import { canLinkRow } from '../src/services/inboxRows.js'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { computed, effectScope, nextTick, ref, watch } from 'vue'
@@ -13,6 +16,7 @@ const source = await readFile(new URL('../src/components/messages/InboxDirectory
 const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*\n/gm, '')
 const make = new Function('useLoadMore','defineProps', 'defineEmits', 'inject', 'onMounted', 'onBeforeUnmount', 'computed', 'ref', 'watch', 'coreApi', 'useRealtimeRefresh', 'mediumOptions', 'useQueueCounts', 'defaultMedium', 'useMobileLayout', 'mergeChangedRows', 'mergeFirstPage', 'newestActivity', 'listRefresh', 'heldRefresh', 'useChatFolders',
   'hasManyNumbers', 'INBOX_ROWS', 'TABS', 'channelOptions', 'filterChips', 'filterParams', 'loadFilters', 'saveFilters', 'withoutFilter', 'withoutFilters', 'VIEWS', 'listParams',
+  'nextTick', 'inboxCache', 'canLinkRow',
   script + '\nreturn { mode, view, filters, activeFilters };').bind(null, useLoadMore)
 const capabilities = { enabled_channels: ['WhatsApp'], inbox_channels: [
   { name: 'WA-1', label: 'Sales line', address: '+91 1', medium: 'WhatsApp' }, { name: 'WA-2', label: 'Support line', address: '+91 2', medium: 'WhatsApp' }] }
@@ -33,22 +37,22 @@ test('saved filters, tab and sidebar view drive the list and counts, and every c
     return make(() => ({}), () => () => {}, () => ref(capabilities), fn => mount = fn, () => {}, computed, ref, watch, coreApi, () => {}, mediumOptions,
       (medium, params) => { counted = params; return { counts: ref({}) } }, defaultMedium, () => ref(false), mergeChangedRows, mergeFirstPage, newestActivity, listRefresh, heldRefresh,
       () => ({ folders: ref([]), changes: ref(0), moved: ref(null), move: async () => {} }),
-      () => false, { rows: 'business' }, TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, withoutFilter, withoutFilters, VIEWS, listParams)
+      () => false, { rows: 'business' }, TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, withoutFilter, withoutFilters, VIEWS, listParams, nextTick, { get() {}, set() {}, scroll() {} }, canLinkRow)
   })
   await mount(); await settle()
   assert.deepEqual([state.mode.value, state.view.value], ['read', 'mine'])
-  assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'read', query: '', medium: 'WhatsApp', channels: '["WA-2"]', business_type: 'Customer', business_name: 'CUST-1', assigned: 'me' })
+  assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'read', query: '', medium: 'WhatsApp', channels: '["WA-2"]', business_type: 'Customer', business_name: 'CUST-1', assigned: 'me', limit: '60' })
   assert.deepEqual(counted.value, { channels: '["WA-2"]', business_type: 'Customer', business_name: 'CUST-1', rows: 'business' }, 'Counts use the same filters as the list, for every view at once')
   assert.deepEqual(state.activeFilters.value.map(item => item.label), ['Support line', 'Customer: Acme'])
 
   state.mode.value = 'unread'
   state.view.value = 'unlinked'
   await nextTick(); await settle()
-  assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'unread', query: '', medium: 'WhatsApp', channels: '["WA-2"]', business_type: 'none' }, 'Not linked replaces the chosen record')
+  assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'unread', query: '', medium: 'WhatsApp', channels: '["WA-2"]', business_type: 'none', limit: '60' }, 'Not linked replaces the chosen record')
 
   state.view.value = 'starred'
   state.filters.value = withoutFilter(state.filters.value, 'business')
   await nextTick(); await settle()
-  assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'unread', query: '', medium: 'WhatsApp', channels: '["WA-2"]', starred: '1' })
+  assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'unread', query: '', medium: 'WhatsApp', channels: '["WA-2"]', starred: '1', limit: '60' })
   assert.deepEqual(JSON.parse(store.get(storageKey('ann@example.invalid'))), { tab: 'unread', view: 'starred', channels: ['WA-2', 'TG-9'], businessType: '', businessName: '', businessLabel: '' })
 })

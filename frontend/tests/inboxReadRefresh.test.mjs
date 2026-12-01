@@ -1,5 +1,8 @@
 import { useLoadMore } from '../src/composables/useLoadMore.js'
 import test from 'node:test'
+globalThis.ResizeObserver ??= class { observe() {} disconnect() {} }
+globalThis.requestAnimationFrame ??= callback => setImmediate(callback)
+import { canLinkRow } from '../src/services/inboxRows.js'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { computed, effectScope, nextTick, ref, watch } from 'vue'
@@ -15,6 +18,7 @@ test('read mutations refresh the unread queue without waiting for a socket, but 
   const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*\n/gm, '')
   const make = new Function('useLoadMore','defineProps', 'defineEmits', 'inject', 'onMounted', 'onBeforeUnmount', 'computed', 'ref', 'watch', 'coreApi', 'useRealtimeRefresh', 'mediumOptions', 'useQueueCounts', 'defaultMedium', 'useMobileLayout', 'mergeChangedRows', 'mergeFirstPage', 'newestActivity', 'listRefresh', 'heldRefresh', 'useChatFolders',
     'hasManyNumbers', 'TABS', 'channelOptions', 'filterChips', 'filterParams', 'loadFilters', 'saveFilters', 'withoutFilter', 'withoutFilters', 'VIEWS', 'listParams',
+    'nextTick', 'inboxCache', 'canLinkRow',
     script + '\nreturn { mode, rows, loading };').bind(null, useLoadMore)
   const originalFetch = globalThis.fetch, originalWindow = globalThis.window
   let unread = 2, fail = false, loads = 0, mount, off, refreshed
@@ -35,7 +39,7 @@ test('read mutations refresh the unread queue without waiting for a socket, but 
       (_doctypes, kinds, refresh) => { off = onRealtime(event => { if (kinds.includes(event.kind)) refreshed = refresh() }) }, mediumOptions,
       () => ({ counts: ref({}) }), defaultMedium, () => ref(false), mergeChangedRows, mergeFirstPage, newestActivity, listRefresh, heldRefresh,
       () => ({ folders: ref([]), changes: ref(0), moved: ref(null), move: async () => {} }),
-      () => false, TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, withoutFilter, withoutFilters, VIEWS, listParams))
+      () => false, TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, withoutFilter, withoutFilters, VIEWS, listParams, nextTick, { get() {}, set() {}, scroll() {} }, canLinkRow))
     await mount()
     state.mode.value = 'unread'
     await nextTick()

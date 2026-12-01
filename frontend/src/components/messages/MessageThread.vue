@@ -191,13 +191,16 @@ const {info,coverage,coverageError,infoOpen,showInfo,refreshCoverage,close:close
 useRealtimeRefresh([],['reads'],refreshCoverage);
 onBeforeUnmount(closeInfo);
 
+// One formatter for the whole thread: building one per bubble made every render of a long thread slow.
+const clock = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
+const fullTime = new Intl.DateTimeFormat([], { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
 function timeLabel(message) {
-  return (
-    timeOf(message)?.toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    }) || ""
-  );
+  const time = timeOf(message);
+  return time ? clock.format(time) : "";
+}
+function timeTitle(message) {
+  const time = timeOf(message);
+  return time ? fullTime.format(time) : undefined;
 }
 watch(
   () => props.anchor,
@@ -258,9 +261,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', trackVisible);
   document.removeEventListener('visibilitychange', trackVisible);
 });
-// Older pages load about three screens ahead, so a fast scroll does not reach the top first.
+// Older pages load about two pages (100 messages) ahead, so a fast scroll never reaches the top first.
 // Newer pages load only after a jump to an older message (search, unread, quote): loaded rows are never dropped.
-const earlier = useLoadMore({ root: viewport, margin: '3000px 0px', loading: () => props.paging, error: () => props.pagingError, hasMore: () => props.more && props.rows?.length, load: () => emit('older') });
+const earlier = useLoadMore({ root: viewport, margin: '8000px 0px', loading: () => props.paging, error: () => props.pagingError, hasMore: () => props.more && props.rows?.length, load: () => emit('older') });
 const later = useLoadMore({ root: viewport, margin: '1500px 0px', loading: () => props.paging, error: () => props.pagingError, hasMore: () => props.newer, load: () => emit('newer') });
 watch(
   () => props.rows,
@@ -354,7 +357,7 @@ function actions(message) {
       </div>
       <article v-if="message.note" class="note-bubble" aria-label="Internal note">
         <header><FeatherIcon name="lock" :size="13" /><span>Internal note</span><strong>{{ message.note.author_name }}</strong>
-          <time :title="timeOf(message)?.toLocaleString()" :datetime="timeOf(message)?.toISOString()">{{ timeLabel(message) }}</time></header>
+          <time :title="timeTitle(message)" :datetime="timeOf(message)?.toISOString()">{{ timeLabel(message) }}</time></header>
         <p>{{ message.note.body }}</p>
         <small>Only your team sees this</small>
       </article>
@@ -414,7 +417,7 @@ function actions(message) {
         <p v-if="message._pending && message.error" class="message-pending-error text-sm text-ink-gray-7 mt-2" role="status">{{ message.error }}</p>
         <footer class="message-footer">
           <time
-            :title="timeOf(message)?.toLocaleString()"
+            :title="timeTitle(message)"
             :datetime="timeOf(message)?.toISOString()"
             >{{ timeLabel(message) }}</time
           >
