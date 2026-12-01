@@ -282,7 +282,7 @@ export function useMessages({ threads = false } = {}) {
   }
   let requestSequence = 0;
   const connectionError = ref('');
-  let refreshing = false, snapshotting = false, sweepQueued = false;
+  let refreshing = false, snapshotting = false, sweepQueued = false, quietReload = false;
   const changedQueued = new Set();
   function refreshError(err) {
     connectionError.value = err.message || 'Live updates unavailable.';
@@ -295,7 +295,7 @@ export function useMessages({ threads = false } = {}) {
     refreshing = true;
     restoredRefreshPending = false;
     try {
-      if(!last.value){await history();return;}
+      if(!last.value||quietReload){const merge=quietReload&&!!last.value;quietReload=false;await history(false,merge);return;}
       let hasMore = true;
       while (hasMore) {
         const batch = await historyRequest({since:ingestionCursor.value,limit:50,...threadFilter()});
@@ -312,7 +312,7 @@ export function useMessages({ threads = false } = {}) {
       }
       connectionError.value = '';
     } catch (err) {
-      if (generation === requestSequence && identity === conversationIdentity()) refreshError(err);
+      if (identity === conversationIdentity() && (generation === requestSequence || [401, 403].includes(err.status))) refreshError(err);
     } finally {
       refreshing = false;
       if (restoredRefreshPending) await refreshVisible();
@@ -390,7 +390,7 @@ export function useMessages({ threads = false } = {}) {
   useRealtimeRefresh(['Relay Message','Relay Contact'],['messages','receipts','contacts','message_actions','permissions'],async({kinds,messages})=>{
     if(document.visibilityState !== 'visible')return;
     if(kinds.has('reconnect'))pagingError.value='';
-    if(kinds.has('permissions')){++requestSequence;windows.clear();rows.value=[];last.value=null;pendingMessages.value=[];clearArrivals();clearRecipient();}
+    if(kinds.has('permissions')){++requestSequence;windows.clear();quietReload=true;}
     // Queued before a busy return, so the refresh after the action still re-reads them.
     if(kinds.has('reconnect') || kinds.has('visible'))sweepQueued=true;
     for(const name of messages||[])changedQueued.add(name);
@@ -478,7 +478,15 @@ export function useMessages({ threads = false } = {}) {
     });
   }
 
-  async function history(older = false) {
+  // The newest page refreshes the newest rows in place; older loaded rows stay, so a quiet reload never moves the reader.
+  function mergeNewest(items) {
+    const index = rows.value.findIndex((row) => row.name === items[0]?.name);
+    if (index < 0) return items;
+    const shown = new Map(rows.value.map((row) => [row.name, row]));
+    return [...rows.value.slice(0, index), ...items.map((row) => (shown.has(row.name) ? Object.assign(shown.get(row.name), row) : row))];
+  }
+
+  async function history(older = false, merge = false) {
     const generation = ++requestSequence,
       identity = conversationIdentity();
     const page = await historyRequest({
@@ -489,11 +497,11 @@ export function useMessages({ threads = false } = {}) {
     if (generation !== requestSequence || identity !== conversationIdentity()) return;
     // An older page only adds rows above: loaded rows stay, so nothing below needs loading again.
     const seen = new Set((older ? rows.value : []).map((row) => row.name));
-    rows.value = older ? [...page.items.filter((row) => !seen.has(row.name)), ...rows.value] : page.items;
+    rows.value = older ? [...page.items.filter((row) => !seen.has(row.name)), ...rows.value] : merge ? mergeNewest(page.items) : page.items;
     if(!older){clearArrivals();ingestionCursor.value=page.ingestion_cursor||'RELAY-MSG-0000000000';}
-    before.value = page.first;
+    if (!merge) before.value = page.first;
     if (!older) { last.value = page.last; newer.value = false; }
-    more.value = page.has_more;
+    if (!merge) more.value = page.has_more;
     updateChannels();
     if (!older && !source.value && threads && channel.value) source.value = pinnedSource.value = threadSource(rows.value);
     else if (!older && !source.value && !businessName.value) source.value = defaultSendSource(rows.value, capabilities.value);

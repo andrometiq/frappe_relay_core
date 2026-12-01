@@ -163,6 +163,14 @@ class DirectoryQueryTests(unittest.TestCase):
         chosen.assert_called_once_with(0, '', None, 'me')
         self.assertEqual(page.call_args.kwargs['contacts'], ['C-1'])
 
+    def test_a_business_page_passes_its_limit_on_and_defaults_without_one(self):
+        with patch.object(inbox, 'require_access'), patch.object(inbox, 'chosen_contacts', return_value=None), \
+                patch('relay_core.inbox_records.page', return_value={'items': []}) as page:
+            inbox.directory(rows='business', limit='60')
+            inbox.directory(rows='business')
+        self.assertEqual(page.call_args_list[0].kwargs['limit'], '60')
+        self.assertNotIn('limit', page.call_args_list[1].kwargs)
+
     def test_business_filter_keeps_chats_of_one_type_record_or_none(self):
         self.fake.get_all.return_value = ['Customer', 'Supplier']
         with patch.object(inbox, 'require_access'), patch.object(inbox, 'directory_items', return_value=[]), \

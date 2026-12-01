@@ -1,30 +1,29 @@
 <script setup>
 import { useLoadMore } from '../../composables/useLoadMore'
-import { recordTitle } from '../../services/recordTitle'
-import { computed, inject, onMounted, ref, watch } from 'vue'
-import { Avatar, Button, ErrorMessage, FeatherIcon, TextInput } from '@relay/ui'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Button, ErrorMessage, FeatherIcon, TextInput } from '@relay/ui'
 import { coreApi } from '../../services/coreApi'
 import { useRealtimeRefresh } from '../../composables/useRealtimeRefresh'
-import { listTime } from '../relativeTime'
 import LoadingRows from '../LoadingRows.vue'
-import WindowedRows from '../WindowedRows.vue'
 import WorkspaceState from '../WorkspaceState.vue'
 import BusinessDirectory from './BusinessDirectory.vue'
 import { defaultMedium, mediumChips } from '../../services/enabledChannels'
-import { mergeChangedRows, mergeFirstPage, newestActivity } from '../../services/inboxRows'
+import { canLinkRow, mergeChangedRows, mergeFirstPage, newestActivity } from '../../services/inboxRows'
+import { inboxCache } from '../../services/inboxCache'
 import { heldRefresh, listRefresh } from '../../services/realtimeRefreshQueue'
 import { INBOX_ROWS, useQueueCounts } from '../../composables/useQueueCounts'
 import { useMobileLayout } from '../../composables/useMobileLayout'
 import InboxFilterPanel from './InboxFilterPanel.vue'
 import InboxFolders from './InboxFolders.vue'
 import InboxSidebar from './InboxSidebar.vue'
+import InboxRow from './InboxRow.vue'
 import InboxRowActions from './InboxRowActions.vue'
 import { useChatFolders } from '../../composables/useChatFolders'
-import { folderColor, folderLabel } from '../../services/chatFolders'
-import { hasManyNumbers, numberName } from '../../services/whatsappNumbers'
-import { rowChannels, waitingLabel } from '../../services/conversationThreads'
+import { folderLabel } from '../../services/chatFolders'
+import { hasManyNumbers } from '../../services/whatsappNumbers'
 import { TABS, VIEWS, channelOptions, filterChips, filterParams, listParams, loadFilters, saveFilters, withoutFilter, withoutFilters } from '../../services/inboxFilters'
 const props = defineProps({ selected: String, businessName: String, businessType: String, busy: Boolean })
+const PAGE_SIZE = 60, APPEND_SLICE = 3
 const emit = defineEmits(['select', 'business', 'start', 'navigate'])
 const isMobile = useMobileLayout()
 const capabilities = inject('relayCapabilities')
@@ -62,28 +61,68 @@ function browse() { mode.value = 'business' }
 let generation = 0, searchTimer
 function directoryPage(cursor) {
   return coreApi('inbox.directory', { rows: 'business', mode: mode.value, query: query.value, medium: medium.value === 'all' ? undefined : medium.value,
-    ...requestParams.value, folder: folder.value || undefined, ...cursor })
+    ...requestParams.value, folder: folder.value || undefined, limit: PAGE_SIZE, ...cursor })
 }
+// A page renders a few rows a frame, so building it never holds up a scroll. A new list ends a page that is still rendering.
+let listVersion = 0
+async function appendInSlices(items) {
+  const version = listVersion
+  for (let index = 0; index < items.length && version === listVersion; index += APPEND_SLICE) {
+    rows.value = [...rows.value, ...items.slice(index, index + APPEND_SLICE)]
+    await new Promise(resolve => window.requestIdleCallback ? requestIdleCallback(resolve, { timeout: 100 }) : requestAnimationFrame(resolve))
+  }
+}
+// A load never replaces shown rows: the first page merges into them in place, so a refresh keeps the list and the reader's place.
 async function load(cursor = {}) {
   clearTimeout(searchTimer)
   if (groupingView.value) return
   const ticket = ++generation; loading.value = true; error.value = ''
   try {
     const page = await directoryPage(cursor)
-    if (ticket === generation) { rows.value = cursor.after ? [...rows.value, ...page.items] : page.items; next.value = page.next }
-  } catch (e) { if (ticket === generation) { error.value = e.message; rows.value = []; next.value = null } }
+    if (ticket !== generation) return
+    if (cursor.after) { next.value = page.next; return await appendInSlices(page.items) }
+    const merged = rows.value.length ? mergeFirstPage(rows.value, page) : page.items
+    if (merged.length === page.items.length) next.value = page.next
+    rows.value = merged
+  } catch (e) { if (ticket === generation) { error.value = e.message; if (!rows.value.length) next.value = null } }
   finally { if (ticket === generation) { loading.value = false; live.release() } }
 }
 watch(query, (_value, _previous, onCleanup) => {
-  ++generation; clearTimeout(searchTimer); error.value = ''; rows.value = []; next.value = null; loading.value = true
+  ++generation; listVersion++; clearTimeout(searchTimer); error.value = ''; rows.value = []; next.value = null; loading.value = true
   searchTimer = setTimeout(() => load(), 300)
   onCleanup(() => { ++generation; clearTimeout(searchTimer) })
 })
-watch([mode, medium, () => JSON.stringify(requestParams.value), folder], () => { ++generation; rows.value = []; next.value = null; load() })
-onMounted(() => load())
-// Only the rows in view are rendered; the next page loads while the end is still a few rows away.
+watch([mode, medium, () => JSON.stringify(requestParams.value), folder], () => { ++generation; listVersion++; rows.value = []; next.value = null; showCached(); load() })
+onMounted(() => { showCached(); load(); watchHidden() })
+// Every loaded row is plain DOM; the browser skips off-screen rows. Pages of 60 load about two pages ahead, so a scroll never reaches the end.
 const rowList = ref(null)
-const more = useLoadMore({ loading, hasMore: next, error, load: () => load(next.value), root: () => rowList.value?.scroller, margin: '0px 0px 800px 0px' })
+const more = useLoadMore({ loading, hasMore: next, error, load: () => load(next.value), root: rowList, margin: '0px 0px 10000px 0px' })
+const cacheKey = computed(() => JSON.stringify([user, mode.value, medium.value, query.value, requestParams.value, folder.value]))
+// A cached list shows at once at its old scroll offset; the page that follows merges into it.
+function showCached() {
+  const list = inboxCache.get(cacheKey.value)
+  if (!list) return
+  rows.value = list.rows; next.value = list.next
+  nextTick(() => { if (rowList.value) rowList.value.scrollTop = list.top })
+}
+watch([rows, next], () => { if (rows.value.length) inboxCache.set(cacheKey.value, rows.value, next.value) }, { flush: 'post' })
+// A list hidden by an open chat has no height, so the browser drops its offset; it is written back only when the list shows again, never mid-scroll.
+let lastTop = 0
+function onScroll() {
+  if (!rowList.value.clientHeight) return
+  lastTop = rowList.value.scrollTop
+  inboxCache.scroll(cacheKey.value, lastTop)
+}
+let resizes, hidden = false
+function watchHidden() {
+  resizes = new ResizeObserver(() => {
+    const node = rowList.value, shown = !!node?.clientHeight
+    if (shown && hidden) node.scrollTop = lastTop
+    hidden = !shown
+  })
+  resizes.observe(rowList.value)
+}
+onBeforeUnmount(() => resizes?.disconnect())
 const { folders, changes, moved } = useChatFolders()
 // A move changes only that row; a folder view or a deleted folder reloads the page.
 watch(moved, value => {
@@ -96,7 +135,7 @@ watch(folders, list => { if (folder.value && !list.some(item => item.name === fo
 const listTitle = computed(() => folder.value ? folderLabel(folders.value, folder.value) || 'Folder' : VIEWS.find(([value]) => value === view.value)?.[1] || 'All chats')
 const channelCount = computed(() => (capabilities.value.inbox_channels || []).length)
 const subtitle = computed(() => channelCount.value ? `${channelCount.value} ${channelCount.value === 1 ? 'channel' : 'channels'}` : '')
-const rowTitle = row => recordTitle(row.kind === 'business' ? row : { display_name: row.display_name || row.contact }, 'Unknown number')
+const isOpen = row => row.kind === 'business' ? props.businessType === row.doctype && props.businessName === row.record : props.selected === row.name
 const rowActions = ref()
 function openRowMenu(event, row) {
   event.preventDefault()
@@ -116,7 +155,23 @@ function openRow(row) {
   if (row.kind === 'business') emit('business', row.doctype, { name: row.record, label: row.title })
   else emit('select', row.name)
 }
+// Handlers are the same functions for every row, so a row re-renders only when its own data changes.
+const canLink = row => canLinkRow(row, capabilities.value.manage)
+const linkRow = row => rowActions.value.link(row)
+const openActions = (event, target, row) => rowActions.value.open(event, target, row)
 function rowChanged(row, values) { Object.assign(row, values) }
+// Rows near the top slide to their new place after a live change; a scroll or a page load animates nothing.
+function slideRows(change) {
+  const node = rowList.value
+  if (!node || node.scrollTop > node.clientHeight || matchMedia('(prefers-reduced-motion: reduce)').matches) return change()
+  const top = el => el.getBoundingClientRect().top, shown = () => [...node.children].filter(el => el.dataset.chat).slice(0, 24)
+  const before = new Map(shown().map(el => [el.dataset.chat, top(el)]))
+  change()
+  nextTick(() => shown().forEach(el => {
+    const was = before.get(el.dataset.chat), shift = (was ?? top(el) - 8) - top(el)
+    if (shift) el.animate([{ transform: `translateY(${shift}px)`, opacity: was === undefined ? 0 : 1 }, { transform: 'none', opacity: 1 }], { duration: 200, easing: 'ease' })
+  }))
+}
 // A new message updates only the conversations active since the newest loaded row; other changes reload the page.
 async function refreshChanged(kinds) {
   const since = newestActivity(rows.value)
@@ -126,7 +181,7 @@ async function refreshChanged(kinds) {
     const page = await directoryPage({ since })
     if (ticket !== generation) return live.hold(kinds)
     if (page.next) return load()
-    rows.value = mergeChangedRows(rows.value, page.items)
+    slideRows(() => { rows.value = mergeChangedRows(rows.value, page.items) })
   } catch { if (ticket === generation) return load() }
 }
 // A read state change re-reads the first page in place, so the list keeps its rows and scroll.
@@ -135,7 +190,7 @@ async function refreshFirstPage(kinds) {
   const ticket = ++generation
   try {
     const page = await directoryPage({})
-    if (ticket === generation) rows.value = mergeFirstPage(rows.value, page)
+    if (ticket === generation) slideRows(() => { rows.value = mergeFirstPage(rows.value, page) })
     else live.hold(kinds)
   } catch { if (ticket === generation) return load() }
 }
@@ -178,37 +233,13 @@ useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads',
     <BusinessDirectory v-if="groupingView" :filters="{ ...params, medium: medium === 'all' ? undefined : medium }" :selected="businessName" :selected-doctype="businessType" :busy="busy" @navigate="emit('navigate')" @select="(doctype, record) => emit('business', doctype, record)" @chat="name => emit('select', name)" />
     <template v-else>
       <div v-if="error" class="px-4 py-3"><ErrorMessage :message="error" /><Button label="Retry" @click="load()" /></div>
-      <WindowedRows ref="rowList" class="directory-rows" :items="rows" :aria-busy="loading">
-        <template #default="{ rows: shown, animate }">
-        <TransitionGroup :name="animate ? 'inbox-row' : 'inbox-row-still'">
-        <div v-for="row in shown" :key="row.name" class="directory-row" @contextmenu="openRowMenu($event, row)" @pointerdown="pressStart($event, row)" @pointerup="pressEnd" @pointercancel="pressEnd">
-          <button type="button" :aria-label="'Open chat: ' + rowTitle(row)" class="directory-contact" :class="{ 'is-unread': row.unread }"
-            :aria-pressed="row.kind === 'business' ? businessType === row.doctype && businessName === row.record : selected === row.name" :disabled="busy" @click="openRow(row)">
-            <span class="directory-avatar"><Avatar :label="rowTitle(row)" /></span>
-            <span class="directory-contact-copy">
-              <span class="directory-contact-top"><strong>{{ rowTitle(row) }}</strong><FeatherIcon v-if="row.starred" name="star" :size="12" class="directory-star" aria-label="Starred" /><time :title="row.latest_at" :datetime="row.latest_at">{{ listTime(row.latest_at) }}</time></span>
-              <span class="directory-contact-bottom"><span v-if="manyNumbers && !row.threads?.length && numberName(capabilities, row.channel)" class="number-tag">{{ numberName(capabilities, row.channel) }}</span><small>{{ row.latest_preview || 'No messages yet' }}</small></span>
-              <span class="directory-row-channels">
-                <span v-for="mark in rowChannels(row)" :key="mark.channel + mark.endpoint" class="row-channel" :class="{ 'is-unread': mark.unread }" :data-provider="mark.provider" :title="mark.label" role="img" :aria-label="mark.label"><FeatherIcon :name="mark.icon" :size="12" /></span>
-                <span v-if="capabilities.folders && row.folder && folderLabel(folders, row.folder)" class="row-badge is-folder"><span class="row-folder-dot" :style="{ background: folderColor(row.folder) }" aria-hidden="true" />{{ folderLabel(folders, row.folder) }}</span>
-                <span v-if="row.unlinked && !rowActions?.canLink(row)" class="row-badge directory-unlinked">Not linked</span>
-                <span v-if="row.open_tickets" class="row-badge is-ticket">{{ row.open_tickets > 1 ? row.open_tickets + ' tickets' : 'Ticket' }}</span>
-                <span v-if="waitingLabel(row)" class="row-badge is-waiting">{{ waitingLabel(row) }}</span>
-                <span v-if="row.unread" class="directory-unread" :aria-label="`${row.unread} unread messages`">{{ row.unread > 99 ? '99+' : row.unread }}</span>
-              </span>
-            </span>
-          </button>
-          <button v-if="rowActions?.canLink(row)" type="button" class="directory-link" :aria-label="'Link ' + rowTitle(row) + ' to a business record'" @click="rowActions.link(row)">Link</button>
-          <button type="button" class="directory-row-menu" aria-label="Chat actions" title="Chat actions" @click="rowActions.open($event, $event.currentTarget, row)"><FeatherIcon name="more-horizontal" :size="16" /></button>
-        </div>
-        </TransitionGroup>
-        </template>
-        <template #after>
+      <div ref="rowList" class="directory-rows" :aria-busy="loading" @scroll.passive="onScroll">
+        <InboxRow v-for="row in rows" :key="row.name" :row="row" :pressed="isOpen(row)" :busy="busy" :many-numbers="manyNumbers" :capabilities="capabilities" :folders="folders" :can-link="canLink(row)"
+            @open="openRow" @menu="openRowMenu" @press="pressStart" @release="pressEnd" @link="linkRow" @actions="openActions" />
         <LoadingRows v-if="loading && !rows.length" label="Loading chats…" />
         <WorkspaceState v-if="!loading && !rows.length && !error" compact :icon="mode === 'unread' ? 'check' : 'message-square'" :title="query || activeFilters.length ? 'No chats found' : folder ? 'No chats in this folder' : view === 'unlinked' ? 'Every chat is linked' : view === 'mine' ? 'No chats assigned to you' : view === 'starred' ? 'No starred chats' : mode === 'unread' ? 'You’re all caught up' : 'No chats yet'" :description="query ? 'Try a different name or number.' : activeFilters.length ? 'No chat matches these filters.' : folder ? 'Chats you move to this folder show here.' : view === 'starred' ? 'Star a chat from its menu to keep it here.' : mode === 'all' && view === 'all' ? 'Press New to message a contact.' : ''"><Button v-if="query" label="Clear search" @click="query = ''" /><Button v-else-if="activeFilters.length" label="Clear filters" @click="filters = withoutFilters(filters)" /><Button v-else-if="mode === 'all' && view === 'all' && !folder" label="New chat" variant="solid" @click="emit('start')" /></WorkspaceState>
-        <div v-if="next" ref="more" class="directory-load-more" role="status">{{ loading ? 'Loading more chats…' : '' }}</div>
-        </template>
-      </WindowedRows>
+        <div v-if="next" ref="more" class="directory-load-more" aria-hidden="true" />
+      </div>
       <InboxRowActions ref="rowActions" @changed="rowChanged" @error="message => error = message" />
     </template>
   </div>
@@ -229,76 +260,15 @@ useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads',
 .inbox-view-picker > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .inbox-filter-trigger { position:relative; display:inline-flex; }
 .inbox-filter-count { position:absolute; top:-3px; right:-3px; min-width:16px; height:16px; padding:0 4px; border-radius:8px; background:var(--relay-accent); color:var(--relay-accent-ink); font-size:10.5px; font-weight:600; line-height:16px; text-align:center; pointer-events:none; }
-/* One fixed row height (WindowedRows reads --row-height): a row never grows; longer text is cut with an ellipsis. */
+/* One fixed row height: a row never grows; longer text is cut with an ellipsis. The browser skips off-screen rows. */
 .directory-rows { --row-height:87px; flex:1; min-height:0; overflow:auto; }
-.directory-row { position:relative; height:var(--row-height); overflow:hidden; }
-/* Rows follow the approved mockup: 36px avatar, 13.5px name, 13px preview, one line of 18px channel marks and badges. */
-.directory-rows .directory-row > .directory-contact { position:relative; display:flex; align-items:flex-start; gap:10px; width:100%; min-height:0; margin:0; padding:11px 14px; border:0; border-bottom:1px solid var(--relay-stroke); border-radius:0; background:transparent; box-shadow:none; text-align:left; height:100%; overflow:hidden; }
-.directory-rows .directory-row > .directory-contact:hover { background:var(--relay-hover); }
-.directory-rows .directory-row > .directory-contact[aria-pressed=true] { background:var(--relay-accent-soft); box-shadow:none; }
-.directory-rows .directory-row > .directory-contact[aria-pressed=true]::before { content:none; }
-.directory-avatar { flex:none; }
-.directory-avatar :deep(.relay-avatar) { width:36px; height:36px; border:0; font-size:13px; }
-.directory-contact-copy { display:flex; flex:1; flex-direction:column; min-width:0; }
-.directory-contact-top { display:flex; align-items:center; gap:6px; min-width:0; }
-.directory-contact-top strong { min-width:0; overflow:hidden; color:var(--relay-ink); font-size:13.5px; font-weight:600; line-height:20px; text-overflow:ellipsis; white-space:nowrap; }
-.directory-contact-top time { flex:none; margin-left:auto; color:var(--relay-ink-soft); font-size:11.5px; }
-.directory-contact-bottom { display:flex; align-items:center; gap:6px; min-width:0; margin-top:2px; }
-.directory-contact-bottom small { flex:1; min-width:0; margin:0; overflow:hidden; color:var(--relay-ink-3); font-size:13px; line-height:18px; text-overflow:ellipsis; white-space:nowrap; }
-.directory-contact.is-unread .directory-contact-bottom small { color:var(--relay-ink); font-weight:500; }
-.directory-star { flex:none; color:var(--relay-ink-3); fill:currentColor; }
-.directory-row-channels { display:flex; align-items:center; gap:5px; min-width:0; min-height:18px; margin-top:6px; }
-.row-channel { position:relative; display:grid; flex:none; place-items:center; width:18px; height:18px; border-radius:4px; background:var(--relay-hover); color:var(--relay-ink-3); }
-.row-channel :deep(svg) { width:11px; height:11px; }
-.row-channel[data-provider="WhatsApp"] { color:var(--relay-whatsapp); }
-.row-channel[data-provider="Telegram"] { color:var(--relay-telegram); }
-.row-channel[data-provider="Email"] { color:var(--relay-email); }
-/* The channel holding the unread message carries a blue ring and dot. */
-.row-channel.is-unread { background:var(--relay-accent-soft); box-shadow:inset 0 0 0 1px var(--relay-accent); }
-.row-channel.is-unread::after { content:""; position:absolute; top:-3px; right:-3px; width:7px; height:7px; border:1.5px solid var(--relay-layer); border-radius:50%; background:var(--relay-accent); }
-.row-badge { display:inline-flex; flex:none; align-items:center; gap:4px; max-width:120px; height:18px; padding:0 7px; overflow:hidden; border-radius:4px; background:var(--relay-hover); color:var(--relay-ink-3); font-size:11px; font-weight:500; text-overflow:ellipsis; white-space:nowrap; }
-.directory-row-channels > .row-badge:not(.is-folder,.directory-unlinked), .directory-row-channels > .directory-unread { margin-left:auto; }
-.directory-row-channels > .row-badge:not(.is-folder,.directory-unlinked) ~ :is(.row-badge,.directory-unread) { margin-left:0; }
-.row-badge.is-ticket { background:var(--relay-warning-bg); color:var(--relay-warning-ink); }
-.row-badge.is-waiting { background:var(--relay-note-bg); color:var(--relay-note-ink); }
-.row-folder-dot { flex:none; width:6px; height:6px; border-radius:2px; }
-.directory-unread { display:grid; flex:none; place-items:center; min-width:18px; height:18px; padding:0 5px; border-radius:9px; background:var(--relay-accent); color:var(--relay-accent-ink); font-size:11px; font-weight:600; }
-/* Link is a small pill on the last line, like the row badges; an invisible frame keeps a 44px tap target on phones. */
-.directory-link { position:absolute; right:14px; bottom:11px; display:inline-flex; align-items:center; height:18px; min-height:0; padding:0 8px; border-radius:4px; background:var(--relay-accent-soft); color:var(--relay-accent-text); font-size:11px; font-weight:600; }
-.directory-link:hover { box-shadow:inset 0 0 0 1px var(--relay-accent); }
-.directory-link:focus-visible { outline:2px solid var(--relay-accent); outline-offset:1px; }
-.directory-row:has(.directory-link) .directory-row-channels { padding-right:48px; }
-.directory-row-menu { position:absolute; top:8px; right:8px; display:grid; place-items:center; width:26px; height:26px; border-radius:6px; background:var(--relay-layer); color:var(--relay-ink-2); box-shadow:var(--relay-shadow-1); opacity:0; pointer-events:none; }
-.directory-row:hover > .directory-row-menu, .directory-row-menu:focus-visible { opacity:1; pointer-events:auto; }
-@media (hover:hover) { .directory-row:hover .directory-contact-top time { visibility:hidden; } }
-@media (hover:none) { .directory-row-menu { display:none; } }
-/* Phones: the same rows a little tighter, with a 40px avatar. */
 @media (max-width:768px) {
   .inbox-list-head { display:none; }
   .inbox-tabs { gap:2px; padding:6px 12px 8px; border-bottom:0; }
   .inbox-tab { height:26px; }
   /* 75px a row: 8px padding, name, preview and a 16px line of marks. */
   .directory-rows { --row-height:75px; }
-  .directory-rows .directory-row > .directory-contact { gap:12px; padding:8px 16px; }
-  .directory-avatar { margin-top:2px; }
-  .directory-avatar :deep(.relay-avatar) { width:40px; height:40px; font-size:14px; }
-  .directory-contact-top strong { font-size:14.5px; }
-  .directory-contact-bottom { margin-top:1px; }
-  .directory-contact-bottom small { font-size:13.5px; }
-  .directory-row-channels { gap:4px; min-height:16px; margin-top:3px; }
-  .row-channel { width:16px; height:16px; }
-  .row-channel :deep(svg) { width:10px; height:10px; }
-  .row-badge { height:16px; padding:0 6px; font-size:10.5px; }
-  .directory-unread { min-width:16px; height:16px; font-size:10.5px; }
-  .directory-link { right:16px; bottom:8px; height:16px; font-size:10.5px; }
-  .directory-link::before { content:""; position:absolute; inset:-14px -6px; }
 }
-/* A row with a new message moves to the top; the others slide to make room. */
-.inbox-row-move { transition:transform var(--relay-normal) var(--relay-ease); }
-.inbox-row-enter-active { transition:opacity var(--relay-normal) var(--relay-ease), transform var(--relay-normal) var(--relay-ease); }
-.inbox-row-enter-from { opacity:0; transform:translateY(-8px); }
-.inbox-row-leave-active { display:none; }
-@media (prefers-reduced-motion:reduce) { .inbox-row-move, .inbox-row-enter-active { transition:none; } }
 .inbox-filter-chips { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px 0; }
 .inbox-filter-chip { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-height:22px; padding:0 4px 0 9px; border-radius:11px; background:var(--relay-accent-soft); color:var(--relay-accent-text); font-size:12px; overflow-wrap:anywhere; }
 .inbox-filter-chip button { display:grid; place-items:center; width:20px; height:20px; border-radius:10px; }

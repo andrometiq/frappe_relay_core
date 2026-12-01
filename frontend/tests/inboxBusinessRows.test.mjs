@@ -6,18 +6,19 @@ import { TABS } from '../src/services/inboxFilters.js'
 import { canLinkRow, readStateRequest, rowActionKeys } from '../src/services/inboxRows.js'
 
 const inbox = await readFile(new URL('../src/components/messages/InboxDirectory.vue', import.meta.url), 'utf8')
+const row = await readFile(new URL('../src/components/messages/InboxRow.vue', import.meta.url), 'utf8')
 
 test('the inbox lists business records and opens a record row as its business chat', () => {
   assert.match(inbox, /coreApi\('inbox\.directory', \{ rows: 'business'/)
   assert.match(inbox, /useQueueCounts\(medium, computed\(\(\) => \(\{ \.\.\.params\.value, \.\.\.INBOX_ROWS \}\)\)\)/, 'Tab counts count the same rows')
   assert.match(inbox, /if \(row\.kind === 'business'\) emit\('business', row\.doctype, \{ name: row\.record, label: row\.title \}\)\n  else emit\('select', row\.name\)/)
-  assert.match(inbox, /businessType === row\.doctype && businessName === row\.record : selected === row\.name/)
+  assert.match(inbox, /props\.businessType === row\.doctype && props\.businessName === row\.record : props\.selected === row\.name/)
   assert.doesNotMatch(inbox, /\{\{ row\.doctype \}\}<template v-if="row\.contact_name">/, 'A record row is two lines: name and latest message')
 })
 
 test('a chat without a customer says Not linked, and only a manager gets a Link button', () => {
-  assert.match(inbox, /<span v-if="row\.unlinked && !rowActions\?\.canLink\(row\)" class="row-badge directory-unlinked">Not linked<\/span>/)
-  assert.match(inbox, /<button v-if="rowActions\?\.canLink\(row\)"[^>]*>Link<\/button>/)
+  assert.match(row, /<span v-if="row\.unlinked && !canLink" class="row-badge directory-unlinked">Not linked<\/span>/)
+  assert.match(row, /<button v-if="canLink"[^>]*>Link<\/button>/)
   assert.ok(!TABS.some(([value]) => value === 'unlinked'), 'Not linked is a sidebar view, not a tab')
   assert.equal(canLinkRow({ unlinked: true }, true), true)
   assert.equal(canLinkRow({ unlinked: true }, false), false, 'A user who cannot link never sees a dead-end button')
@@ -38,7 +39,7 @@ test('a business row marks every chat of its record, a chat row only itself', ()
 })
 
 test('a chat with no saved name shows its number; the channel marks name each channel and the channel type is a filter choice', () => {
-  assert.match(inbox, /recordTitle\(row\.kind === 'business' \? row : \{ display_name: row\.display_name \|\| row\.contact \}, 'Unknown number'\)/)
+  assert.match(row, /recordTitle\(row\.kind === 'business' \? row : \{ display_name: row\.display_name \|\| row\.contact \}, 'Unknown number'\)/)
   assert.doesNotMatch(inbox, /directory-channel|inbox-channel-chips/, 'The avatar has no channel dot; the marks line shows each channel')
   assert.match(inbox, /v-model:medium="medium" :mediums="manyMediums \? chips : \[\]"/)
 })

@@ -1,5 +1,8 @@
 import { useLoadMore } from '../src/composables/useLoadMore.js'
 import test from 'node:test'
+globalThis.ResizeObserver ??= class { observe() {} disconnect() {} }
+globalThis.requestAnimationFrame ??= callback => setImmediate(callback)
+import { canLinkRow } from '../src/services/inboxRows.js'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { computed, effectScope, nextTick, ref, watch } from 'vue'
@@ -14,6 +17,7 @@ test('the unread chat list loads the next page when its end scrolls into view, a
   const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*\n/gm, '')
   const make = new Function('useLoadMore','defineProps', 'defineEmits', 'inject', 'onMounted', 'onBeforeUnmount', 'computed', 'ref', 'watch', 'coreApi', 'useRealtimeRefresh', 'mediumOptions', 'useQueueCounts', 'defaultMedium', 'useMobileLayout', 'mergeChangedRows', 'mergeFirstPage', 'newestActivity', 'listRefresh', 'heldRefresh', 'useChatFolders',
     'hasManyNumbers', 'TABS', 'channelOptions', 'filterChips', 'filterParams', 'loadFilters', 'saveFilters', 'withoutFilter', 'withoutFilters', 'VIEWS', 'listParams',
+    'nextTick', 'inboxCache', 'canLinkRow',
     script + '\nreturn { rows, next, loading, more };').bind(null, useLoadMore)
   const originalFetch = globalThis.fetch, originalWindow = globalThis.window, originalObserver = globalThis.IntersectionObserver
   const requests = [], observers = []
@@ -37,7 +41,7 @@ test('the unread chat list loads the next page when its end scrolls into view, a
     state = scope.run(() => make(() => ({}), () => () => {}, () => ({}), fn => mount = fn, () => {}, computed, ref, watch, coreApi,
       () => {}, mediumOptions, () => ({ counts: ref({}) }), defaultMedium, () => ref(false), mergeChangedRows, mergeFirstPage, newestActivity, listRefresh, heldRefresh,
       () => ({ folders: ref([]), changes: ref(0), moved: ref(null), move: async () => {} }),
-      () => false, TABS, channelOptions, filterChips, filterParams, (...args) => ({ ...loadFilters(...args), tab: 'unread' }), saveFilters, withoutFilter, withoutFilters, VIEWS, listParams))
+      () => false, TABS, channelOptions, filterChips, filterParams, (...args) => ({ ...loadFilters(...args), tab: 'unread' }), saveFilters, withoutFilter, withoutFilters, VIEWS, listParams, nextTick, { get() {}, set() {}, scroll() {} }, canLinkRow))
     await mount()
     while (state.loading.value) await new Promise(resolve => setImmediate(resolve))
     state.more.value = {}
@@ -60,6 +64,7 @@ test('a live change while the next page loads keeps the loaded pages and runs af
   const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*\n/gm, '')
   const make = new Function('useLoadMore','defineProps', 'defineEmits', 'inject', 'onMounted', 'onBeforeUnmount', 'computed', 'ref', 'watch', 'coreApi', 'useRealtimeRefresh', 'mediumOptions', 'useQueueCounts', 'defaultMedium', 'useMobileLayout', 'mergeChangedRows', 'mergeFirstPage', 'newestActivity', 'listRefresh', 'heldRefresh', 'useChatFolders',
     'hasManyNumbers', 'TABS', 'channelOptions', 'filterChips', 'filterParams', 'loadFilters', 'saveFilters', 'withoutFilter', 'withoutFilters', 'VIEWS', 'listParams',
+    'nextTick', 'inboxCache', 'canLinkRow',
     script + '\nreturn { rows, next, loading, more };').bind(null, useLoadMore)
   const originalFetch = globalThis.fetch, originalWindow = globalThis.window, originalObserver = globalThis.IntersectionObserver
   const requests = [], observers = []
@@ -80,7 +85,7 @@ test('a live change while the next page loads keeps the loaded pages and runs af
     state = scope.run(() => make(() => ({}), () => () => {}, () => ({}), fn => mount = fn, () => {}, computed, ref, watch, coreApi,
       (_doctypes, _kinds, refresh) => { live = refresh }, mediumOptions, () => ({ counts: ref({}) }), defaultMedium, () => ref(false), mergeChangedRows, mergeFirstPage, newestActivity, listRefresh, heldRefresh,
       () => ({ folders: ref([]), changes: ref(0), moved: ref(null), move: async () => {} }),
-      () => false, TABS, channelOptions, filterChips, filterParams, (...args) => ({ ...loadFilters(...args), tab: 'unread' }), saveFilters, withoutFilter, withoutFilters, VIEWS, listParams))
+      () => false, TABS, channelOptions, filterChips, filterParams, (...args) => ({ ...loadFilters(...args), tab: 'unread' }), saveFilters, withoutFilter, withoutFilters, VIEWS, listParams, nextTick, { get() {}, set() {}, scroll() {} }, canLinkRow))
     await mount(); await idle()
     state.more.value = {}
     await nextTick()

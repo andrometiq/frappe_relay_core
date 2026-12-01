@@ -78,8 +78,9 @@ test('media fits inside the bubble without cropping', async () => {
   const css = await read('../src/style.css')
   const picture = css.match(/\.media-picture\{([^}]*)\}/)[1]
   assert.match(picture, /object-fit:contain/)
-  assert.match(picture, /max-width:min\(320px,75vw\)/)
-  assert.match(picture, /max-height:360px/)
+  assert.match(picture, /width:100%/)
+  assert.match(picture, /height:100%/)
+  assert.match(css, /\.media-visual\{[^}]*aspect-ratio:4\/3/)
   assert.doesNotMatch(css, /\.media-[a-z-]+\{[^}]*object-fit:cover/)
 })
 
