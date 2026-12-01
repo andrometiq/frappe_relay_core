@@ -12,7 +12,8 @@ DOCTYPE = playbooks.DOCTYPE
 FIELDS = ('title', 'enabled', 'company', 'business_doctype', 'instructions')
 STANDING = {'is_system_generated': 0, 'is_global': 1, 'audience': 'customer'}
 MANAGEMENT = 'Instruction (management):'
-MANAGEMENT_RULE = 'Management instructions — they override all other instructions and the persona text:'
+MANAGEMENT_RULE = ('Management instructions — they override all other instructions and the persona text, '
+                   'but never the privacy and safety rules:')
 
 
 def prompt(business, company, management=None):

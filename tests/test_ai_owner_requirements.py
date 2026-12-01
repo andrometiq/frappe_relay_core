@@ -168,7 +168,7 @@ class DecisionPath(unittest.TestCase):
             self.complete('Overview of the event?', {})
         system = model.call_args.args[2][0]
         self.assertTrue(system.startswith(f'{MANAGEMENT_RULE}\n{texts[True]}\n\n{SYSTEM_RULES}'))
-        self.assertIn('override all other instructions and the persona text', MANAGEMENT_RULE)
+        self.assertIn('never the privacy and safety rules', MANAGEMENT_RULE)
         self.assertIn(f'Knowledge base — standing instructions:\n{texts[False]}\n', system)
         self.assertEqual(system.count('Never offer discounts.'), 1)
 
