@@ -54,6 +54,19 @@ class ActionPermissionTests(unittest.TestCase):
         self.assertFalse(access.action_permission(self.action))
         self.fake.get_doc.assert_not_called()
 
+    def test_a_send_in_a_chat_without_a_record_stays_its_senders(self):
+        # The send's snapshot says the chat had no record: its sender may read (so reconcile a repeat of) it.
+        self.reference.return_value = None
+        self.action.payload = json.dumps({'business': [None, None]})
+        self.assertTrue(access.action_permission(self.action))
+        self.source.has_permission.assert_called_with('read', user='sender')
+        self.assertFalse(access.action_permission(self.action, user='other'))
+        self.source.has_permission.return_value = False
+        self.assertFalse(access.action_permission(self.action), 'the source must stay readable')
+        self.source.has_permission.return_value = True
+        self.source.legacy_triage = 1
+        self.assertFalse(access.action_permission(self.action), 'a triage record never gives ownership')
+
     def test_explicit_snapshot_never_falls_back_to_readable_shared_contact(self):
         self.action.payload = json.dumps({'business': ['Supplier', 'S1']})
         self.source.has_permission.return_value = False
