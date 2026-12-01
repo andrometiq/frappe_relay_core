@@ -156,7 +156,7 @@ CASES = {
                     ((SKILL, None), {})),
 }
 COVERED_ELSEWHERE = {'campaigns_validate', 'campaigns_control', 'chat_claim', 'chat_release', 'changes_since', 'activity_log',
-                     'messages_media_read', 'messages_document_read'}
+                     'messages_media_read', 'messages_document_read', 'app_tools_list', 'app_tool_call', 'app_tools_run_code'}
 
 
 def run_case(name, arguments, targets):

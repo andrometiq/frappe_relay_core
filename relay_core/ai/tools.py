@@ -198,7 +198,7 @@ class Reader:
         if not self.scope:
             raise ValueError('Authenticated read scope is required')
         message = frappe.get_doc('Relay Message', self.scope['message'])
-        user, business, scope = context(self.skill, message)
+        user, business, scope = context(self.skill, message, automation=self.scope.get('automation', True))
         if user != self.user or business != self.business or scope != self.scope:
             raise ValueError('Sender scope changed')
 

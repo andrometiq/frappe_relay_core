@@ -28,6 +28,7 @@ GUIDE = """# Relay guide
 - **Confirm**: campaign start, schedule, resume and retry, template delete and flow publish need `confirm: true`. Campaign start and schedule also need `expected_recipients` equal to the count from `campaigns_validate`.
 - **Permissions**: you act as the API key's user. A chat, record or campaign the user cannot see returns "Not found" or "Not permitted". Campaigns, contacts_create and flows need the Relay Communication Manager role. An external AI user has Relay Communication User (chats and tickets of its business types) and Relay AI Agent (templates, events, knowledge and reading the persona).
 - **AI setup**: events, knowledge and the persona work whether the Enable AI features switch is on or off; your replies use them too. Skills need the switch, which only a System Manager can turn on. Saving events and knowledge needs Relay Communication Manager or Relay AI Agent; saving the persona and skills needs Relay Communication Manager. A new event, knowledge entry or skill needs a `request_key`. A skill answers customers only when it is enabled in Automatic (Live) mode; that save needs `confirm: true`.
+- **App tools**: the site's apps can give the Relay AI approved read tools, such as open orders or the account balance. `app_tools_list` lists the ones you may call for the sender of one incoming message; `app_tool_call` and `app_tools_run_code` run them with the same approval, code hash and sender scope checks as the Relay AI, so they read only that sender's own data. They need your read access to the chat. Every run is in `activity_log` with hashed arguments and code. A script runs under RestrictedPython with the guards of Frappe server scripts but without the Frappe API, so the site needs no server scripts; the time limit stops script lines, not a tool call that is already running.
 - **Templates** go to Meta for review the moment you create or update them; there is no local draft. Status starts as PENDING; read it again with `templates_list`.
 
 - **Several actors**: staff in the portal, the Relay automation and AI, and other MCP agents can work on the same chats. Each MCP agent is its own Frappe user. Replies show `sent_by` and `via` (`mcp`, `automation`, `staff` or `system`).
@@ -56,6 +57,11 @@ GUIDE = """# Relay guide
 2. Ask the customer for a missing search value, such as their city.
 3. `business_lookup` with that type and filters on search fields only, such as `{"city": "Madurai"}`. With no match, try a wider field, such as territory.
 4. Tell the customer only the returned values. With no match, say so and offer a person (`chat_comment_add`); never guess a record.
+
+**Answer from the sender's business data** (such as "what are my open orders?")
+1. `app_tools_list` with the incoming message to see the tools and their parameters.
+2. `app_tool_call` with one tool and its `args`. For several calls, totals or a short summary of many rows, use `app_tools_run_code` with a script such as `rows = tools.open_orders(status="Open")` then `result = {"count": len(rows)}`.
+3. Tell the customer only the returned values. On an error, do not guess; ask a person (`chat_comment_add`).
 
 **Create a template**
 1. `templates_media_upload` when the header has an image, video or document; put the returned `handle` (not `id`) in the header's `example.header_handle`.
