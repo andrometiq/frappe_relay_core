@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import frappe
 
 import relay_core.mcp_tools  # noqa: F401  Registers every tool.
-from relay_core.ai.registry import ToolContext, bridge, relay_tool
+from relay_core.ai.registry import ToolContext, bridge, relay_tool, sandbox
 from relay_core.ai.registry.builtin import UNAVAILABLE
 from relay_core.mcp_tools import app_tools, registry
 from relay_core.mcp_tools.registry import READ
@@ -226,7 +226,7 @@ class CodeModeTests(AppToolCase):
                 result = self.call('app_tools_run_code', {'message': MSG, 'code': code})
                 self.assertTrue(result['isError'])
                 self.assertIn(message, result['content'][0]['text'])
-        with patch.object(app_tools, 'CODE_SECONDS', 0.1):
+        with patch.object(app_tools, 'CODE_SECONDS', 0.1), patch.object(sandbox, 'MAX_STEPS', 10**9):
             result = self.call('app_tools_run_code', {'message': MSG, 'code': 'while True:\n    pass'})
         self.assertEqual(result['content'][0]['text'], 'Code ran out of time')
         self.assertEqual({log['status'] for log in self.logs}, {'Failed'})

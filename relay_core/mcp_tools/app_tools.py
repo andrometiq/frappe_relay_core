@@ -144,9 +144,12 @@ def app_tool_call(message, tool, args=None):
                f'calls, {RESULT_CHARS} result characters. Only tools, datetime (date, datetime, timedelta) and basic '
                'builtins (len, sum, min, max, sorted, round, dict, list, set, str, int, float, range, zip, enumerate, '
                'any, all, abs, map, filter, reversed, isinstance, ValueError) exist: no import, frappe, open, print, '
-               'getattr, type, class or try. The script is logged as a hash, never stored.',
+               'getattr, type, class or try. Memory: each value at most 100000 items or characters, 1000000 in total, '
+               '200000 steps; no % formatting or f-string widths; str() of a list or dict gives JSON text. The script is '
+               'logged as a hash, never stored.',
     'errors': '"Code is not allowed: ..." for a forbidden statement or name; "Code failed: <error>" (a failed tool call '
-              'ends the script); "Code ran out of time"; "Code made more than N tool calls"; "result must be JSON data"; '
+              'ends the script); "Code ran out of time"; "Code made more than N tool calls"; "Code made a value larger than '
+              '100000 items or characters"; "Code ran more than 200000 steps"; "result must be JSON data"; '
               'and the app_tool_call errors.'})
 def app_tools_run_code(message, code):
     run = ToolRun(message, readable_message(message))

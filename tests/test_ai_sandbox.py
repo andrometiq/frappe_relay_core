@@ -2,6 +2,7 @@
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 from relay_core.ai.registry import sandbox
 from relay_core.ai.registry.sandbox import CodeError
@@ -81,6 +82,7 @@ class ForbiddenTests(unittest.TestCase):
 
 class LimitTests(unittest.TestCase):
     def test_a_loop_stops_at_the_time_limit(self):
+        self.enterContext(patch.object(sandbox, 'MAX_STEPS', 10**9))
         for code in ('while True:\n    pass',
                      'def spin(value):\n    while True:\n        pass\nresult = sorted([2, 1], key=spin)'):
             started = time.monotonic()
@@ -106,3 +108,70 @@ class LimitTests(unittest.TestCase):
         with self.assertRaises(CodeError):
             run('while True:\n    pass', seconds=0.05)
         self.assertIs(sys.gettrace(), previous)
+
+
+class MemoryTests(unittest.TestCase):
+    def test_size_multiplying_operations_are_refused_before_they_run(self):
+        cases = {
+            'result = "x" * 10**9': 'value larger than 100000',
+            'result = [0] * 10**9': 'value larger than 100000',
+            'result = 10 ** 10 ** 8': 'number larger than 100000 bits',
+            'result = 1 << 10**9': 'number larger than 100000 bits',
+            'x = 7\nfor index in range(30):\n    x = x * x': 'number larger than 100000 bits',
+            'result = "a".ljust(10**9)': 'ljust is not allowed',
+            'result = ("a" * 1000).replace("a", "b" * 1000)': 'text larger than 100000',
+            'result = ",".join(["x" * 90000] * 90000)': 'text larger than 100000',
+            'result = "%0999999999d" % 1': '% formatting is not allowed',
+            'result = list(range(10**12))': 'range larger than 100000',
+            'result = sum([[1]] * 10, [])': 'sum adds numbers only',
+        }
+        for code, message in cases.items():
+            with self.subTest(code=code), self.assertRaisesRegex(CodeError, message):
+                run(code)
+
+    def test_doubling_is_stopped_at_the_value_size(self):
+        for code in ('x = "ab"\nfor index in range(40):\n    x = x + x',
+                     'x = [1]\nfor index in range(40):\n    x += x',
+                     'x = [1]\nfor index in range(40):\n    x.extend(x)',
+                     'x = [1]\nfor index in range(40):\n    x = [*x, *x]'):
+            with self.subTest(code=code), self.assertRaisesRegex(CodeError, 'larger than 100000|in total'):
+                run(code)
+
+    def test_copies_count_against_the_run_total(self):
+        for copy in ('list(big)', 'big[:]', '[*big]', 'sorted(big)', 'str(big)'):
+            code = f'big = list(range(9000))\nkeep = []\nfor index in range(200):\n    keep.append({copy})'
+            with self.subTest(copy=copy), self.assertRaisesRegex(CodeError, 'items or characters in total'):
+                run(code)
+
+    def test_shared_nesting_cannot_expand_into_text(self):
+        nested = 'a = [1]\nfor index in range(60):\n    a = [a, a]\n'
+        for code, message in ((nested + 'result = str(a)', 'text larger than 100000'),
+                              (nested + 'result = f"{a}"', 'text larger than 100000'),
+                              (nested + 'result = a', 'result has more than 1000 characters')):
+            with self.subTest(code=code), self.assertRaisesRegex(CodeError, message):
+                run(code)
+
+    def test_loop_steps_are_bounded(self):
+        with self.assertRaisesRegex(CodeError, 'Code ran more than 200000 steps'):
+            run('keep = []\nwhile True:\n    keep.append(1)', seconds=30)
+
+    def test_f_string_widths_are_refused(self):
+        for code in ('result = f"{1:>999999999}"', 'width = 9\nresult = f"{1:>{width}}"'):
+            with self.subTest(code=code), self.assertRaisesRegex(CodeError, 'Code is not allowed: .*f-string format'):
+                run(code)
+
+    def test_everyday_code_still_works(self):
+        code = ('rows = tools.orders(limit=5)\n'
+                'names = [row["name"] for row in rows if isinstance(row, dict) and isinstance(row["amount"], (int, float))]\n'
+                'total = 0\n'
+                'for row in rows:\n'
+                '    total += row["amount"]\n'
+                'names += ["SO-X"]\n'
+                'counts = {}\n'
+                'counts["all"] = counts.get("all", 0) + len(rows)\n'
+                'result = {"names": "-".join(names), "total": f"{total / 3:.2f}", "label": f"{names[0]!r} " + str(5),\n'
+                '          "parts": "a,b".split(","), "top": sorted(rows, key=lambda row: -row["amount"])[0]["name"],\n'
+                '          "counts": counts, "pairs": dict(zip(["a"], [1])), "unique": sorted(set([3, 1, 3]))}')
+        self.assertEqual(run(code), {'names': 'SO-0-SO-1-SO-2-SO-3-SO-4-SO-X', 'total': '33.33', 'label': "'SO-0' 5",
+                                     'parts': ['a', 'b'], 'top': 'SO-4', 'counts': {'all': 5}, 'pairs': {'a': 1},
+                                     'unique': [1, 3]})
