@@ -98,6 +98,10 @@ Tools without a scope target: `business_lookup`, `business_lookup_types`, `event
 
 Tools with a scope target:
 
+- `app_tool_call`: `message` is a message of the scope chat.
+- `app_tool_send_file`: `message` is a message of the scope chat.
+- `app_tools_list`: `message` is a message of the scope chat.
+- `app_tools_run_code`: `message` is a message of the scope chat.
 - `chat_claim`: `contact` is the scope chat.
 - `chat_comment_add`: `contact` is the scope chat; every one of `messages` is a message of the scope chat.
 - `chat_mark_read`: `contact` is the scope chat.
