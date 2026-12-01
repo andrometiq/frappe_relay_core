@@ -52,17 +52,13 @@ def stored(source):
 def create(source, provider, reserve=None):
     """Caller holds lock(source). Never call with a database row lock held. `provider` is an AI Model or a legacy
     Relay AI Provider; the provider guard of AI models applies to both."""
-    from relay_core.ai.adapter import allowed_auth_types
     from relay_core.attachments import read
-    is_model = provider.doctype == 'AI Model'
-    if not is_model and AUTH_TYPE not in allowed_auth_types():
-        raise ProviderError('Voice transcription uses an API key, which Relay Settings does not allow')
+    check_provider(provider)
     digest = message_hash(source)
     response = read(source.name)
     if reserve:
         reserve()
-    transcribe = model_transcript if is_model else legacy_transcript
-    text, details = transcribe(source, provider, response.get_data(), response.mimetype)
+    text, details = transcribe(provider, response.get_data(), response.mimetype, ('Relay Message', source.name))
     details.update(created_at=str(frappe.utils.now_datetime()), source_hash=digest)
     frappe.db.get_value('Relay Message', source.name, 'name', for_update=True)
     # An edit or revoke during the call must not receive the old audio's text.
@@ -71,14 +67,29 @@ def create(source, provider, reserve=None):
     return text, details
 
 
-def legacy_transcript(source, provider, raw, mime):
+def check_provider(provider):
+    """A legacy Relay AI Provider pays with its API key, which Relay Settings must allow."""
+    from relay_core.ai.adapter import allowed_auth_types
+    if provider.doctype != 'AI Model' and AUTH_TYPE not in allowed_auth_types():
+        raise ProviderError('Voice transcription uses an API key, which Relay Settings does not allow')
+
+
+def transcribe(provider, raw, mime, reference):
+    """The text and details of one audio file after check_provider. `reference` is the (doctype, name) that the
+    model call log names."""
+    if provider.doctype == 'AI Model':
+        return model_transcript(reference, provider, raw, mime)
+    return legacy_transcript(provider, raw, mime)
+
+
+def legacy_transcript(provider, raw, mime):
     from relay_core.automation.multimodal import transcribe
     text = transcribe(provider.model, provider.get_password('api_key'), raw, mime,
         allow_in_test_mode=bool(provider.get('allow_in_test_mode')))
     return text, {'provider': provider.provider, 'model': provider.model}
 
 
-def model_transcript(source, ai_model, raw, mime):
+def model_transcript(reference, ai_model, raw, mime):
     """The transcript from a frappe_tools AI Model that reads audio; `adapter.route` applies the provider guard."""
     import base64
 
@@ -96,8 +107,8 @@ def model_transcript(source, ai_model, raw, mime):
 
     try:
         outcome = client.try_model(account, model.model_id, build_request, options,
-            dict(extraction=None, target_doctype=None, phase=None, reference_doctype='Relay Message',
-                 reference_name=source.name, run_id=None), time.monotonic() + MODEL_TIMEOUT)
+            dict(extraction=None, target_doctype=None, phase=None, reference_doctype=reference[0],
+                 reference_name=reference[1], run_id=None), time.monotonic() + MODEL_TIMEOUT)
     except client.DeadlineReached:
         raise ProviderError('The transcription model did not answer in time') from None
     if not outcome['ok']:

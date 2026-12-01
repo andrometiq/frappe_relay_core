@@ -252,11 +252,16 @@ def rate_run(run, rating='', comment='', scope='Business'):
     if rating != 'Down' or not comment:
         return {'name': doc.name, 'feedback_rating': rating, 'memory': None}
     business = frappe.db.get_value('Relay Message', doc.message, ['business_doctype', 'business_name'], as_dict=True)
-    fact = frappe.get_doc(dict(doctype=DOCTYPE, skill=doc.skill, scope=scope, source='Feedback', source_run=doc.name,
-                               status='Active', content=comment, **(business or {} if scope == 'Business' else {})))
+    fact = feedback_fact(doc.skill, scope, business, comment, run=doc.name)
     check_staff_write(fact)
     fact.insert()
     return {'name': doc.name, 'feedback_rating': rating, 'memory': fact.name}
+
+
+def feedback_fact(skill: str, scope: str, business: dict | None, content: str, run: str | None = None):
+    """An unsaved Active fact of staff feedback on an AI reply. The caller checks the writer and inserts it."""
+    return frappe.get_doc(dict(doctype=DOCTYPE, skill=skill, scope=scope, source='Feedback', source_run=run,
+                               status='Active', content=content, **((business or {}) if scope == 'Business' else {})))
 
 
 def install_indexes() -> None:
