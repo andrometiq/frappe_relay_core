@@ -9,6 +9,7 @@
     "user",
     "relay_contact",
     "comment",
+    "feedback",
     "kind",
     "is_read",
     "event_key"
@@ -36,11 +37,18 @@
       "options": "Relay Internal Comment"
     },
     {
+      "fieldname": "feedback",
+      "label": "Message feedback",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "options": "Relay Message Feedback"
+    },
+    {
       "fieldname": "kind",
       "label": "Kind",
       "fieldtype": "Select",
       "read_only": 1,
-      "options": "Mention\nTask\nReply"
+      "options": "Mention\nTask\nReply\nFeedback"
     },
     {
       "fieldname": "is_read",
@@ -64,5 +72,6 @@
       "export": 1,
       "print": 1
     }
-  ]
+  ],
+  "modified": "2026-12-01 12:00:00.000000"
 }

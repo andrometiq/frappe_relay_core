@@ -240,11 +240,14 @@ def notifications(before=None):
     if before:
         if not isinstance(before,str) or not re.fullmatch(r'RELAY-NOTIFY-[0-9]{10}',before):frappe.throw('Invalid notification cursor')
         filters['name']=['<',before]
-    rows=frappe.get_all('Relay Notification',filters=filters,fields=['name','relay_contact','comment','kind','is_read','creation'],order_by='name desc',limit_page_length=31)
+    rows=frappe.get_all('Relay Notification',filters=filters,fields=['name','relay_contact','comment','feedback','kind','is_read','creation'],order_by='name desc',limit_page_length=31)
     items=[]
     for row in rows[:30]:
         try:readable_contact(row.relay_contact)
         except frappe.PermissionError:continue
+        if row.feedback:
+            from relay_core.message_feedback import notice
+            items.append(dict(row,contact_name=frappe.db.get_value('Relay Contact',row.relay_contact,'display_name'),**notice(row.feedback)));continue
         doc=frappe.get_doc('Relay Internal Comment',row.comment)
         if doc.deleted:continue
         try: value=serialize(doc)

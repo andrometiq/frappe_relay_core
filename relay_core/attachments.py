@@ -120,7 +120,7 @@ def response(raw,mime,filename,download):
     from werkzeug.wrappers import Response
     # Never render active formats on the site's origin. PDF embeds are sandboxed
     # in the UI and get a restrictive response policy as a second boundary.
-    safe={'image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','audio/mpeg','audio/mp4','audio/ogg','audio/wav','application/ogg','application/pdf'}
+    safe={'image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','audio/mpeg','audio/mp4','audio/ogg','audio/wav','audio/webm','application/ogg','application/pdf'}
     mime=mime.split(';')[0]
     inline=mime in safe and str(download)!='1'
     filename=re.sub(r'[^A-Za-z0-9._-]','_',filename or 'attachment')[:120]

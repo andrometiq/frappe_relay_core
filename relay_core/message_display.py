@@ -49,29 +49,41 @@ def decorate_messages(rows, channels):
 
 def add_senders(rows):
     """Name who sent each outgoing row as `sender`: {'user', 'name', 'image'} for a person, or {'automated': 1, 'name': 'Automation'}.
-    Rows must already be permission-checked; this adds only the sender's display card."""
+    Rows must already be permission-checked; this adds only the sender's display card and the message feedback."""
     outgoing = [row['name'] for row in rows if row.get('direction') == 'Outgoing' and row.get('name')]
     if not outgoing:
         return rows
-    found = senders(outgoing)
+    found = origins(outgoing)
+    users = {name: person(origin) for name, origin in found.items()}
     from relay_core.user_profiles import user_cards
-    cards = {card['user']: card for card in user_cards(sorted({user for user in found.values() if user}))}
+    cards = {card['user']: card for card in user_cards(sorted({user for user in users.values() if user}))}
     for row in rows:
-        if row.get('name') not in found:
+        if row.get('name') not in users:
             continue
-        user = found[row['name']]
+        user = users[row['name']]
         card = cards.get(user) or {}
         row['sender'] = {'user': user, 'name': card.get('name') or user, 'image': card.get('image') or ''} if user \
             else {'automated': 1, 'name': 'Automation'}
-    return rows
+    from relay_core.message_feedback import add_feedback
+    return add_feedback(rows, found)
 
 
 def senders(outgoing):
-    """{message name: user who sent it, or None for Automation} of outgoing messages.
+    """{message name: user who sent it, or None for Automation} of outgoing messages."""
+    return {name: person(origin) for name, origin in origins(outgoing).items()}
+
+
+def person(origin):
+    return None if origin['automatic'] else origin['user']
+
+
+def origins(outgoing):
+    """{message name: {'user', 'automatic', 'run'}} of outgoing messages.
 
     The send action's owner is the person who pressed Send, unless the action is an automatic delivery (automation, flow,
     business event, routing, ticket notice, automatic email) or an AI handoff notice. A message without an action is an
-    old-app import by its author, or else the system's own (Hub campaign imports, business prompts): Automation."""
+    old-app import by its author, or else the system's own (Hub campaign imports, business prompts): Automation.
+    `run` is the automation run that wrote the message; a handoff notice has none."""
     import frappe
     from relay_core.messaging import automatic_delivery
     # A sent message keeps its send action's request key as source_key; that key is the action's unique index.
@@ -85,8 +97,9 @@ def senders(outgoing):
         action = actions.get(message.get('source_key'))
         payload = action_payload(action.payload) if action else {}
         user = action.owner if action else message.get('legacy_author')
-        automatic = automatic_delivery(payload) or payload.get('handoff_notice')
-        found[name] = None if automatic or user in (None, '', 'Guest') else user
+        notice = payload.get('handoff_notice')
+        found[name] = {'user': None if user in (None, '', 'Guest') else user, 'automatic': bool(automatic_delivery(payload) or notice),
+                       'run': None if notice else payload.get('automation_run')}
     return found
 
 

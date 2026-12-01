@@ -1,0 +1,263 @@
+"""Message feedback: who wrote a message, who may give feedback, and what feedback changes."""
+import base64
+import contextlib
+import unittest
+from unittest.mock import Mock, patch
+
+import test_ai_skills as fixtures
+from relay_core import message_feedback
+from relay_core.permissions import AI_AGENT
+
+MSG = 'RELAY-MSG-0000000001'
+KEY = 'feedback-key-0001'
+OWNER = 'owner@example.invalid'
+STAFF = 'anitha@example.invalid'
+MEERA = 'meera@example.invalid'
+
+
+def origin(user=None, automatic=False, run=None):
+    return {'user': user, 'automatic': automatic, 'run': run}
+
+
+def throw(message, exc=ValueError):
+    raise exc(message)
+
+
+class FeedbackCase(unittest.TestCase):
+    def setUp(self):
+        self.f = fixtures.framework()
+        self.f.throw = throw
+        self.f.ValidationError = type('ValidationError', (Exception,), {})
+        self.f.parse_json = lambda value: __import__('json').loads(value)
+        self.f.session.user = OWNER
+        self.f.get_roles = Mock(side_effect=lambda user=None: [AI_AGENT] if user == MEERA else ['Relay Communication User'])
+        self.inserted = []
+        self.f.get_doc.side_effect = self.get_doc
+        self.runs = [('RUN-AI', 'Orders'), ('RUN-RULE', None)]
+        self.f.get_all.side_effect = self.get_all
+        self.feedback_rows, self.files = [], []
+        self.enterContext(patch.object(message_feedback, 'frappe', self.f))
+        self.giver = self.enterContext(patch.object(message_feedback, 'can_admin_ai', return_value=True))
+        self.enterContext(patch.object(message_feedback.locks, 'lock', return_value=contextlib.nullcontext()))
+        self.enterContext(patch('relay_core.user_profiles.user_cards', return_value=[{'user': OWNER, 'name': 'Owner'}]))
+        self.enterContext(patch('relay_core.file_limits.get_max_bytes', return_value=100))
+        self.enterContext(patch('relay_core.file_limits.frappe', self.f))
+        self.enterContext(patch('relay_core.realtime.contact_changed'))
+        self.enterContext(patch('relay_core.business_inbox.changed'))
+
+    def get_doc(self, *args):
+        if isinstance(args[0], dict):
+            doc = fixtures.Doc(args[0], name=f'DOC-{len(self.inserted) + 1}')
+            self.inserted.append(doc)
+            return doc
+        return fixtures.Doc(doctype=args[0], name=args[1])
+
+    def get_all(self, doctype, filters=None, fields=None, **kwargs):
+        if doctype == 'Relay Automation Run':
+            return [row for row in self.runs if row[0] in filters['name'][1]]
+        if doctype == message_feedback.DOCTYPE:
+            return [fixtures.Doc(row) for row in self.feedback_rows if row['message'] in filters['message'][1]]
+        return [fixtures.Doc(row) for row in self.files]
+
+    def message(self, origin_value, **changes):
+        source = fixtures.Doc(dict(name=MSG, direction='Outgoing', relay_contact='RELAY-CON-0000000001', message_data={},
+                                   business_doctype='Customer', business_name='Kestrel Traders') | changes)
+        self.enterContext(patch.object(message_feedback, 'readable_message', return_value=(source, None)))
+        self.enterContext(patch('relay_core.message_display.origins', return_value={MSG: origin_value}))
+        return source
+
+
+class AuthorTests(FeedbackCase):
+    def test_a_person_or_the_ai_writes_and_automatic_sends_have_no_author(self):
+        rows = [{'name': name, 'direction': 'Outgoing', 'message_data': data} for name, data in (
+            ('staff', {}), ('ai', {}), ('rule', {}), ('agent', {}), ('flow', {}), ('admin', {}), ('notice', {}),
+            ('template', {'kind': 'text', 'template': {'name': 'offer'}}), ('campaign', '{"campaign": "C1"}'))]
+        found = {'staff': origin(STAFF), 'ai': origin(None, True, 'RUN-AI'), 'rule': origin('Administrator', True, 'RUN-RULE'),
+                 'agent': origin(MEERA), 'flow': origin(STAFF, True), 'admin': origin('Administrator'),
+                 'notice': origin(STAFF, True), 'template': origin(STAFF), 'campaign': origin(None, True)}
+        authors = message_feedback.authors(rows, found)
+        self.assertEqual(authors['staff'], {'kind': 'Staff', 'user': STAFF, 'run': None, 'skill': None})
+        self.assertEqual(authors['ai'], {'kind': 'AI', 'user': None, 'run': 'RUN-AI', 'skill': 'Orders'})
+        self.assertEqual(authors['agent']['kind'], 'AI', 'An MCP agent with the Relay AI Agent role is the AI')
+        self.assertEqual(set(authors), {'staff', 'ai', 'agent'},
+                         'Rule automation, flows, notices, Administrator, templates and campaigns take no feedback')
+
+    def test_rows_show_feedback_to_a_giver_and_to_the_author_only(self):
+        self.feedback_rows = [dict(name='FBK-1', message='staff', text='Shorter please', given_by=OWNER, voice_file='FILE-1')]
+        self.files = [dict(name='FILE-1', file_name='voice.webm', file_size=9, attached_to_name='FBK-1')]
+        rows = [{'name': 'staff', 'direction': 'Outgoing'}, {'name': 'auto', 'direction': 'Outgoing'}]
+        message_feedback.add_feedback(rows, {'staff': origin(STAFF), 'auto': origin(None, True)})
+        self.assertEqual((rows[0]['author'], rows[0]['feedback_allowed']), ({'kind': 'Staff', 'user': STAFF}, True))
+        self.assertEqual(rows[0]['feedback'][0]['given_by_name'], 'Owner')
+        self.assertEqual(rows[0]['feedback'][0]['files'], [{'name': 'FILE-1', 'file_name': 'voice.webm', 'file_size': 9, 'voice': True}])
+        self.assertNotIn('author', rows[1])
+        self.giver.return_value = False
+        for user, shown in ((STAFF, 1), ('other@example.invalid', 0)):
+            self.f.session.user = user
+            rows = [{'name': 'staff', 'direction': 'Outgoing'}]
+            message_feedback.add_feedback(rows, {'staff': origin(STAFF)})
+            self.assertFalse(rows[0]['feedback_allowed'], user)
+            self.assertEqual(len(rows[0]['feedback']), shown, user)
+
+
+class AddTests(FeedbackCase):
+    def add(self, text='Too formal', files=None, key=KEY):
+        self.f.db.get_value.return_value = None
+        with patch.object(message_feedback, 'result', side_effect=lambda name: name):
+            return message_feedback.add(MSG, key, text, files)
+
+    def test_a_user_who_is_not_a_giver_is_denied_before_anything_is_read(self):
+        self.giver.return_value = False
+        with patch.object(message_feedback, 'readable_message') as read, self.assertRaisesRegex(PermissionError, 'Relay AI Admin'):
+            message_feedback.add(MSG, KEY, 'Too formal')
+        read.assert_not_called()
+        self.assertEqual(self.inserted, [])
+
+    def test_automatic_sends_and_empty_feedback_are_refused(self):
+        self.message(origin(None, True))
+        with self.assertRaisesRegex(ValueError, 'not for automatic sends'):
+            self.add()
+        self.assertEqual(self.inserted, [])
+
+    def test_empty_feedback_is_refused(self):
+        self.message(origin(STAFF))
+        with self.assertRaisesRegex(ValueError, 'Write feedback'):
+            self.add('  ')
+
+    def test_staff_feedback_notifies_the_author_and_learns_nothing(self):
+        self.message(origin(STAFF))
+        with patch('relay_core.permissions.can_read_contact_as', return_value=True), \
+                patch('relay_core.ai.fact_memory.feedback_fact') as fact:
+            self.add()
+        feedback, notification = self.inserted
+        self.assertEqual((feedback.author, feedback.author_kind, feedback.given_by, feedback.text), (STAFF, 'Staff', OWNER, 'Too formal'))
+        self.assertEqual((notification.doctype, notification.user, notification.feedback, notification.kind),
+                         ('Relay Notification', STAFF, feedback.name, 'Feedback'))
+        fact.assert_not_called()
+
+    def test_an_author_who_lost_the_chat_or_gives_their_own_feedback_gets_no_notice(self):
+        self.message(origin(STAFF))
+        with patch('relay_core.permissions.can_read_contact_as', return_value=False):
+            self.add()
+        self.f.session.user = STAFF
+        self.add(key='feedback-key-0002')
+        self.assertEqual([doc.doctype for doc in self.inserted], [message_feedback.DOCTYPE] * 2)
+
+    def test_ai_feedback_becomes_a_business_fact_of_the_skill(self):
+        self.message(origin(None, True, 'RUN-AI'))
+        fact = fixtures.Doc(name='RELAY-AIM-0000000001')
+        with patch('relay_core.ai.fact_memory.feedback_fact', return_value=fact) as make, \
+                patch.object(message_feedback.ai_features, 'is_enabled', return_value=True):
+            self.add(' Never promise  same day dispatch. ')
+        make.assert_called_once_with('Orders', 'Business', {'business_doctype': 'Customer', 'business_name': 'Kestrel Traders'},
+                                     'Never promise same day dispatch.')
+        feedback = self.inserted[0]
+        self.assertEqual((feedback.author_kind, feedback.automation_run, feedback.skill, feedback.memory),
+                         ('AI', 'RUN-AI', 'Orders', 'RELAY-AIM-0000000001'))
+
+    def test_a_full_memory_keeps_the_feedback_without_a_fact(self):
+        self.message(origin(None, True, 'RUN-AI'), business_name=None)
+        fact = fixtures.Doc()
+        fact.insert = Mock(side_effect=self.f.ValidationError('full'))
+        with patch('relay_core.ai.fact_memory.feedback_fact', return_value=fact) as make, \
+                patch.object(message_feedback.ai_features, 'is_enabled', return_value=True):
+            self.add()
+        self.assertEqual(make.call_args.args[1:3], ('Skill', None), 'Without a business the fact is for the skill')
+        self.assertIsNone(self.inserted[0].memory)
+
+    def test_a_voice_note_and_files_are_private_attachments_and_the_voice_is_transcribed(self):
+        self.message(origin(STAFF))
+        voice = base64.b64encode(b'webm').decode()
+        files = [{'filename': 'voice.webm', 'content_base64': voice, 'voice': 1},
+                 {'filename': 'screen.png', 'content_base64': base64.b64encode(b'png').decode()}]
+        saved = []
+        attach = lambda filename, raw, name, doctype: saved.append((filename, raw, doctype)) or fixtures.Doc(name=f'FILE-{len(saved)}')
+        with patch('relay_core.attachments.save_attachment', side_effect=attach), \
+                patch('relay_core.permissions.can_read_contact_as', return_value=False), \
+                patch('relay_core.voice_transcripts.configured_provider', return_value=fixtures.Doc(name='Speech')), \
+                patch.object(message_feedback.ai_features, 'is_enabled', return_value=True):
+            self.add('', files)
+        self.assertEqual(saved, [('voice.webm', b'webm', message_feedback.DOCTYPE), ('screen.png', b'png', message_feedback.DOCTYPE)])
+        feedback = self.inserted[0]
+        self.assertEqual((feedback.voice_file, feedback.transcript_status), ('FILE-1', 'Pending'))
+        self.assertEqual(self.f.enqueue.call_args.kwargs['name'], feedback.name)
+
+    def test_files_are_bounded_in_count_voice_notes_type_and_total_size(self):
+        encoded = base64.b64encode(b'x' * 60).decode()
+        cases = [([{'filename': 'a.png', 'content_base64': 'eA=='}] * 7, 'at most 6 files'),
+                 ([{'filename': 'a.webm', 'content_base64': 'eA==', 'voice': 1}] * 2, 'one voice note'),
+                 ([{'filename': 'a.exe', 'content_base64': 'eA==', 'voice': 1}], 'WebM, Ogg'),
+                 ([{'filename': '../a.png', 'content_base64': 'eA=='}], 'plain file name'),
+                 ([{'filename': 'a.png', 'content_base64': encoded}] * 2, 'at most')]
+        for files, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                message_feedback.decoded_files(files)
+
+    def test_a_repeated_request_key_returns_the_first_feedback_and_other_text_is_refused(self):
+        self.message(origin(STAFF))
+        self.f.db.get_value.return_value = fixtures.Doc(name='FBK-1', message=MSG, text='Too formal')
+        with patch.object(message_feedback, 'result', side_effect=lambda name: name):
+            self.assertEqual(message_feedback.add(MSG, KEY, 'Too formal'), 'FBK-1')
+            with self.assertRaisesRegex(ValueError, 'already used'):
+                message_feedback.add(MSG, KEY, 'Other text')
+        self.assertEqual(self.inserted, [])
+
+
+class ReadTests(FeedbackCase):
+    def test_a_reader_who_neither_gives_feedback_nor_wrote_the_message_is_denied(self):
+        self.message(origin(STAFF))
+        self.giver.return_value = False
+        self.f.session.user = 'other@example.invalid'
+        with self.assertRaises(PermissionError):
+            message_feedback.read(MSG)
+        self.f.session.user = STAFF
+        self.assertEqual(message_feedback.read(MSG)['author'], {'kind': 'Staff', 'user': STAFF})
+
+    def test_a_file_of_another_record_is_not_served(self):
+        self.f.get_doc.side_effect = lambda doctype, name: fixtures.Doc(attached_to_doctype='Relay Message', is_private=1)
+        with self.assertRaises(PermissionError):
+            message_feedback.file('FILE-1')
+
+    def test_a_notification_names_the_message_and_previews_the_feedback(self):
+        from relay_core import collaboration
+        self.f.get_doc.side_effect = lambda doctype, name: fixtures.Doc(message=MSG, text='', transcript='Say sir')
+        self.assertEqual(message_feedback.notice('FBK-1'), {'message': MSG, 'body': 'Say sir'})
+        self.f.get_all = Mock(return_value=[fixtures.Doc(name='N1', relay_contact='C1', comment=None, feedback='FBK-1', kind='Feedback')])
+        self.f.db.get_value.return_value = 'Kestrel'
+        with patch.object(collaboration, 'frappe', self.f), patch.object(collaboration, 'require_access'), \
+                patch.object(collaboration, 'readable_contact', side_effect=[None, PermissionError]):
+            items = collaboration.notifications()['items']
+            self.assertEqual([(row['kind'], row['message'], row['body'], row['contact_name']) for row in items],
+                             [('Feedback', MSG, 'Say sir', 'Kestrel')])
+            self.assertEqual(collaboration.notifications()['items'], [], 'A chat the user lost hides its feedback notice')
+
+
+class TranscribeTests(FeedbackCase):
+    def setUp(self):
+        super().setUp()
+        self.doc = fixtures.Doc(name='FBK-1', transcript_status='Pending', voice_file='FILE-1', author_kind='AI', text='',
+                                skill='Orders', business_name=None)
+        file = fixtures.Doc(file_name='voice.webm', get_content=lambda encodings=(): b'webm')
+        self.f.get_doc.side_effect = lambda doctype, name: self.doc if doctype == message_feedback.DOCTYPE else file
+        self.enterContext(patch.object(message_feedback.ai_features, 'is_enabled', return_value=True))
+        self.enterContext(patch('relay_core.voice_transcripts.configured_provider', return_value=fixtures.Doc(doctype='AI Model')))
+
+    def test_the_transcript_is_saved_and_an_ai_reply_learns_from_it(self):
+        with patch('relay_core.voice_transcripts.transcribe', return_value=('Say sir', {})) as transcribe, \
+                patch.object(message_feedback, 'learn') as learn:
+            message_feedback.transcribe('FBK-1')
+        self.assertEqual(transcribe.call_args.args[1:], (b'webm', 'audio/webm', (message_feedback.DOCTYPE, 'FBK-1')))
+        self.assertEqual((self.doc.transcript, self.doc.transcript_status), ('Say sir', 'Completed'))
+        learn.assert_called_once_with(self.doc)
+
+    def test_a_provider_failure_marks_the_transcript_failed(self):
+        with patch('relay_core.voice_transcripts.transcribe', side_effect=ValueError('Choose supported audio up to 4 MiB')), \
+                patch.object(message_feedback, 'learn') as learn:
+            message_feedback.transcribe('FBK-1')
+        self.assertEqual(self.doc.transcript_status, 'Failed')
+        learn.assert_not_called()
+        self.assertEqual(self.f.session.user, OWNER, 'The job restores its user')
+
+
+if __name__ == '__main__':
+    unittest.main()

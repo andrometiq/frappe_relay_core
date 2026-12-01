@@ -49,9 +49,15 @@ class SenderTests(unittest.TestCase):
                 {'name': 'M4', 'direction': 'Outgoing'}, {'name': 'M5', 'direction': 'Outgoing'}, {'name': 'M6', 'direction': 'Incoming'},
                 *({'name': name, 'direction': 'Outgoing'} for name in ('M7', 'M8', 'M9', 'M10', 'M11'))]
         cards = [{'user': 'anitha@example.invalid', 'name': 'Anitha K', 'image': '/files/a.png'}]
-        with patch('frappe.get_all', side_effect=get_all), patch('relay_core.user_profiles.user_cards', return_value=cards) as read:
+        with patch('frappe.get_all', side_effect=get_all), patch('relay_core.user_profiles.user_cards', return_value=cards) as read, \
+                patch('relay_core.message_feedback.add_feedback', side_effect=lambda rows, found: rows) as feedback:
             add_senders(rows)
         read.assert_called_once_with(['anitha@example.invalid', 'old@example.invalid'])
+        found = feedback.call_args.args[1]
+        self.assertEqual(found['M3'], {'user': 'prakash@example.invalid', 'automatic': True, 'run': 'RUN-1'},
+                         'Feedback learns which automation run wrote a message')
+        self.assertIsNone(found['M10']['run'], 'A handoff notice is no reply of its run')
+        self.assertEqual(found['M1'], {'user': 'anitha@example.invalid', 'automatic': False, 'run': None})
         self.assertEqual(keys, [['K1', 'K2', 'K3', 'old-key', 'K7', 'K8', 'K9', 'K10', 'campaign-row-key']], 'Actions are read by their unique request key, in one query')
         self.assertEqual(rows[0]['sender'], {'user': 'anitha@example.invalid', 'name': 'Anitha K', 'image': '/files/a.png'})
         for row in rows[1:4]:

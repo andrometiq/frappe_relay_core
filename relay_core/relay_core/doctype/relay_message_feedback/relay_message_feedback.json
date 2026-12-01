@@ -1,0 +1,145 @@
+{
+  "doctype": "DocType",
+  "name": "Relay Message Feedback",
+  "module": "Relay Core",
+  "engine": "InnoDB",
+  "autoname": "RELAY-FBK-.##########",
+  "naming_rule": "Expression (old style)",
+  "track_changes": 1,
+  "field_order": [
+    "message",
+    "relay_contact",
+    "business_doctype",
+    "business_name",
+    "author",
+    "author_kind",
+    "automation_run",
+    "skill",
+    "given_by",
+    "text",
+    "voice_file",
+    "transcript",
+    "transcript_status",
+    "memory",
+    "request_key"
+  ],
+  "fields": [
+    {
+      "fieldname": "message",
+      "label": "Message",
+      "fieldtype": "Link",
+      "options": "Relay Message",
+      "reqd": 1,
+      "read_only": 1,
+      "search_index": 1
+    },
+    {
+      "fieldname": "relay_contact",
+      "label": "Conversation",
+      "fieldtype": "Link",
+      "options": "Relay Contact",
+      "reqd": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "business_doctype",
+      "label": "Business Type",
+      "fieldtype": "Link",
+      "options": "DocType",
+      "read_only": 1
+    },
+    {
+      "fieldname": "business_name",
+      "label": "Business Record",
+      "fieldtype": "Data",
+      "read_only": 1
+    },
+    {
+      "fieldname": "author",
+      "label": "Author",
+      "fieldtype": "Link",
+      "options": "User",
+      "read_only": 1
+    },
+    {
+      "fieldname": "author_kind",
+      "label": "Author kind",
+      "fieldtype": "Select",
+      "options": "Staff\nAI",
+      "reqd": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "automation_run",
+      "label": "AI run",
+      "fieldtype": "Link",
+      "options": "Relay Automation Run",
+      "read_only": 1
+    },
+    {
+      "fieldname": "skill",
+      "label": "Skill",
+      "fieldtype": "Link",
+      "options": "Relay AI Skill",
+      "read_only": 1
+    },
+    {
+      "fieldname": "given_by",
+      "label": "Given by",
+      "fieldtype": "Link",
+      "options": "User",
+      "reqd": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "text",
+      "label": "Feedback",
+      "fieldtype": "Long Text",
+      "read_only": 1
+    },
+    {
+      "fieldname": "voice_file",
+      "label": "Voice note",
+      "fieldtype": "Link",
+      "options": "File",
+      "read_only": 1
+    },
+    {
+      "fieldname": "transcript",
+      "label": "Transcript",
+      "fieldtype": "Long Text",
+      "read_only": 1
+    },
+    {
+      "fieldname": "transcript_status",
+      "label": "Transcript status",
+      "fieldtype": "Select",
+      "options": "\nPending\nCompleted\nUnavailable\nFailed",
+      "read_only": 1
+    },
+    {
+      "fieldname": "memory",
+      "label": "Learned fact",
+      "fieldtype": "Link",
+      "options": "Relay AI Memory",
+      "read_only": 1
+    },
+    {
+      "fieldname": "request_key",
+      "label": "Request key",
+      "fieldtype": "Data",
+      "unique": 1,
+      "read_only": 1
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1,
+      "report": 1,
+      "export": 1,
+      "print": 1
+    }
+  ],
+  "modified": "2026-12-01 12:00:00.000000"
+}
