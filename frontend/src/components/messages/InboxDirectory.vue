@@ -229,10 +229,11 @@ useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads',
 .inbox-view-picker > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .inbox-filter-trigger { position:relative; display:inline-flex; }
 .inbox-filter-count { position:absolute; top:-3px; right:-3px; min-width:16px; height:16px; padding:0 4px; border-radius:8px; background:var(--relay-accent); color:var(--relay-accent-ink); font-size:10.5px; font-weight:600; line-height:16px; text-align:center; pointer-events:none; }
-.directory-rows { flex:1; min-height:0; overflow:auto; }
-.directory-row { position:relative; }
+/* One fixed row height (WindowedRows reads --row-height): a row never grows; longer text is cut with an ellipsis. */
+.directory-rows { --row-height:87px; flex:1; min-height:0; overflow:auto; }
+.directory-row { position:relative; height:var(--row-height); overflow:hidden; }
 /* Rows follow the approved mockup: 36px avatar, 13.5px name, 13px preview, one line of 18px channel marks and badges. */
-.directory-rows .directory-row > .directory-contact { position:relative; display:flex; align-items:flex-start; gap:10px; width:100%; min-height:0; margin:0; padding:11px 14px; border:0; border-bottom:1px solid var(--relay-stroke); border-radius:0; background:transparent; box-shadow:none; text-align:left; }
+.directory-rows .directory-row > .directory-contact { position:relative; display:flex; align-items:flex-start; gap:10px; width:100%; min-height:0; margin:0; padding:11px 14px; border:0; border-bottom:1px solid var(--relay-stroke); border-radius:0; background:transparent; box-shadow:none; text-align:left; height:100%; overflow:hidden; }
 .directory-rows .directory-row > .directory-contact:hover { background:var(--relay-hover); }
 .directory-rows .directory-row > .directory-contact[aria-pressed=true] { background:var(--relay-accent-soft); box-shadow:none; }
 .directory-rows .directory-row > .directory-contact[aria-pressed=true]::before { content:none; }
@@ -276,7 +277,8 @@ useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads',
   .inbox-list-head { display:none; }
   .inbox-tabs { gap:2px; padding:6px 12px 8px; border-bottom:0; }
   .inbox-tab { height:26px; }
-  /* About 72px a row: 8px padding, name, preview and a 16px line of marks. */
+  /* 75px a row: 8px padding, name, preview and a 16px line of marks. */
+  .directory-rows { --row-height:75px; }
   .directory-rows .directory-row > .directory-contact { gap:12px; padding:8px 16px; }
   .directory-avatar { margin-top:2px; }
   .directory-avatar :deep(.relay-avatar) { width:40px; height:40px; font-size:14px; }

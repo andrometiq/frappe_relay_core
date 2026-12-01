@@ -47,3 +47,13 @@ test('the inbox renders its chats through the windowed list and loads the next p
   assert.doesNotMatch(inbox, /v-for="row in rows"/)
   assert.match(inbox, /root: \(\) => rowList\.value\?\.scroller/)
 })
+
+test('the inbox rows have one fixed height that a scroll never changes', async () => {
+  const list = await readFile(new URL('../src/components/WindowedRows.vue', import.meta.url), 'utf8')
+  const inbox = await readFile(new URL('../src/components/messages/InboxDirectory.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(list, /watch\(shown/)
+  assert.match(list, /getPropertyValue\('--row-height'\)/)
+  assert.match(inbox, /\.directory-rows \{ --row-height:87px;/)
+  assert.match(inbox, /\.directory-row \{ position:relative; height:var\(--row-height\); overflow:hidden; \}/)
+  assert.match(inbox, /\.directory-rows \{ --row-height:75px; \}/)
+})
