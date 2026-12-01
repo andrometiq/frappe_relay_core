@@ -446,7 +446,7 @@ class RecordRowsTests(unittest.TestCase):
         self.check_type.assert_called_once_with(RECORD[0])
         document.assert_called_once_with(*RECORD)
         self.assertEqual(self.get_all.call_args.kwargs['filters'],
-                         {'business_doctype': RECORD[0], 'business_name': RECORD[1], 'level': 'Month'})
+                         {'business_doctype': RECORD[0], 'business_name': RECORD[1], 'level': 'Month', 'status': 'Ready'})
         self.assertEqual(self.get_all.call_args.kwargs['order_by'], 'period_start desc, period_end desc')
         self.assertEqual(self.get_all.call_args.kwargs['limit_page_length'], 6)
         self.assertNotIn('address', self.get_all.call_args.kwargs['fields'])

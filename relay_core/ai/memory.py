@@ -370,7 +370,7 @@ def get_memory(business_doctype: str, business_name: str, address: str, company:
 
 
 def record_rows(business_doctype: str, business_name: str, level: str = 'Week', limit: int = 4) -> list:
-    """The saved `level` rows of one business record, newest first, for a manager whose teams cover the record.
+    """The Ready `level` rows of one business record, newest first, for a manager whose teams cover the record.
 
     The rows fold every message of the record, internal triage included, so only managers read them, as Relay
     Memory DocPerm allows only System Manager. The AI switch must be on, as for conversation summaries."""
@@ -383,7 +383,7 @@ def record_rows(business_doctype: str, business_name: str, level: str = 'Week', 
         frappe.throw('Only a Relay Communication Manager can read AI memory', frappe.PermissionError)
     business_document(business_doctype, business_name)
     return frappe.get_all(MEMORY, filters={'business_doctype': business_doctype, 'business_name': business_name,
-                                           'level': level},
+                                           'level': level, 'status': 'Ready'},
                           fields=['level', 'channel', 'company', 'period_start', 'period_end', 'summary', 'message_count'],
                           order_by='period_start desc, period_end desc', limit_page_length=limit)
 

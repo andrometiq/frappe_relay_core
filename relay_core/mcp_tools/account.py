@@ -74,7 +74,7 @@ def records_messages(doctype, name, before=None, channel=None, limit=50):
                                 'level': {'type': 'string', 'enum': ['day', 'week', 'month', 'year'], 'default': 'week'},
                                 'limit': limit(12, 4)}, ('record_doctype', 'record_name')), {
     'summary': 'Read the saved AI memory of one business record: Day, Week, Month or Year summaries of its chats, newest '
-               'first. The nightly job builds them; Day rows stay 7 days and Week rows this month. Needs AI features on '
+               'first; only rows whose last build succeeded. The nightly job builds them; Day rows stay 7 days and Week rows this month. Needs AI features on '
                'and the Relay Communication Manager role.',
     'use_when': 'you need what happened with a customer or another business record over days, weeks or months.',
     'avoid_when': 'you need the exact messages; use records_messages.',
