@@ -119,7 +119,7 @@ class ScopedToolTests(unittest.TestCase):
             'relay_core.ai.capabilities': types.SimpleNamespace(active=active),
             'relay_core.ai.identity': types.SimpleNamespace(validate=self.identity),
             'relay_core.business_access': access, 'relay_core.ai.service': types.SimpleNamespace(
-                context=lambda *args: ('partner', ('Supplier', 'SUP-A'), self.current_scope))}); self.patch.start(); self.addCleanup(self.patch.stop)
+                context=lambda *args, **kwargs: ('partner', ('Supplier', 'SUP-A'), self.current_scope))}); self.patch.start(); self.addCleanup(self.patch.stop)
         self.f.get_doc.side_effect = lambda dt, name: self.anchor if dt == 'Supplier' else Doc(name=name) if dt == 'Relay Message' else next(row for row in self.records if row.name == name)
         def listing(dt, filters, **kw):
             self.assertEqual(self.f.session.user, 'partner')
@@ -1202,6 +1202,20 @@ class ConversationIdentityTests(unittest.TestCase):
         self.assertEqual(self.service.context(self.skill, self.message)[0], 'partner')
         self.person.user = None
         self.assertEqual(self.service.context(self.skill, self.message)[0], 'service')
+
+    def test_channel_automation_switch_blocks_only_the_automation_context(self):
+        channel = Doc(channel='WhatsApp', enabled=1, company='Sim Company', automation_enabled=0)
+        documents = self.f.get_doc.side_effect
+        self.f.get_doc.side_effect = lambda dt, name: channel if dt == 'Relay Channel' else documents(dt, name)
+        with self.assertRaisesRegex(ValueError, 'Channel automation is disabled'):
+            self.service.context(self.skill, self.message)
+        user, _, scope = self.service.context(self.skill, self.message, automation=False)
+        self.assertEqual((user, scope['automation']), ('partner', False))
+        channel.automation_enabled = 1
+        self.assertNotIn('automation', self.service.context(self.skill, self.message)[2])
+        channel.enabled = 0
+        with self.assertRaisesRegex(ValueError, 'Skill channel is unavailable'):
+            self.service.context(self.skill, self.message, automation=False)
 
     def test_disabled_linked_user_never_falls_back_to_service(self):
         self.f.db.get_value.side_effect = lambda dt, *args, **kw: self.binding if dt == 'Relay Contact Endpoint' else 0

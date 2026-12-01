@@ -156,7 +156,8 @@ CASES = {
                     ((SKILL, None), {})),
 }
 COVERED_ELSEWHERE = {'campaigns_validate', 'campaigns_control', 'chat_claim', 'chat_release', 'changes_since', 'activity_log',
-                     'messages_media_read', 'messages_document_read'}
+                     'messages_media_read', 'messages_document_read', 'app_tools_list', 'app_tool_call', 'app_tools_run_code',
+                     'app_tool_send_file'}
 
 
 def run_case(name, arguments, targets):
@@ -208,7 +209,8 @@ class RegistryTests(unittest.TestCase):
     def test_chat_tools_take_after_message(self):
         chat = {entry.name for entry in registry.listed() if entry.chat}
         self.assertEqual(chat, {'chat_send_text', 'chat_send_media', 'chat_send_choices', 'chat_send_file', 'chat_send_other',
-                                'chat_send_template', 'chat_send_email', 'chat_send_telegram', 'chat_start', 'send_retry'})
+                                'chat_send_template', 'chat_send_email', 'chat_send_telegram', 'chat_start', 'send_retry',
+                                'app_tool_send_file'})
         for name in chat:
             self.assertIn('after_message', registry.TOOLS[name].schema['properties'])
 

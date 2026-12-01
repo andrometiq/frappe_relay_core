@@ -37,7 +37,10 @@ def capability_hashes(skill):
     return hashes
 
 
-def context(skill, message, capabilities=None):
+def context(skill, message, capabilities=None, *, automation=True):
+    """(user, business, scope) of the authenticated sender of `message` for `skill`. automation=False leaves out the
+    channel automation switch, for an agent that answers the chat itself; the scope then says so, so its rechecks
+    do the same."""
     from relay_core.business_access import reference, candidates
     from relay_core.ai.skills import is_default
     business = reference(message)
@@ -48,7 +51,7 @@ def context(skill, message, capabilities=None):
     person = frappe.get_doc('Contact', contact.contact)
     channel = frappe.get_doc('Relay Channel', message.channel)
     from relay_core.automation.channel import enabled
-    if not enabled(channel):
+    if automation and not enabled(channel):
         raise ValueError('Channel automation is disabled')
     if message.channel != skill.channel or channel.channel not in ('WhatsApp', 'Telegram', 'Email') or not channel.enabled:
         raise ValueError('Skill channel is unavailable')
@@ -80,6 +83,8 @@ def context(skill, message, capabilities=None):
         channel=message.channel, conversation=conversation, message=message.name,
         contact=contact.name, person=person.name, business=list(business), user=user,
         capabilities=capability_hashes(skill) if capabilities is None else capabilities)
+    if not automation:
+        scope['automation'] = False
     if message.message_type in ('voice', 'audio'):
         # Empty until transcribed; decide() still refuses a voice note without its transcript.
         scope['transcript_hash'] = hashlib.sha256((message.get('transcript') or '').strip().encode()).hexdigest()
