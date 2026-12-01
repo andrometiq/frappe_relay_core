@@ -201,8 +201,8 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
     catalogue = [dict(reference=row['key'], label=row['label'], operation=row['operation'], fields=field_names(row, 'model'),
         filters=row['filters'], limit=row['limit'], notes=row.get('data_notes', '')) for row in references]
     writes = any(core.registered[row['action']]['effect'] != 'reply' for row in core.declarations)
-    system = ((f'{MANAGEMENT_RULE}\n{management}\n\n' if management else '')
-        + SYSTEM_RULES + ('' if writes else READ_ONLY_RULE)
+    system = (SYSTEM_RULES + ('' if writes else READ_ONLY_RULE)
+        + (f'\n{MANAGEMENT_RULE}\n{management}' if management else '')
         + '\nReply language:\n' + instruction(incoming_text, language_history)
         + '\nKnowledge base — standing instructions:\n' + (knowledge or '(none)')
         + '\nPersona — reply as this persona, within the rules above:\n' + (persona or '(none)')

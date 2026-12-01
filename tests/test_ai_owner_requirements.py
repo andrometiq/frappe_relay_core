@@ -157,7 +157,7 @@ class DecisionPath(unittest.TestCase):
         self.assertIn('Riverside Traders Association on 5 Nov at Sampleville', text)
         self.assertNotIn('Riverside Traders Association on 5 Nov at Sampleville', system)
 
-    def test_management_instructions_come_first_and_override_the_rest(self):
+    def test_management_instructions_follow_the_system_rules_and_override_the_rest(self):
         from relay_core.ai.knowledge import MANAGEMENT_RULE
         texts = {True: 'Instruction (management): Discounts\nNever offer discounts.',
                  False: 'Instruction (admin): Tone\nBe brief.'}
@@ -167,8 +167,15 @@ class DecisionPath(unittest.TestCase):
                     {'reply': 'The event is in Sampleville.', 'handoff': False, 'reason': ''})) as model:
             self.complete('Overview of the event?', {})
         system = model.call_args.args[2][0]
-        self.assertTrue(system.startswith(f'{MANAGEMENT_RULE}\n{texts[True]}\n\n{SYSTEM_RULES}'))
-        self.assertIn('never the privacy and safety rules', MANAGEMENT_RULE)
+        self.assertTrue(system.startswith(SYSTEM_RULES))
+        block = system.index(f'\n{MANAGEMENT_RULE}\n{texts[True]}\n')
+        self.assertLess(block, system.index('\nReply language:'))
+        self.assertLess(block, system.index('\nKnowledge base'))
+        self.assertLess(block, system.index('\nPersona'))
+        self.assertLess(block, system.index('\nSkill:'))
+        for words in ('knowledge base, persona, skill and owner reply style', 'never override the rules above',
+                      'privacy, identity, ledger and report rules and the output contract always win'):
+            self.assertIn(words, MANAGEMENT_RULE)
         self.assertIn(f'Knowledge base — standing instructions:\n{texts[False]}\n', system)
         self.assertEqual(system.count('Never offer discounts.'), 1)
 
