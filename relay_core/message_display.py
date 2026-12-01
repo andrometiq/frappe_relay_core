@@ -83,7 +83,7 @@ def origins(outgoing):
     The send action's owner is the person who pressed Send, unless the action is an automatic delivery (automation, flow,
     business event, routing, ticket notice, automatic email) or an AI handoff notice. A message without an action is an
     old-app import by its author, or else the system's own (Hub campaign imports, business prompts): Automation.
-    `run` is the automation run that wrote the message; a handoff notice has none."""
+    `run` is the automation run that wrote the message; a handoff notice and a fixed channel step message have none."""
     import frappe
     from relay_core.messaging import automatic_delivery
     # A sent message keeps its send action's request key as source_key; that key is the action's unique index.
@@ -97,7 +97,7 @@ def origins(outgoing):
         action = actions.get(message.get('source_key'))
         payload = action_payload(action.payload) if action else {}
         user = action.owner if action else message.get('legacy_author')
-        notice = payload.get('handoff_notice')
+        notice = payload.get('handoff_notice') or payload.get('channel_step')
         found[name] = {'user': None if user in (None, '', 'Guest') else user, 'automatic': bool(automatic_delivery(payload) or notice),
                        'run': None if notice else payload.get('automation_run')}
     return found

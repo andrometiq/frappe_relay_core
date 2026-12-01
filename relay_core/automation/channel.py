@@ -291,6 +291,7 @@ def ticket_resolved(name):
 def process(run):
     from relay_core.automation.queue import QUEUE
     from relay_core.automation.service import internal_save, outgoing_run, triage
+    from relay_core.messaging import outgoing_step
     from relay_core.flows.service import create_event
     from relay_core.ai.tools import as_user
     from relay_core.ai.service import Superseded
@@ -321,11 +322,12 @@ def process(run):
                         state['inflight'] = state['index']
                         run.pipeline_state = json.dumps(state)
                         internal_save(run)
-                        token = outgoing_run.set(run.name)
+                        token, step = outgoing_run.set(run.name), outgoing_step.set(True)
                         try:
                             result = send_reply(message, row['message'])
                         finally:
                             outgoing_run.reset(token)
+                            outgoing_step.reset(step)
                         if result['status'] != 'Submitted':
                             if result['status'] == 'Rejected':
                                 raise ValueError('Out of hours reply rejected')

@@ -33,11 +33,13 @@ class SenderTests(unittest.TestCase):
                    _dict(request_key='K7', owner='prakash@example.invalid', payload={'business_event': 'EV-1'}),
                    _dict(request_key='K8', owner='prakash@example.invalid', payload={'routing': {'channel': 'C'}}),
                    _dict(request_key='K9', owner='prakash@example.invalid', payload={'email_values': {'auto_submitted': 1}}),
-                   _dict(request_key='K10', owner='prakash@example.invalid', payload={'handoff_notice': True})]
+                   _dict(request_key='K10', owner='prakash@example.invalid', payload={'handoff_notice': True}),
+                   _dict(request_key='K12', owner='Administrator', payload={'automation_run': 'RUN-1', 'channel_step': True})]
         messages = [_dict(name='M1', source_key='K1'), _dict(name='M2', source_key='K2'), _dict(name='M3', source_key='K3'),
                     _dict(name='M4', source_key=None), _dict(name='M5', source_key='old-key', legacy_author='old@example.invalid'),
                     _dict(name='M7', source_key='K7'), _dict(name='M8', source_key='K8'), _dict(name='M9', source_key='K9'),
-                    _dict(name='M10', source_key='K10'), _dict(name='M11', source_key='campaign-row-key')]
+                    _dict(name='M10', source_key='K10'), _dict(name='M11', source_key='campaign-row-key'),
+                    _dict(name='M12', source_key='K12')]
         keys = []
 
         def get_all(doctype, filters, **kwargs):
@@ -47,7 +49,7 @@ class SenderTests(unittest.TestCase):
             return messages
         rows = [{'name': 'M1', 'direction': 'Outgoing'}, {'name': 'M2', 'direction': 'Outgoing'}, {'name': 'M3', 'direction': 'Outgoing'},
                 {'name': 'M4', 'direction': 'Outgoing'}, {'name': 'M5', 'direction': 'Outgoing'}, {'name': 'M6', 'direction': 'Incoming'},
-                *({'name': name, 'direction': 'Outgoing'} for name in ('M7', 'M8', 'M9', 'M10', 'M11'))]
+                *({'name': name, 'direction': 'Outgoing'} for name in ('M7', 'M8', 'M9', 'M10', 'M11', 'M12'))]
         cards = [{'user': 'anitha@example.invalid', 'name': 'Anitha K', 'image': '/files/a.png'}]
         with patch('frappe.get_all', side_effect=get_all), patch('relay_core.user_profiles.user_cards', return_value=cards) as read, \
                 patch('relay_core.message_feedback.add_feedback', side_effect=lambda rows, found: rows) as feedback:
@@ -57,8 +59,10 @@ class SenderTests(unittest.TestCase):
         self.assertEqual(found['M3'], {'user': 'prakash@example.invalid', 'automatic': True, 'run': 'RUN-1'},
                          'Feedback learns which automation run wrote a message')
         self.assertIsNone(found['M10']['run'], 'A handoff notice is no reply of its run')
+        self.assertEqual(found['M12'], {'user': 'Administrator', 'automatic': True, 'run': None},
+                         'A fixed channel step message is no AI reply, even when its run later picks a skill')
         self.assertEqual(found['M1'], {'user': 'anitha@example.invalid', 'automatic': False, 'run': None})
-        self.assertEqual(keys, [['K1', 'K2', 'K3', 'old-key', 'K7', 'K8', 'K9', 'K10', 'campaign-row-key']], 'Actions are read by their unique request key, in one query')
+        self.assertEqual(keys, [['K1', 'K2', 'K3', 'old-key', 'K7', 'K8', 'K9', 'K10', 'campaign-row-key', 'K12']], 'Actions are read by their unique request key, in one query')
         self.assertEqual(rows[0]['sender'], {'user': 'anitha@example.invalid', 'name': 'Anitha K', 'image': '/files/a.png'})
         for row in rows[1:4]:
             self.assertEqual(row['sender'], {'automated': 1, 'name': 'Automation'}, row['name'])
@@ -80,3 +84,37 @@ class SenderTests(unittest.TestCase):
         with patch('frappe.get_all') as get_all:
             self.assertEqual(add_senders([{'name': 'M1', 'direction': 'Incoming'}]), [{'name': 'M1', 'direction': 'Incoming'}])
         get_all.assert_not_called()
+
+
+class ChannelStepMarkerTests(unittest.TestCase):
+    def test_a_fixed_channel_step_send_carries_the_marker_and_other_sends_do_not(self):
+        from relay_core import messaging
+        source = _dict(name='M1', business_doctype=None, business_name=None)
+
+        class Captured(Exception):
+            pass
+
+        def capture(payload, *args):
+            raise Captured(payload)
+        payloads = []
+        with patch.object(messaging, 'readable_source', return_value=(source, _dict(), {})), \
+                patch.object(messaging, 'prepare', return_value=('whatsapp.execute', {}, 'Closed now')), \
+                patch.object(messaging, 'delivery_snapshot', side_effect=capture), \
+                patch.object(messaging, 'request_hash', return_value='key'):
+            for marked in (True, False):
+                token = messaging.outgoing_step.set(marked)
+                try:
+                    messaging.send_one('M1', 'text', {'text': 'Closed now'}, 'request-key')
+                except Captured as error:
+                    payloads.append(error.args[0])
+                finally:
+                    messaging.outgoing_step.reset(token)
+        self.assertTrue(payloads[0]['channel_step'])
+        self.assertNotIn('channel_step', payloads[1], 'Other sends keep their payload unchanged')
+
+    def test_the_channel_pipeline_marks_only_its_fixed_step_messages(self):
+        import inspect
+        from relay_core.automation import channel
+        source = inspect.getsource(channel)
+        self.assertIn("outgoing_step.set(True)", source)
+        self.assertIn("result = send_reply(message, row['message'])", source.split('outgoing_step.set(True)')[1].split('finally')[0])

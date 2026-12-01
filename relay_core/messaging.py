@@ -31,6 +31,8 @@ from relay_core.polls import LIST_DESCRIPTION, LIST_TITLE
 
 outgoing_flow = ContextVar('relay_outgoing_flow', default=None)
 outgoing_poll = ContextVar('relay_outgoing_poll', default=None)
+# A fixed message of a channel automation step, which its run sends before any AI reply of the same run.
+outgoing_step = ContextVar('relay_outgoing_step', default=False)
 
 
 class DeliverySuppressed(ValueError):
@@ -486,6 +488,7 @@ def send_one(message, kind, data, request_key, quote=1, send_group=None):
         'business': [source.get('business_doctype'),source.get('business_name')], 'automation_run':outgoing_run.get(), 'flow_run': outgoing_flow.get()}
     from relay_core.ai.handoff import outgoing_notice
     if outgoing_notice.get(): payload['handoff_notice'] = True
+    if outgoing_step.get(): payload['channel_step'] = True
     if send_group: payload['send_group'] = send_group
     if outgoing_poll.get(): payload['campaign_poll'] = outgoing_poll.get()
     delivery_snapshot(payload, source, context)
