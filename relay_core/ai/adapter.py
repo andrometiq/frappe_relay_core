@@ -195,7 +195,7 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
     engine = SkillRun(tools, secrets, deadline, max_tool_calls=tool_limit(skill))
     engine.bind(reader, references, record, run_id, skill.get('target'))
     knowledge = knowledge_prompt(business, (scope or {}).get('company'))
-    persona = persona_prompt((scope or {}).get('company'))
+    persona = persona_prompt((scope or {}).get('company'), business[0])
     # The model sees each pack's key, model fields and filters, never its renderer or identity paths.
     catalogue = [dict(reference=row['key'], label=row['label'], operation=row['operation'], fields=field_names(row, 'model'),
         filters=row['filters'], limit=row['limit'], notes=row.get('data_notes', '')) for row in references]

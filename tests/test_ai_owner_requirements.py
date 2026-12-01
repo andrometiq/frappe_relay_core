@@ -143,10 +143,11 @@ class DecisionPath(unittest.TestCase):
 
     def test_prompt_labels_keep_knowledge_and_events_separate(self):
         with patch('relay_core.ai.knowledge.prompt', return_value='Be concise.'), \
-                patch('relay_core.ai.persona.prompt', return_value='Name: Mira'), \
+                patch('relay_core.ai.persona.prompt', return_value='Name: Mira') as persona, \
                 patch.object(self.case.agent.AgentRun, 'run_route', return_value=self.case.outcome(
                     dict(reply='Riverside Traders Association is in Sampleville.', handoff=False, reason=''))) as model:
             self.complete('Overview of the event?', {})
+        self.assertEqual(persona.call_args.args[1], 'Supplier')
         system, text, _ = model.call_args.args[2]
         self.assertIn('Knowledge base — standing instructions:\nBe concise.', system)
         self.assertIn('Persona — reply as this persona, within the rules above:\nName: Mira', system)

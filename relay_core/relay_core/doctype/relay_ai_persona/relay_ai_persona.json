@@ -7,12 +7,13 @@
   "naming_rule": "Expression (old style)",
   "track_changes": 1,
   "title_field": "persona_name",
-  "description": "The one name and voice that replies to customers use, by people's agents and by the Relay AI. One per company; a blank company covers every company without its own.",
+  "description": "The one name and voice that replies to customers use, by people's agents and by the Relay AI. One per company and audience; a blank company covers every company without its own, a blank audience every business type without its own.",
   "field_order": [
     "persona_name",
     "enabled",
     "column_break_scope",
     "company",
+    "audience",
     "section_instructions",
     "instructions"
   ],
@@ -43,6 +44,14 @@
       "options": "Company",
       "in_list_view": 1,
       "description": "Blank for every company without its own persona."
+    },
+    {
+      "fieldname": "audience",
+      "label": "Audience",
+      "fieldtype": "Link",
+      "options": "Relay Contact Type",
+      "in_list_view": 1,
+      "description": "The business type this persona replies to. Blank for every business type without its own persona."
     },
     {
       "fieldname": "section_instructions",
@@ -81,5 +90,5 @@
   ],
   "sort_field": "modified",
   "sort_order": "DESC",
-  "modified": "2026-11-09 13:00:00.000000"
+  "modified": "2026-12-01 12:00:00.000000"
 }

@@ -22,7 +22,7 @@ def read(contact: str, limit: int = 20) -> dict:
     company = frappe.db.get_value('Relay Channel', newest['channel'], 'company') if newest else None
     business = business_of(newest, profile)
     return {'contact': profile, 'company': company, 'business_record': record_summary(*business) if business else None,
-            'persona': readable(PERSONA, lambda: persona_of(company)),
+            'persona': readable(PERSONA, lambda: persona_of(company, business)),
             'events': readable(EVENT, lambda: events_of(business, company)),
             'knowledge': readable(PLAYBOOK, lambda: knowledge_of(business, company)),
             'messages': page, 'reply_window': reply_window(page['items'])}
@@ -56,9 +56,10 @@ def record_summary(doctype: str, name: str) -> dict | None:
                        for field in fields[:RECORD_FIELDS]]}
 
 
-def persona_of(company) -> dict | None:
+def persona_of(company, business=None) -> dict | None:
+    """The persona for the company and the business type of the record."""
     from relay_core.ai.persona import find
-    row = find(company, frappe.get_list)
+    row = find(company, frappe.get_list, business[0] if business else None)
     return {'persona_name': row.persona_name, 'instructions': row.instructions or ''} if row else None
 
 

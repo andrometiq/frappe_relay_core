@@ -133,7 +133,7 @@ CASES = {
     'knowledge_save': ({'values': {'title': 'Returns', 'instructions': 'Accept returns within 7 days.'}, 'request_key': KEY},
                        [('relay_core.ai.knowledge', 'save', {'name': 'RELAY-KB-0000000001'})],
                        (({'title': 'Returns', 'instructions': 'Accept returns within 7 days.'}, None), {})),
-    'persona_read': ({'company': 'Example Co'}, [('relay_core.ai.persona', 'find', {'persona_name': 'Mira'}),
+    'persona_read': ({'company': 'Example Co', 'audience': 'Customer'}, [('relay_core.ai.persona', 'find', {'persona_name': 'Mira'}),
                                                  ('relay_core.mcp_tools.ai', 'require_access', None)], None),
     'persona_save': ({'values': {'persona_name': 'Mira', 'instructions': 'Warm and short.'}, 'request_key': KEY},
                      [('relay_core.ai.persona', 'save', {'name': 'RELAY-PER-0000000001'})],
@@ -450,8 +450,10 @@ class AISetupTests(unittest.TestCase):
         with patch('relay_core.ai.persona.find', return_value=None) as find, \
                 patch('relay_core.mcp_tools.ai.require_access') as access:
             self.assertEqual(registry.TOOLS['persona_read'].handler(company='Example Co'), {'persona': None})
-        access.assert_called_once_with('Relay AI Persona')
-        self.assertEqual(find.call_args.args, ('Example Co', frappe.get_list))
+            registry.TOOLS['persona_read'].handler(company='Example Co', audience='Customer')
+        access.assert_called_with('Relay AI Persona')
+        self.assertEqual(find.call_args_list[0].args, ('Example Co', frappe.get_list, None))
+        self.assertEqual(find.call_args.args, ('Example Co', frappe.get_list, 'Customer'))
         with patch('relay_core.ai.persona.save', return_value={'name': 'RELAY-PER-0000000001'}) as save:
             with self.assertRaisesRegex(registry.ToolError, 'request_key is required'):
                 registry.TOOLS['persona_save'].handler(values={'persona_name': 'Mira'})

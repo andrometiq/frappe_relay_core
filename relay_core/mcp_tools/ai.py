@@ -24,8 +24,9 @@ EVENT_VALUES = obj({'title': NAME_FIELD, 'enabled': FLAG, 'company': {'type': 's
                     'audience': {'type': 'array', 'items': NAME_FIELD, 'minItems': 1, 'maxItems': 20}}, ('audience',))
 KNOWLEDGE_VALUES = obj({'title': NAME_FIELD, 'enabled': FLAG, 'company': {'type': 'string', 'maxLength': 140},
                         'business_doctype': {'type': 'string', 'maxLength': 140}, 'instructions': TEXT | {'minLength': 1}})
+AUDIENCE = {'type': 'string', 'maxLength': 140, 'description': 'A business type such as Customer; empty for every type.'}
 PERSONA_VALUES = obj({'persona_name': NAME_FIELD, 'enabled': FLAG, 'company': {'type': 'string', 'maxLength': 140},
-                      'instructions': {'type': 'string', 'maxLength': 4000}})
+                      'audience': AUDIENCE, 'instructions': {'type': 'string', 'maxLength': 4000}})
 SKILL_VALUES = obj({
     'title': NAME_FIELD, 'enabled': FLAG, 'channel': {'type': 'string', 'maxLength': 140}, 'business_doctype': NAME_FIELD,
     'ai_model': {'type': 'string', 'maxLength': 140}, 'run_as_user': {'type': 'string', 'maxLength': 140},
@@ -196,27 +197,30 @@ def knowledge_save(values, name=None, request_key=None):
     return knowledge.save(values, name)
 
 
-@tool('persona_read', READ, obj({'company': {'type': 'string', 'maxLength': 140}}), {
-    'summary': 'Read the persona you reply as: its name and how it writes. A company without its own persona uses the '
-               'one for every company. Works while AI features are off.',
+@tool('persona_read', READ, obj({'company': {'type': 'string', 'maxLength': 140}, 'audience': AUDIENCE}), {
+    'summary': 'Read the persona you reply as: its name and how it writes. The best fit wins: company and audience, '
+               'company, every company and audience, then every company. Without audience, personas of one audience are '
+               'left out. Works while AI features are off.',
     'use_when': 'before you write to a customer, unless reply_context already gave you the persona.',
     'avoid_when': 'you are about to reply in a chat; reply_context returns the persona with the rest of the context.',
-    'returns': '{persona: {name, persona_name, enabled, company, instructions} or null}.',
+    'returns': '{persona: {name, persona_name, enabled, company, audience, instructions} or null}.',
     'errors': '"Not permitted" without read access to the persona.'})
-def persona_read(company=None):
+def persona_read(company=None, audience=None):
     import frappe
     from relay_core.ai import persona
     require_access(persona.DOCTYPE)
-    return {'persona': persona.find(company, frappe.get_list)}
+    return {'persona': persona.find(company, frappe.get_list, audience)}
 
 
 @tool('persona_save', WRITE, obj({'values': PERSONA_VALUES, 'name': NAME_FIELD}, ('values',)), {
     'summary': 'Create or change the persona: the one name and voice every customer reply uses, yours and the Relay AI\'s. '
-               'One per company; a blank company covers every company without its own.',
+               'One per company and audience; a blank company covers every company without its own, a blank audience '
+               'every business type without its own.',
     'use_when': 'the user names the bot or tells you how replies must sound.',
     'avoid_when': 'it is a business rule rather than a voice; use knowledge_save.',
     'returns': '{name}.',
-    'errors': '"This company already has a persona; change that one" (read it with persona_read and pass its name); '
+    'errors': '"This company already has a persona; change that one" or "This company and audience already have a '
+              'persona; change that one" (read it with persona_read and pass its name); '
               '"Use at most 4000 instruction characters"; "Invalid persona fields"; "Not permitted" without manager access.'},
     once=True)
 def persona_save(values, name=None, request_key=None):

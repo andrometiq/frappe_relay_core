@@ -19,7 +19,7 @@ GUIDE = """# Relay guide
 - **Ticket** (`TKT-#####`): a support case made from messages.
 - **Template**: a WhatsApp message approved by Meta. Only templates can start a chat or reach a person after 24 hours.
 - **Campaign**: one template or message sent to many numbers, with live counts.
-- **Persona**: the one name and voice every customer reply uses, yours and the Relay AI's. `persona_read` gives it.
+- **Persona**: the name and voice customer replies use, yours and the Relay AI's. A company or an audience (business type) can have its own. `persona_read` gives it.
 - **Event** and **knowledge**: dated business facts (offers, seasons) and standing business rules. Replies may state only facts from them, the business record or the chat.
 
 ## Rules

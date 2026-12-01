@@ -106,7 +106,9 @@ class SectionTests(unittest.TestCase):
     def test_persona_is_read_with_the_user_permissions(self):
         with patch('relay_core.ai.persona.find', return_value=frappe._dict(persona_name='Mira', instructions=None)) as find:
             self.assertEqual(reply_context.persona_of('Example Co'), {'persona_name': 'Mira', 'instructions': ''})
-        find.assert_called_once_with('Example Co', frappe.get_list)
+            reply_context.persona_of('Example Co', ('Customer', 'CUST-0001'))
+        self.assertEqual(find.call_args_list[0].args, ('Example Co', frappe.get_list, None))
+        self.assertEqual(find.call_args.args, ('Example Co', frappe.get_list, 'Customer'))
 
 
 if __name__ == '__main__':
