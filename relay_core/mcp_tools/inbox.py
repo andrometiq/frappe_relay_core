@@ -222,3 +222,34 @@ def chat_update(contact, starred=None, folder=None):
 def chat_comment_add(contact, body, request_key, messages=None, mentions=None):
     from relay_core.collaboration import add
     return add(contact, body, request_key, messages=messages, mentions=mentions)
+
+
+@tool('message_feedback_add', WRITE, obj({'message': MESSAGE, 'text': {'type': 'string', 'minLength': 1, 'maxLength': 4000},
+                                          'request_key': {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{16,100}$'}},
+                                         ('message', 'text', 'request_key')), {
+    'summary': 'Save the owner\'s feedback on one reply that a staff member or the Relay AI wrote. Feedback on a Relay AI '
+               'reply also becomes a learned fact of its skill; feedback on a staff reply notifies that staff member. The '
+               'customer never sees it. Needs the Relay Communication Manager, Relay AI Admin or System Manager role.',
+    'use_when': 'the owner comments on how a reply was written, for example in your own chat with the owner.',
+    'avoid_when': 'the note is about the chat, not one reply; use chat_comment_add.',
+    'returns': 'the saved feedback: {name, message, text, given_by, given_by_name, memory (the learned fact or null), '
+               'creation, files}.',
+    'errors': '"Feedback is only for a message a person or the Relay AI wrote" for templates, campaigns and other automatic '
+              'sends; "Feedback request key was already used" when a key is reused for other text; "Not permitted" '
+              'without those roles.'})
+def message_feedback_add(message, text, request_key):
+    from relay_core.message_feedback import add
+    return add(message, request_key, text=text)
+
+
+@tool('message_feedback_list', READ, obj({'message': MESSAGE}, ('message',)), {
+    'summary': 'Read the feedback saved on one reply, oldest first, with who gave it, voice note transcripts and file names.',
+    'use_when': 'before you add feedback, or when the owner asks what was said about a reply.',
+    'avoid_when': 'you need the chat\'s internal notes; use messages_list and the portal notes.',
+    'returns': '{message, author: {kind (Staff or AI), user}, feedback_allowed, items: [{name, text, transcript, '
+               'transcript_status, given_by, given_by_name, memory, creation, files: [{name, file_name, file_size, voice}]}]}.',
+    'errors': '"Feedback is only for a message a person or the Relay AI wrote"; "Not permitted" for a user who neither '
+              'gives feedback nor wrote the reply.'})
+def message_feedback_list(message):
+    from relay_core.message_feedback import read
+    return read(message)

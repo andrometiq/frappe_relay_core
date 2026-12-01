@@ -570,6 +570,26 @@ Read the saved AI memory of one business record: Day, Week, Month or Year summar
 - **Common errors:** "Not permitted" while AI features are off, for a user without those roles, or for a record the user cannot read; "Not found".
 - **Arguments:** `record_doctype`, `record_name`, `level`?, `limit`?
 
+### `message_feedback_add` (W)
+
+Save the owner's feedback on one reply that a staff member or the Relay AI wrote. Feedback on a Relay AI reply also becomes a learned fact of its skill; feedback on a staff reply notifies that staff member. The customer never sees it. Needs the Relay Communication Manager, Relay AI Admin or System Manager role.
+
+- **Use when:** the owner comments on how a reply was written, for example in your own chat with the owner.
+- **Do not use when:** the note is about the chat, not one reply; use chat_comment_add.
+- **Returns:** the saved feedback: {name, message, text, given_by, given_by_name, memory (the learned fact or null), creation, files}.
+- **Common errors:** "Feedback is only for a message a person or the Relay AI wrote" for templates, campaigns and other automatic sends; "Feedback request key was already used" when a key is reused for other text; "Not permitted" without those roles.
+- **Arguments:** `message`, `text`, `request_key`
+
+### `message_feedback_list` (R)
+
+Read the feedback saved on one reply, oldest first, with who gave it, voice note transcripts and file names.
+
+- **Use when:** before you add feedback, or when the owner asks what was said about a reply.
+- **Do not use when:** you need the chat's internal notes; use messages_list and the portal notes.
+- **Returns:** {message, author: {kind (Staff or AI), user}, feedback_allowed, items: [{name, text, transcript, transcript_status, given_by, given_by_name, memory, creation, files: [{name, file_name, file_size, voice}]}]}.
+- **Common errors:** "Feedback is only for a message a person or the Relay AI wrote"; "Not permitted" for a user who neither gives feedback nor wrote the reply.
+- **Arguments:** `message`
+
 ### `messages_document_read` (R)
 
 Read the text of a document a customer sent (PDF, DOCX, XLSX, TXT, CSV, MD, JSON or HTML, at most 10 MB), or the fields of a location or contact card message.
