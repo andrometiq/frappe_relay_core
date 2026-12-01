@@ -437,6 +437,8 @@ class RecordRowsTests(unittest.TestCase):
     def setUp(self):
         self.get_all = self.enterContext(patch.object(memory.frappe, 'get_all', create=True, return_value=[]))
         self.check_type = self.enterContext(patch('relay_core.business_inbox.check_type'))
+        self.enabled = self.enterContext(patch('relay_core.ai_features.is_enabled', return_value=True))
+        self.manager = self.enterContext(patch('relay_core.permissions.can_manage', return_value=True))
 
     def test_a_staff_user_reads_the_rows_of_one_level_newest_first(self):
         with patch('relay_core.business_access.business_document') as document:
@@ -448,6 +450,18 @@ class RecordRowsTests(unittest.TestCase):
         self.assertEqual(self.get_all.call_args.kwargs['order_by'], 'period_start desc, period_end desc')
         self.assertEqual(self.get_all.call_args.kwargs['limit_page_length'], 6)
         self.assertNotIn('address', self.get_all.call_args.kwargs['fields'])
+
+    def test_ai_off_or_a_user_who_is_not_a_manager_gets_no_rows(self):
+        from frappe import PermissionError
+        for enabled, manager in ((False, True), (True, False)):
+            self.enabled.return_value, self.manager.return_value = enabled, manager
+            with self.subTest(enabled=enabled, manager=manager), \
+                    patch('relay_core.business_access.business_document') as document, \
+                    patch.object(memory.frappe, 'throw', create=True, side_effect=PermissionError), \
+                    self.assertRaises(PermissionError):
+                memory.record_rows(*RECORD)
+            document.assert_not_called()
+        self.get_all.assert_not_called()
 
     def test_a_user_whose_teams_do_not_cover_the_record_gets_no_rows(self):
         from frappe import PermissionError
