@@ -12,7 +12,7 @@ from relay_core.ai.registry import bridge, sandbox
 from relay_core.ai.registry.builtin import UNAVAILABLE
 from relay_core.mcp_tools import coordination
 from relay_core.mcp_tools.inbox import MESSAGE
-from relay_core.mcp_tools.registry import NAME_FIELD, READ, ToolError, check, obj, tool
+from relay_core.mcp_tools.registry import NAME_FIELD, READ, REQUEST_KEY, SEND, ToolError, check, obj, tool
 from relay_core.permissions import permitted_document, readable_contact
 
 RESULT_CHARS = 20_000
@@ -21,6 +21,12 @@ CODE_CHARS = 4000
 CODE_SECONDS = 10
 CODE_CALLS = 10
 NOT_OFFERED = 'This tool is not offered for this message; call app_tools_list'
+FILE_MINUTES = 30
+FILE_KEY = 'relay-app-tool-file:'
+FILE_URL = {'type': 'string', 'pattern': '^/(private/)?files/[^?#]{1,255}$',
+            'description': 'The file_url an app tool returned for this message.'}
+NOT_PRODUCED = (f'Send only a file_url that an app tool returned for this message in the last {FILE_MINUTES} minutes; '
+                'call the tool again')
 
 
 def readable_message(name: str) -> str:
@@ -51,6 +57,25 @@ def within_limit(value):
     return json.loads(text)
 
 
+def file_key(message: str, file_url: str) -> str:
+    return FILE_KEY + message + ':' + hashlib.sha256(file_url.encode()).hexdigest()
+
+
+def remember_files(message: str, value) -> None:
+    """Keep each File whose file_url a tool result holds, so app_tool_send_file may send it to this message's chat."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, str) and item.startswith(('/files/', '/private/files/')):
+            name = frappe.db.get_value('File', {'file_url': item}, 'name')
+            if name:
+                frappe.cache.set_value(file_key(message, item), name, expires_in_sec=FILE_MINUTES * 60)
+
+
 class ToolRun:
     """The app tool calls of one MCP request and its one Activity Log row. The row holds tool keys, argument and code
     hashes, status and time; never arguments, results or code."""
@@ -75,6 +100,7 @@ class ToolRun:
                 frappe.log_error(title=f'Relay AI tool {key} failed', defer_insert=True)
                 raise ToolError(UNAVAILABLE) from None
             value = json.loads(json.dumps(value, default=str))
+            remember_files(self.message, value)
             status = 'ok'
             return value
         finally:
@@ -165,3 +191,30 @@ def app_tools_run_code(message, code):
         except sandbox.CodeError as error:
             raise ToolError(str(error)) from None
         return {'result': value, 'tool_calls': len(run.calls)}
+
+
+@tool('app_tool_send_file', SEND, obj({'message': MESSAGE, 'file': FILE_URL, 'caption': {'type': 'string', 'maxLength': 1024},
+                                      'request_key': REQUEST_KEY}, ('message', 'file', 'request_key')), {
+    'summary': 'Send a file that an app tool returned for a message, such as an invoice PDF, into that message\'s chat.',
+    'use_when': f'app_tool_call or app_tools_run_code returned a file_url for this message in the last {FILE_MINUTES} '
+                'minutes and the customer asked for that file.',
+    'avoid_when': 'the file came from anywhere else; use chat_send_file or chat_send_media.',
+    'returns': '{name: action, status, message}, as chat_send_file returns it.',
+    'errors': f'"{NOT_PRODUCED}"; the chat_send_file errors, such as "Outside the 24-hour reply window".'}, chat=True)
+def app_tool_send_file(message, file, request_key, caption=None):
+    import base64
+    import mimetypes
+
+    from relay_core.mcp_tools.send import chat_send_file
+    readable_message(message)
+    name = frappe.cache.get_value(file_key(message, file))
+    if not name:
+        raise ToolError(NOT_PRODUCED)
+    # The tool made this file for this message's sender; the agent sends it without its own File permission.
+    document = frappe.get_doc('File', name)
+    content = document.get_content()
+    raw = content.encode() if isinstance(content, str) else content
+    kind = (mimetypes.guess_type(document.file_name)[0] or '').partition('/')[0]
+    return chat_send_file(document.file_name, base64.b64encode(raw).decode(),
+                          kind if kind in ('image', 'video', 'audio') else 'document', request_key, message=message,
+                          caption=caption)

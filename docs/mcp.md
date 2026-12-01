@@ -29,7 +29,7 @@ The older `relay.*` tool names still work but are not listed.
 - **Confirm**: campaign start, schedule, resume and retry, template delete and flow publish need `confirm: true`. Campaign start and schedule also need `expected_recipients` equal to the count from `campaigns_validate`.
 - **Permissions**: you act as the API key's user. A chat, record or campaign the user cannot see returns "Not found" or "Not permitted". Campaigns, contacts_create and flows need the Relay Communication Manager role. An external AI user has Relay Communication User (chats and tickets of its business types) and Relay AI Agent (templates, events, knowledge and reading the persona).
 - **AI setup**: events, knowledge and the persona work whether the Enable AI features switch is on or off; your replies use them too. Skills need the switch, which only a System Manager can turn on. Saving events and knowledge needs Relay Communication Manager or Relay AI Agent; saving the persona and skills needs Relay Communication Manager. A new event, knowledge entry or skill needs a `request_key`. A skill answers customers only when it is enabled in Automatic (Live) mode; that save needs `confirm: true`.
-- **App tools**: the site's apps can give the Relay AI approved read tools, such as open orders or the account balance. `app_tools_list` lists the ones you may call for the sender of one incoming message; `app_tool_call` and `app_tools_run_code` run them with the same approval, code hash and sender scope checks as the Relay AI, so they read only that sender's own data. They need your read access to the chat. Every run is in `activity_log` with hashed arguments and code. A script runs under RestrictedPython with the guards of Frappe server scripts but without the Frappe API, so the site needs no server scripts. Size, step and time limits keep a script from filling a worker's memory; the time limit stops script lines, not a tool call that is already running.
+- **App tools**: the site's apps can give the Relay AI approved read tools, such as open orders or the account balance. `app_tools_list` lists the ones you may call for the sender of one incoming message; `app_tool_call` and `app_tools_run_code` run them with the same approval, code hash and sender scope checks as the Relay AI, so they read only that sender's own data. They need your read access to the chat. Unlike the Relay AI, they also work while the channel's automation is turned off. A file an app tool returns as `file_url` can go to the same chat with `app_tool_send_file` for 30 minutes; no other file can. Every run is in `activity_log` with hashed arguments and code. A script runs under RestrictedPython with the guards of Frappe server scripts but without the Frappe API, so the site needs no server scripts. Size, step and time limits keep a script from filling a worker's memory; the time limit stops script lines, not a tool call that is already running.
 - **Templates** go to Meta for review the moment you create or update them; there is no local draft. Status starts as PENDING; read it again with `templates_list`.
 
 - **Several actors**: staff in the portal, the Relay automation and AI, and other MCP agents can work on the same chats. Each MCP agent is its own Frappe user. Replies show `sent_by` and `via` (`mcp`, `automation`, `staff` or `system`).
@@ -62,7 +62,8 @@ The older `relay.*` tool names still work but are not listed.
 **Answer from the sender's business data** (such as "what are my open orders?")
 1. `app_tools_list` with the incoming message to see the tools and their parameters.
 2. `app_tool_call` with one tool and its `args`. For several calls, totals or a short summary of many rows, use `app_tools_run_code` with a script such as `rows = tools.open_orders(status="Open")` then `result = {"count": len(rows)}`.
-3. Tell the customer only the returned values. On an error, do not guess; ask a person (`chat_comment_add`).
+3. When a result has a `file_url` the customer asked for, such as an invoice PDF, send it with `app_tool_send_file`.
+4. Tell the customer only the returned values. On an error, do not guess; ask a person (`chat_comment_add`).
 
 **Create a template**
 1. `templates_media_upload` when the header has an image, video or document; put the returned `handle` (not `id`) in the header's `example.header_handle`.
@@ -115,6 +116,16 @@ Call one app tool from app_tools_list for the sender of a message. It reads only
 - **Returns:** {tool, result}. Results larger than 20000 characters are refused. Every call is in activity_log with hashed arguments.
 - **Common errors:** "This tool is not offered for this message; call app_tools_list"; "Capability is not approved"; "Tool code changed after approval"; an argument error such as "arguments.limit must be integer"; "This tool is unavailable" when the tool itself fails.
 - **Arguments:** `message`, `tool`, `args`?
+
+### `app_tool_send_file` (S)
+
+Send a file that an app tool returned for a message, such as an invoice PDF, into that message's chat.
+
+- **Use when:** app_tool_call or app_tools_run_code returned a file_url for this message in the last 30 minutes and the customer asked for that file.
+- **Do not use when:** the file came from anywhere else; use chat_send_file or chat_send_media.
+- **Returns:** {name: action, status, message}, as chat_send_file returns it.
+- **Common errors:** "Send only a file_url that an app tool returned for this message in the last 30 minutes; call the tool again"; the chat_send_file errors, such as "Outside the 24-hour reply window".
+- **Arguments:** `message`, `file`, `caption`?, `request_key`, `after_message`?
 
 ### `app_tools_list` (R)
 

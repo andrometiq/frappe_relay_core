@@ -30,8 +30,16 @@ def propose_order(*, ctx: ToolContext) -> dict:
     return {}
 
 
+@relay_tool(audience='customer', label='Invoice PDF', business_doctype='Customer')
+def invoice_pdf(*, ctx: ToolContext) -> dict:
+    """The sender's latest invoice as a PDF."""
+    return {'invoice': 'INV-1', 'file_name': 'inv-1.pdf', 'file_url': '/private/files/inv-1.pdf',
+            'other': '/private/files/missing.pdf'}
+
+
 TOOLS = {'acme_app.tools.open_orders': open_orders, 'acme_app.tools.order_total': order_total,
-         'acme_app.tools.propose_order': propose_order}
+         'acme_app.tools.propose_order': propose_order, 'acme_app.tools.invoice_pdf': invoice_pdf}
+FILES = {'/private/files/inv-1.pdf': 'FILE-1'}
 
 
 def manifest(key, tool):
@@ -42,10 +50,12 @@ def manifest(key, tool):
 class AppToolCase(unittest.TestCase):
     def setUp(self):
         self.skill = Doc(name='Orders', business_doctype='Customer', allowed_tools=json.dumps(
-            [{'capability': key} for key in ('acme.open_orders', 'acme.order_total', 'acme.propose_order')]))
+            [{'capability': key} for key in ('acme.open_orders', 'acme.order_total', 'acme.propose_order',
+                                             'acme.invoice_pdf')]))
         self.manifests = {'acme.open_orders': manifest('acme.open_orders', open_orders),
                           'acme.order_total': manifest('acme.order_total', order_total),
-                          'acme.propose_order': manifest('acme.propose_order', propose_order)}
+                          'acme.propose_order': manifest('acme.propose_order', propose_order),
+                          'acme.invoice_pdf': manifest('acme.invoice_pdf', invoice_pdf)}
         self.approved = set(self.manifests)
 
         def active(key):
@@ -59,6 +69,11 @@ class AppToolCase(unittest.TestCase):
         self.candidates = self.enterContext(patch('relay_core.ai.matching.candidates', return_value=[self.skill]))
         self.enterContext(patch.object(frappe, 'get_doc', side_effect=self.get_doc, create=True))
         self.enterContext(patch.object(frappe, 'db', Mock(), create=True))
+        frappe.db.get_value.side_effect = lambda doctype, filters, field: FILES.get(filters['file_url'])
+        self.cache = {}
+        self.enterContext(patch.object(frappe, 'cache', types.SimpleNamespace(
+            set_value=lambda key, value, expires_in_sec: self.cache.__setitem__(key, (value, expires_in_sec)),
+            get_value=lambda key: self.cache.get(key, (None,))[0]), create=True))
         self.enterContext(patch.object(frappe, 'session', types.SimpleNamespace(user='agent@example.com'), create=True))
         self.enterContext(patch.object(frappe, 'log_error', create=True))
         self.enterContext(patch('relay_core.mcp_tools.coordination.client_name', return_value='meera'))
@@ -80,19 +95,19 @@ class AppToolCase(unittest.TestCase):
 class BridgeTests(AppToolCase):
     def test_only_approved_customer_read_tools_with_the_ai_sender_scope_are_offered(self):
         tools = bridge.message_tools(MSG)
-        self.assertEqual(set(tools), {'acme.open_orders', 'acme.order_total'})
+        self.assertEqual(set(tools), {'acme.open_orders', 'acme.order_total', 'acme.invoice_pdf'})
         entry = tools['acme.open_orders']
         self.assertEqual((entry.context.user, entry.context.business, entry.context.run, entry.context.skill),
                          ('sam@example.com', ('Customer', 'Acme Textiles'), None, self.skill))
         self.assertEqual(self.context.call_args.kwargs, {'automation': False})
         self.approved.discard('acme.open_orders')
-        self.assertEqual(set(bridge.message_tools(MSG)), {'acme.order_total'})
+        self.assertEqual(set(bridge.message_tools(MSG)), {'acme.order_total', 'acme.invoice_pdf'})
 
     def test_a_skill_without_a_sender_scope_is_skipped_and_none_is_refused(self):
         other = Doc(name='Default', business_doctype='Customer', allowed_tools='[]')
         self.candidates.return_value = [other, self.skill]
         self.context.side_effect = [ValueError('Business identity is missing or ambiguous'), self.context.return_value]
-        self.assertEqual(set(bridge.message_tools(MSG)), {'acme.open_orders', 'acme.order_total'})
+        self.assertEqual(set(bridge.message_tools(MSG)), {'acme.open_orders', 'acme.order_total', 'acme.invoice_pdf'})
         self.context.side_effect = ValueError('Business identity is missing or ambiguous')
         with self.assertRaisesRegex(bridge.Refused, '^Business identity is missing or ambiguous$'):
             bridge.message_tools(MSG)
@@ -137,7 +152,7 @@ class McpToolTests(AppToolCase):
         result = self.call('app_tools_list', {'message': MSG})
         self.assertFalse(result['isError'])
         items = {row['key']: row for row in result['structuredContent']['items']}
-        self.assertEqual(set(items), {'acme.open_orders', 'acme.order_total'})
+        self.assertEqual(set(items), {'acme.open_orders', 'acme.order_total', 'acme.invoice_pdf'})
         self.assertEqual(items['acme.open_orders']['name'], 'open_orders')
         self.assertEqual(items['acme.open_orders']['parameters'], open_orders.parameters)
 
@@ -234,3 +249,51 @@ class CodeModeTests(AppToolCase):
     def test_code_size_is_capped_by_the_schema(self):
         result = self.call('app_tools_run_code', {'message': MSG, 'code': 'x' * (app_tools.CODE_CHARS + 1)})
         self.assertIn('at most 4000 characters', result['content'][0]['text'])
+
+
+class SendFileTests(AppToolCase):
+    def setUp(self):
+        super().setUp()
+        self.send = self.enterContext(patch('relay_core.mcp_tools.send.chat_send_file', return_value={'name': 'ACT-1'}))
+        self.file = Mock(file_name='inv-1.pdf', get_content=Mock(return_value=b'%PDF-1'))
+        documents = frappe.get_doc.side_effect
+        frappe.get_doc.side_effect = lambda doctype, name=None: self.file if doctype == 'File' else documents(doctype, name)
+
+    def send_file(self, message=MSG, file='/private/files/inv-1.pdf'):
+        return registry.TOOLS['app_tool_send_file'].handler(message=message, file=file, request_key='send-key-0001')
+
+    def test_a_file_an_app_tool_returned_goes_to_that_chat(self):
+        self.assertFalse(self.call('app_tool_call', {'message': MSG, 'tool': 'acme.invoice_pdf'})['isError'])
+        self.assertEqual(self.send_file(), {'name': 'ACT-1'})
+        self.assertEqual(self.send.call_args.args, ('inv-1.pdf', 'JVBERi0x', 'document', 'send-key-0001'))
+        self.assertEqual(self.send.call_args.kwargs, {'message': MSG, 'caption': None})
+        self.assertEqual({expiry for _, expiry in self.cache.values()}, {app_tools.FILE_MINUTES * 60})
+        entry = registry.find('app_tool_send_file')
+        self.assertEqual((entry.safety, entry.chat), (registry.SEND, True))
+
+    def test_files_from_code_mode_are_kept_too(self):
+        self.call('app_tools_run_code', {'message': MSG, 'code': 'result = tools.invoice_pdf()["invoice"]'})
+        self.assertEqual(self.send_file(), {'name': 'ACT-1'})
+
+    def test_other_files_messages_and_expired_files_are_refused(self):
+        self.call('app_tool_call', {'message': MSG, 'tool': 'acme.invoice_pdf'})
+        for message, file in ((MSG, '/private/files/other.pdf'), (MSG, '/private/files/missing.pdf'),
+                              ('RELAY-MSG-0000000009', '/private/files/inv-1.pdf')):
+            with self.subTest(message=message, file=file), self.assertRaisesRegex(registry.ToolError, 'Send only a file_url'):
+                self.send_file(message, file)
+        self.cache.clear()
+        with self.assertRaisesRegex(registry.ToolError, 'Send only a file_url'):
+            self.send_file()
+        self.send.assert_not_called()
+
+    def test_no_chat_access_is_refused_before_the_file_is_read(self):
+        self.call('app_tool_call', {'message': MSG, 'tool': 'acme.invoice_pdf'})
+        self.permitted.side_effect = frappe.PermissionError('No permission for Relay Message')
+        with self.assertRaises(frappe.PermissionError):
+            self.send_file()
+        self.file.get_content.assert_not_called()
+        self.send.assert_not_called()
+
+    def test_only_file_urls_are_accepted(self):
+        result = registry.call('app_tool_send_file', {'message': MSG, 'file': 'FILE-1', 'request_key': 'send-key-0001'})
+        self.assertEqual(result['content'][0]['text'], 'arguments.file has an invalid format')
