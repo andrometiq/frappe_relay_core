@@ -25,6 +25,8 @@ CASES = {
                      (('Customer', 'ac', None), {})),
     'records_messages': ({'doctype': 'Customer', 'name': 'C1', 'limit': 5}, [('relay_core.business_inbox', 'messages', {'items': []})],
                          (('Customer', 'C1'), {'before': None, 'channel': None, 'limit': 5})),
+    'memory_read': ({'record_doctype': 'Customer', 'record_name': 'C1', 'level': 'month', 'limit': 6},
+                    [('relay_core.ai.memory', 'record_rows', [])], (('Customer', 'C1', 'Month', 6), {})),
     'business_lookup_types': ({}, [('relay_core.business_lookup', 'types', {'items': []})], ((), {})),
     'business_lookup': ({'business_type': 'Customer', 'filters': {'city': 'Madurai'}, 'limit': 3},
                         [('relay_core.business_lookup', 'search', {'items': []})], (('Customer', {'city': 'Madurai'}, '', 3), {})),
@@ -235,6 +237,25 @@ class SchemaTests(unittest.TestCase):
         self.assertIn('must be one of', check(schema, {'mode': 'everything'}))
         self.assertIn('must be integer', check(schema, {'starred': True}))
         self.assertIn('invalid format', check(registry.TOOLS['messages_list'].schema, {'contact': 'frappe.db.sql'}))
+
+    def test_memory_read_takes_a_known_level_and_at_most_twelve_rows(self):
+        schema = registry.TOOLS['memory_read'].schema
+        record = {'record_doctype': 'Customer', 'record_name': 'C1'}
+        self.assertIsNone(check(schema, record))
+        self.assertIn('must be one of', check(schema, {**record, 'level': 'hour'}))
+        self.assertIn('12', check(schema, {**record, 'limit': 13}))
+        self.assertIn('record_name is required', check(schema, {'record_doctype': 'Customer'}))
+        self.assertEqual(registry.TOOLS['memory_read'].safety, READ)
+
+    def test_memory_read_defaults_to_four_week_rows_and_denies_an_unreadable_record(self):
+        import frappe
+        with patch('relay_core.ai.memory.record_rows', return_value=[]) as rows:
+            self.assertEqual(registry.TOOLS['memory_read'].handler(record_doctype='Customer', record_name='C1'), {'items': []})
+        rows.assert_called_once_with('Customer', 'C1', 'Week', 4)
+        with patch('relay_core.ai.memory.record_rows', side_effect=frappe.PermissionError), patch.object(frappe, 'log_error'):
+            result = registry.call('memory_read', {'record_doctype': 'Customer', 'record_name': 'C1'})
+        self.assertTrue(result['isError'])
+        self.assertTrue(result['content'][0]['text'].startswith('Not permitted'))
 
     def test_sends_refuse_missing_or_short_request_key(self):
         schema = registry.TOOLS['chat_send_text'].schema

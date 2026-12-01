@@ -15,7 +15,7 @@ The older `relay.*` tool names still work but are not listed.
 - **Channel** (`RELAY-CH-##########`): one WhatsApp number, Telegram bot or mailbox. `channels_list` gives them.
 - **Message** (`RELAY-MSG-##########`): one incoming or outgoing message in a chat.
 - **Chat**: all messages of one Contact. `inbox_list` lists chats; `messages_list` reads one.
-- **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles.
+- **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles; `memory_read` gives its saved AI memory.
 - **Business lookup**: a business type the business lets you search, such as distributors by city. `business_lookup_types` lists them; `business_lookup` returns only the fields the business chose to share.
 - **Ticket** (`TKT-#####`): a support case made from messages.
 - **Template**: a WhatsApp message approved by Meta. Only templates can start a chat or reach a person after 24 hours.
@@ -559,6 +559,16 @@ Create or change a standing instruction. Blank company and business_doctype appl
 - **Returns:** {name}.
 - **Common errors:** "Use 1–8000 instruction characters"; "Edit this playbook in Relay AI Playbook" for an app or skill playbook; "Invalid knowledge fields"; "Not permitted".
 - **Arguments:** `values`, `name`?, `request_key`?
+
+### `memory_read` (R)
+
+Read the saved AI memory of one business record: Day, Week, Month or Year summaries of its chats, newest first. The nightly job builds them; Day rows stay 7 days and Week rows this month.
+
+- **Use when:** you need what happened with a customer or another business record over days, weeks or months.
+- **Do not use when:** you need the exact messages; use records_messages.
+- **Returns:** {items: [{level, channel, company, period_start, period_end, summary, message_count}]}; one row per chat address and period. Summary lines are "time | channel | who | asked | sent | outcome".
+- **Common errors:** "Not found" or "Not permitted" for a record the user cannot read.
+- **Arguments:** `record_doctype`, `record_name`, `level`?, `limit`?
 
 ### `messages_document_read` (R)
 

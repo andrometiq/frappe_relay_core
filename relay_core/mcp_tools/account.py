@@ -70,6 +70,21 @@ def records_messages(doctype, name, before=None, channel=None, limit=50):
     return messages(doctype, name, before=before, channel=channel, limit=limit)
 
 
+@tool('memory_read', READ, obj({'record_doctype': NAME_FIELD, 'record_name': NAME_FIELD,
+                                'level': {'type': 'string', 'enum': ['day', 'week', 'month', 'year'], 'default': 'week'},
+                                'limit': limit(12, 4)}, ('record_doctype', 'record_name')), {
+    'summary': 'Read the saved AI memory of one business record: Day, Week, Month or Year summaries of its chats, newest '
+               'first. The nightly job builds them; Day rows stay 7 days and Week rows this month.',
+    'use_when': 'you need what happened with a customer or another business record over days, weeks or months.',
+    'avoid_when': 'you need the exact messages; use records_messages.',
+    'returns': '{items: [{level, channel, company, period_start, period_end, summary, message_count}]}; one row per chat '
+               'address and period. Summary lines are "time | channel | who | asked | sent | outcome".',
+    'errors': '"Not found" or "Not permitted" for a record the user cannot read.'})
+def memory_read(record_doctype, record_name, level='week', limit=4):
+    from relay_core.ai.memory import record_rows
+    return {'items': record_rows(record_doctype, record_name, level.capitalize(), limit)}
+
+
 @tool('business_lookup_types', READ, obj({}), {
     'summary': 'List the business types the business lets you look up, with what each holds and which fields you may use.',
     'use_when': 'a customer asks for a business record you do not have, such as the nearest distributor; call it before business_lookup.',

@@ -431,3 +431,27 @@ class MemoryAccessTests(unittest.TestCase):
         with self.assertRaises(memory.MemoryAccessError):
             self.check(False)
         self.get_all.assert_not_called()
+
+
+class RecordRowsTests(unittest.TestCase):
+    def setUp(self):
+        self.get_all = self.enterContext(patch.object(memory.frappe, 'get_all', create=True, return_value=[]))
+        self.check_type = self.enterContext(patch('relay_core.business_inbox.check_type'))
+
+    def test_a_staff_user_reads_the_rows_of_one_level_newest_first(self):
+        with patch('relay_core.business_access.business_document') as document:
+            self.assertEqual(memory.record_rows(*RECORD, 'Month', 6), [])
+        self.check_type.assert_called_once_with(RECORD[0])
+        document.assert_called_once_with(*RECORD)
+        self.assertEqual(self.get_all.call_args.kwargs['filters'],
+                         {'business_doctype': RECORD[0], 'business_name': RECORD[1], 'level': 'Month'})
+        self.assertEqual(self.get_all.call_args.kwargs['order_by'], 'period_start desc, period_end desc')
+        self.assertEqual(self.get_all.call_args.kwargs['limit_page_length'], 6)
+        self.assertNotIn('address', self.get_all.call_args.kwargs['fields'])
+
+    def test_a_user_whose_teams_do_not_cover_the_record_gets_no_rows(self):
+        from frappe import PermissionError
+        with patch('relay_core.business_access.business_document', side_effect=PermissionError), \
+                self.assertRaises(PermissionError):
+            memory.record_rows(*RECORD)
+        self.get_all.assert_not_called()

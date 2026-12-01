@@ -369,6 +369,18 @@ def get_memory(business_doctype: str, business_name: str, address: str, company:
     return Memory(business_doctype, business_name, address, company, provider)
 
 
+def record_rows(business_doctype: str, business_name: str, level: str = 'Week', limit: int = 4) -> list:
+    """The saved `level` rows of one business record, newest first, for a user whose teams cover the record."""
+    from relay_core.business_access import business_document
+    from relay_core.business_inbox import check_type
+    check_type(business_doctype)
+    business_document(business_doctype, business_name)
+    return frappe.get_all(MEMORY, filters={'business_doctype': business_doctype, 'business_name': business_name,
+                                           'level': level},
+                          fields=['level', 'channel', 'company', 'period_start', 'period_end', 'summary', 'message_count'],
+                          order_by='period_start desc, period_end desc', limit_page_length=limit)
+
+
 def window_start() -> date:
     """The nightly scan starts in the month of the oldest kept day, so a first run covers that month in full."""
     return getdate(get_first_day(add_days(getdate(), 1 - KEEP_DAYS)))
