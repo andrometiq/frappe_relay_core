@@ -190,6 +190,8 @@ def knowledge_read(name):
     'avoid_when': 'it is about one dated event; use events_save.',
     'returns': '{name}.',
     'errors': '"Use 1–8000 instruction characters"; "Edit this playbook in Relay AI Playbook" for an app or skill playbook; '
+              '"Only a Relay Communication Manager can change management instructions" for a title that starts, or '
+              'started, with "Instruction (management):"; '
               '"Invalid knowledge fields"; "Not permitted".'}, once=True)
 def knowledge_save(values, name=None, request_key=None):
     from relay_core.ai import knowledge

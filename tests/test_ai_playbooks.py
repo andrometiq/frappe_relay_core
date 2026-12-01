@@ -321,7 +321,8 @@ class GlobalCapTests(unittest.TestCase):
     def validate(self, **flags):
         doc = controller.RelayAIPlaybook.__new__(controller.RelayAIPlaybook)
         doc.__dict__.update(doctype=playbooks.DOCTYPE, name='desk/RELAY-KB-0000000101', playbook_key='desk/RELAY-KB-0000000101',
-                            is_system_generated=0, enabled=1, is_global=1, description='', instructions='Be brief.')
+                            is_system_generated=0, enabled=1, is_global=1, description='', instructions='Be brief.',
+                            title='Tone')
         with patch.multiple(controller.frappe, db=Mock(count=Mock(return_value=100)), flags=Doc(flags),
                             throw=Mock(side_effect=ValueError)):
             doc.validate()
@@ -332,3 +333,32 @@ class GlobalCapTests(unittest.TestCase):
 
     def test_the_knowledge_move_copies_rows_over_the_global_cap(self):
         self.validate(in_patch=True)
+
+
+class ManagementWriteTests(unittest.TestCase):
+    MANAGEMENT = 'Instruction (management): Discounts'
+
+    def validate(self, title, roles, before_title=None):
+        doc = controller.RelayAIPlaybook.__new__(controller.RelayAIPlaybook)
+        doc.__dict__.update(doctype=playbooks.DOCTYPE, name='desk/RELAY-KB-0000000102', playbook_key='desk/RELAY-KB-0000000102',
+                            is_system_generated=0, enabled=1, is_global=1, description='', instructions='Be brief.',
+                            title=title, _doc_before_save=Doc(title=before_title) if before_title else None)
+        with patch.multiple(controller.frappe, db=Mock(count=Mock(return_value=0)), flags=Doc({}),
+                            throw=Mock(side_effect=PermissionError)), \
+                patch('frappe.session', Doc(user='agent@example.com')), patch('frappe.get_roles', return_value=roles):
+            doc.validate()
+
+    def test_a_writer_or_ai_agent_cannot_create_rename_into_or_edit_management_instructions(self):
+        for roles in (['Relay Communication User'], ['Relay Communication User', 'Relay AI Agent']):
+            with self.subTest(roles=roles):
+                with self.assertRaises(PermissionError):
+                    self.validate(self.MANAGEMENT, roles)
+                with self.assertRaises(PermissionError):
+                    self.validate(self.MANAGEMENT, roles, before_title='Discounts')
+                with self.assertRaises(PermissionError):
+                    self.validate('Discounts', roles, before_title=self.MANAGEMENT)
+                self.validate('Instruction (admin): Tone', roles)
+
+    def test_a_manager_can_change_management_instructions(self):
+        for roles in (['Relay Communication Manager'], ['System Manager']):
+            self.validate(self.MANAGEMENT, roles, before_title='Discounts')

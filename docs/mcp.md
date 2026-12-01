@@ -557,7 +557,7 @@ Create or change a standing instruction. Blank company and business_doctype appl
 - **Use when:** the user states a lasting business rule, policy or fact the AI must always follow.
 - **Do not use when:** it is about one dated event; use events_save.
 - **Returns:** {name}.
-- **Common errors:** "Use 1–8000 instruction characters"; "Edit this playbook in Relay AI Playbook" for an app or skill playbook; "Invalid knowledge fields"; "Not permitted".
+- **Common errors:** "Use 1–8000 instruction characters"; "Edit this playbook in Relay AI Playbook" for an app or skill playbook; "Only a Relay Communication Manager can change management instructions" for a title that starts, or started, with "Instruction (management):"; "Invalid knowledge fields"; "Not permitted".
 - **Arguments:** `values`, `name`?, `request_key`?
 
 ### `memory_read` (R)
