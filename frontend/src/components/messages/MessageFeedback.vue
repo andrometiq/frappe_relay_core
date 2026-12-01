@@ -1,10 +1,10 @@
 <script setup>
 import { onBeforeUnmount, ref } from 'vue'
-import { Button, FeatherIcon, FormControl } from '@relay/ui'
+import { Button, FeatherIcon, FormControl, toast } from '@relay/ui'
 import { coreApi } from '../../services/coreApi'
 import { stableSubmission } from '../../services/submission'
 import { readBase64 } from '../../services/templateMedia'
-import { MAX_FEEDBACK_FILES, feedbackFileURL, feedbackSubmission, isFeedbackImage, voiceFileName } from '../../services/messageFeedback'
+import { MAX_FEEDBACK_FILES, feedbackFileURL, feedbackSubmission, isFeedbackImage, learnNote, recorderType, voiceFileName } from '../../services/messageFeedback'
 
 /** Saved feedback under one message and, while open, the box to give more. A save comes back over Socket.IO. */
 const props = defineProps({ message: { type: Object, required: true }, open: Boolean })
@@ -30,7 +30,8 @@ async function toggleRecording() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     const chunks = []
-    recorder = new MediaRecorder(stream)
+    const type = recorderType(value => MediaRecorder.isTypeSupported?.(value))
+    recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
     recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
     recorder.onstop = () => {
       stream.getTracks().forEach(track => track.stop())
@@ -62,9 +63,10 @@ async function save() {
     const payload = feedbackSubmission(props.message.name, text.value, files.value)
     const encoded = await Promise.all(files.value.map(async item =>
       ({ filename: item.filename, voice: item.voice ? 1 : 0, content_base64: await readBase64(item.file) })))
-    await stableSubmission('relay-message-feedback', payload, key =>
+    const saved = await stableSubmission('relay-message-feedback', payload, key =>
       coreApi('message_feedback.add', { message: payload.message, text: payload.text, files: encoded, request_key: key }, true))
     text.value = ''; files.value = []
+    if (learnNote(saved)) toast(learnNote(saved))
     emit('close')
   } catch (e) {
     error.value = e.message
@@ -82,6 +84,7 @@ async function save() {
       <p v-if="item.text">{{ item.text }}</p>
       <p v-if="item.transcript" class="message-feedback-transcript">{{ item.transcript }}</p>
       <small v-else-if="item.transcript_status === 'Pending'">Transcribing voice note…</small>
+      <small v-if="learnNote(item)" class="message-feedback-note">{{ learnNote(item) }}</small>
       <div v-if="item.files.length" class="message-feedback-files">
         <template v-for="file in item.files" :key="file.name">
           <audio v-if="file.voice" controls preload="none" :src="feedbackFileURL(file)" :aria-label="'Voice note from ' + item.given_by_name" />
@@ -127,4 +130,5 @@ async function save() {
 .message-feedback-tools { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
 .message-feedback-cancel { margin-left:auto; }
 .message-feedback-error { margin:0; color:var(--ink-red-4); }
+.message-feedback-note { display:block; color:var(--ink-gray-6); }
 </style>

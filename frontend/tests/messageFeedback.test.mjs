@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { canGiveFeedback, feedbackFileURL, feedbackSubmission, isFeedbackImage, voiceFileName } from '../src/services/messageFeedback.js'
+import { canGiveFeedback, feedbackFileURL, feedbackSubmission, isFeedbackImage, learnNote, recorderType, voiceFileName } from '../src/services/messageFeedback.js'
 
 const read = path => readFile(new URL('../src/' + path, import.meta.url), 'utf8')
 
@@ -44,4 +44,20 @@ test('the thread offers feedback in the message menu and updates live without po
 test('a feedback notification opens its message', async () => {
   const inbox = await read('components/NotificationInbox.vue')
   assert.match(inbox, /row\.message\s*\? "\/messages\?message=" \+ encodeURIComponent\(row\.message\)/)
+})
+
+test('the recorder prefers Ogg Opus, then WebM, then the browser default', async () => {
+  assert.equal(recorderType(() => true), 'audio/ogg;codecs=opus')
+  assert.equal(recorderType(type => type.startsWith('audio/webm')), 'audio/webm;codecs=opus')
+  assert.equal(recorderType(() => false), '')
+  assert.match(await read('components/messages/MessageFeedback.vue'), /new MediaRecorder\(stream, type \? \{ mimeType: type \} : undefined\)/)
+})
+
+test('feedback that was not learned says why, after save and under the message', async () => {
+  assert.equal(learnNote({ learned: false, learn_reason: 'AI features are off' }), 'Saved, but not learned: AI features are off')
+  assert.equal(learnNote({ learned: true, learn_reason: null }), '')
+  assert.equal(learnNote({ learned: false, learn_reason: '' }), '', 'A voice note still being transcribed has no reason yet')
+  const box = await read('components/messages/MessageFeedback.vue')
+  assert.match(box, /if \(learnNote\(saved\)\) toast\(learnNote\(saved\)\)/)
+  assert.match(box, /<small v-if="learnNote\(item\)"/)
 })

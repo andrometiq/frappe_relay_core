@@ -13,6 +13,17 @@ export function voiceFileName(type) {
   return 'voice-note.' + extension
 }
 
+// Ogg Opus first: the transcriber reads Ogg without ffprobe, and AI models accept it more often than WebM.
+const RECORDER_TYPES = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm']
+export function recorderType(isSupported) {
+  return RECORDER_TYPES.find(type => isSupported(type)) || ''
+}
+
+// Feedback on an AI reply that was saved without a learned fact says why.
+export function learnNote(feedback) {
+  return feedback?.learn_reason ? 'Saved, but not learned: ' + feedback.learn_reason : ''
+}
+
 export function feedbackFileURL(file, download = false) {
   return '/api/method/relay_core.message_feedback.file?name=' + encodeURIComponent(file.name) + (download ? '&download=1' : '')
 }
