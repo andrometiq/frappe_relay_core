@@ -38,12 +38,18 @@ def global_rows(business, company, reader=None) -> list:
     return [row for row in rows if applies(row, business, company)]
 
 
-def global_text(business, company) -> str:
-    """The full text of the global playbooks for this business type and company. Too much text stops inference."""
-    text = '\n\n'.join(f'{row.title}\n{row.instructions}' for row in global_rows(business, company))
+def global_text(business, company, keep=None) -> str:
+    """The full text of the global playbooks for this business type and company, or of the ones `keep` accepts. Too
+    much text of all of them stops inference."""
+    rows = global_rows(business, company)
+    text = text_of(rows)
     if len(text) > MAX_GLOBAL_CHARS:
         raise ValueError('Knowledge instructions exceed the 8000 character prompt budget')
-    return text
+    return text_of(filter(keep, rows)) if keep else text
+
+
+def text_of(rows) -> str:
+    return '\n\n'.join(f'{row.title}\n{row.instructions}' for row in rows)
 
 
 def bound(skill, business, company) -> list:

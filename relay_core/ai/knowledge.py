@@ -11,10 +11,19 @@ from relay_core.business_access import document_name
 DOCTYPE = playbooks.DOCTYPE
 FIELDS = ('title', 'enabled', 'company', 'business_doctype', 'instructions')
 STANDING = {'is_system_generated': 0, 'is_global': 1, 'audience': 'customer'}
+MANAGEMENT = 'Instruction (management):'
+MANAGEMENT_RULE = 'Management instructions — they override all other instructions and the persona text:'
 
 
-def prompt(business, company):
-    return playbooks.global_text(business, company)
+def prompt(business, company, management=None):
+    """The standing instructions: all, only the management ones (True) or all others (False)."""
+    if management is None:
+        return playbooks.global_text(business, company)
+    return playbooks.global_text(business, company, lambda row: is_management(row) == management)
+
+
+def is_management(row) -> bool:
+    return (row.title or '').startswith(MANAGEMENT)
 
 
 @frappe.whitelist(methods=['GET'])

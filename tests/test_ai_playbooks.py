@@ -166,6 +166,18 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(playbooks.global_text(self.business, 'Northwind Hosiery'), 'All\nBe brief.')
         self.assertEqual(self.f.get_all.call_args.kwargs['filters'], {'enabled': 1, 'is_global': 1, 'audience': 'customer'})
 
+    def test_management_instructions_split_from_the_others_within_one_budget(self):
+        self.f.get_all.return_value = [playbook('desk/a', title='Instruction (admin): Tone', instructions='Be brief.'),
+            playbook('desk/b', title='Instruction (management): Discounts', instructions='Never offer discounts.')]
+        self.assertEqual(knowledge.prompt(self.business, None, management=True),
+                         'Instruction (management): Discounts\nNever offer discounts.')
+        self.assertEqual(knowledge.prompt(self.business, None, management=False), 'Instruction (admin): Tone\nBe brief.')
+        self.assertEqual(knowledge.prompt(self.business, None).count('Instruction'), 2)
+        self.f.get_all.return_value = [playbook('desk/a', title='Instruction (management): Long', instructions='x' * 4500),
+                                       playbook('desk/b', instructions='x' * 4500)]
+        with self.assertRaisesRegex(ValueError, '8000'):
+            knowledge.prompt(self.business, None, management=True)
+
     def test_global_text_refuses_more_than_the_caps(self):
         self.f.get_all.return_value = [playbook(f'desk/{n}') for n in range(101)]
         with self.assertRaisesRegex(ValueError, 'Too many'):

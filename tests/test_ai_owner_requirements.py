@@ -9,6 +9,7 @@ import test_ai_skills as fixtures
 from test_ai_skills import Doc
 from relay_core import ai_features
 from relay_core.ai import evals, knowledge, language, matching, reply_guard, service, skills
+from relay_core.ai.adapter import SYSTEM_RULES
 
 
 class OwnerBoundaries(unittest.TestCase):
@@ -142,18 +143,34 @@ class DecisionPath(unittest.TestCase):
             json.dumps({'incoming':incoming, 'reference_data':{'events':[{'memory':'Riverside Traders Association on 5 Nov at Sampleville'}]}}, ensure_ascii=False))
 
     def test_prompt_labels_keep_knowledge_and_events_separate(self):
-        with patch('relay_core.ai.knowledge.prompt', return_value='Be concise.'), \
+        with patch('relay_core.ai.knowledge.prompt', side_effect=lambda *args, management: '' if management else 'Be concise.'), \
                 patch('relay_core.ai.persona.prompt', return_value='Name: Mira') as persona, \
                 patch.object(self.case.agent.AgentRun, 'run_route', return_value=self.case.outcome(
                     dict(reply='Riverside Traders Association is in Sampleville.', handoff=False, reason=''))) as model:
             self.complete('Overview of the event?', {})
         self.assertEqual(persona.call_args.args[1], 'Supplier')
         system, text, _ = model.call_args.args[2]
+        self.assertTrue(system.startswith(SYSTEM_RULES))
         self.assertIn('Knowledge base — standing instructions:\nBe concise.', system)
         self.assertIn('Persona — reply as this persona, within the rules above:\nName: Mira', system)
         self.assertIn('Events and conversation memory — reference facts:', system)
         self.assertIn('Riverside Traders Association on 5 Nov at Sampleville', text)
         self.assertNotIn('Riverside Traders Association on 5 Nov at Sampleville', system)
+
+    def test_management_instructions_come_first_and_override_the_rest(self):
+        from relay_core.ai.knowledge import MANAGEMENT_RULE
+        texts = {True: 'Instruction (management): Discounts\nNever offer discounts.',
+                 False: 'Instruction (admin): Tone\nBe brief.'}
+        with patch('relay_core.ai.knowledge.prompt', side_effect=lambda *args, management: texts[management]), \
+                patch('relay_core.ai.persona.prompt', return_value='Name: Mira'), \
+                patch.object(self.case.agent.AgentRun, 'run_route', return_value=self.case.outcome(
+                    {'reply': 'The event is in Sampleville.', 'handoff': False, 'reason': ''})) as model:
+            self.complete('Overview of the event?', {})
+        system = model.call_args.args[2][0]
+        self.assertTrue(system.startswith(f'{MANAGEMENT_RULE}\n{texts[True]}\n\n{SYSTEM_RULES}'))
+        self.assertIn('override all other instructions and the persona text', MANAGEMENT_RULE)
+        self.assertIn(f'Knowledge base — standing instructions:\n{texts[False]}\n', system)
+        self.assertEqual(system.count('Never offer discounts.'), 1)
 
     def test_unconfigured_data_report_hands_off(self):
         result = self.complete('What is my balance?', dict(reply='42', handoff=False, reason='', data_question=True))

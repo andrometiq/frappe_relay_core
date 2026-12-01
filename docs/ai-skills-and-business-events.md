@@ -14,6 +14,8 @@ The existing **Enable AI features** setting (`enable_ai_features`, frontend `cap
 
 The **persona** (Relay AI Persona) is the one name and voice of customer replies: a persona name and instructions for tone, greeting and sign-off. There is one per company and audience (business type); a persona without company covers every company without its own, and a persona without audience covers every business type without its own. A reply uses the first enabled persona of: the company and the audience of the business record, the company, every company and the audience, every company. Managers edit it on the Persona page next to the knowledge base, or with the MCP tools `persona_read` and `persona_save` (both take an optional `audience`). It works while AI features are off. The Relay AI reply prompt includes this persona after the knowledge base, below the system rules.
 
+Knowledge entries whose title starts with `Instruction (management):` are management instructions. The Relay AI reply prompt starts with them, above the system rules, under a line that says they override all other instructions and the persona text. Other entries, such as `Instruction (admin):`, stay in the knowledge block.
+
 An **external AI** (any MCP client) works as its own Frappe user. Give that user exactly these roles:
 
 | Role | Gives |

@@ -178,7 +178,7 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
     references = contracts(skill) if business[0] == skill.business_doctype else []
     core = CoreTools(skill, business, scope, reader, references, minimiser, search)
     from relay_core.ai.language import instruction, resolve, matches
-    from relay_core.ai.knowledge import prompt as knowledge_prompt
+    from relay_core.ai.knowledge import MANAGEMENT_RULE, prompt as knowledge_prompt
     from relay_core.ai.persona import prompt as persona_prompt
     try:
         prompt = json.loads(text)
@@ -194,13 +194,15 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
     tools = core.agent_tools(agent) + core.add_code_tools(agent, context)
     engine = SkillRun(tools, secrets, deadline, max_tool_calls=tool_limit(skill))
     engine.bind(reader, references, record, run_id, skill.get('target'))
-    knowledge = knowledge_prompt(business, (scope or {}).get('company'))
+    management = knowledge_prompt(business, (scope or {}).get('company'), management=True)
+    knowledge = knowledge_prompt(business, (scope or {}).get('company'), management=False)
     persona = persona_prompt((scope or {}).get('company'), business[0])
     # The model sees each pack's key, model fields and filters, never its renderer or identity paths.
     catalogue = [dict(reference=row['key'], label=row['label'], operation=row['operation'], fields=field_names(row, 'model'),
         filters=row['filters'], limit=row['limit'], notes=row.get('data_notes', '')) for row in references]
     writes = any(core.registered[row['action']]['effect'] != 'reply' for row in core.declarations)
-    system = (SYSTEM_RULES + ('' if writes else READ_ONLY_RULE)
+    system = ((f'{MANAGEMENT_RULE}\n{management}\n\n' if management else '')
+        + SYSTEM_RULES + ('' if writes else READ_ONLY_RULE)
         + '\nReply language:\n' + instruction(incoming_text, language_history)
         + '\nKnowledge base — standing instructions:\n' + (knowledge or '(none)')
         + '\nPersona — reply as this persona, within the rules above:\n' + (persona or '(none)')
@@ -312,7 +314,7 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
                 if reply.strip() and reply != rendered and not matches(reply, language):
                     return dict(reply='', handoff=True, reason='Reply language did not match the latest customer message; staff translation required', reads=[], user=user)
                 check(reply, skill, dict(scope or {}, business=list(business)), evidence=allowed_contacts,
-                      knowledge=(knowledge, *core.knowledge), read_names=set(allowed_names))
+                      knowledge=(management, knowledge, *core.knowledge), read_names=set(allowed_names))
         except ReplyBlocked:
             return dict(reply='', handoff=True, reason=REASON, reads=[], user=user)
         value = dict(value, reply_contacts=allowed_contacts, reply_names=allowed_names)
