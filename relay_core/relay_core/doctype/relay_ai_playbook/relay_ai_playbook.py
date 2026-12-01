@@ -3,7 +3,7 @@ from frappe.model.document import Document
 
 from relay_core.ai.knowledge import is_management
 from relay_core.ai.playbooks import MAX_DESCRIPTION, MAX_GLOBAL_ROWS, MAX_INSTRUCTIONS
-from relay_core.permissions import can_manage
+from relay_core.permissions import can_admin_ai
 
 # An app playbook follows its SKILL.md file; owners still choose enabled, is_global, company and business type.
 FILE_FIELDS = ('title', 'description', 'instructions', 'audience', 'app', 'is_system_generated')
@@ -35,10 +35,12 @@ class RelayAIPlaybook(Document):
             frappe.throw('An app playbook changes only through its SKILL.md file')
 
     def validate_management(self):
-        """Management instructions lead every reply prompt, so only managers create, rename into or edit them."""
+        """Management instructions override the knowledge base and persona, so only managers and Relay AI Admins
+        create, rename into or edit them."""
         before = self.get_doc_before_save()
-        if (is_management(self) or (before and is_management(before))) and not can_manage():
-            frappe.throw('Only a Relay Communication Manager can change management instructions', frappe.PermissionError)
+        if (is_management(self) or (before and is_management(before))) and not can_admin_ai():
+            frappe.throw('Only a Relay Communication Manager or Relay AI Admin can change management instructions',
+                         frappe.PermissionError)
 
     def on_trash(self):
         if self.is_system_generated and not frappe.flags.in_playbook_sync:

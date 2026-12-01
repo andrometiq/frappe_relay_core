@@ -359,6 +359,7 @@ class ManagementWriteTests(unittest.TestCase):
                     self.validate('Discounts', roles, before_title=self.MANAGEMENT)
                 self.validate('Instruction (admin): Tone', roles)
 
-    def test_a_manager_can_change_management_instructions(self):
-        for roles in (['Relay Communication Manager'], ['System Manager']):
+    def test_a_manager_or_ai_admin_can_change_management_instructions(self):
+        for roles in (['Relay Communication Manager'], ['System Manager'],
+                      ['Relay Communication User', 'Relay AI Agent', 'Relay AI Admin']):
             self.validate(self.MANAGEMENT, roles, before_title='Discounts')

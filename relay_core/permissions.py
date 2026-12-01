@@ -5,6 +5,8 @@ MANAGER = 'Relay Communication Manager'
 HUB_SERVICE = 'Relay Hub Service'
 # An external AI's user: with Relay Communication User it manages templates, events and knowledge and reads the persona.
 AI_AGENT = 'Relay AI Agent'
+# Adds to a Relay user: writes management instructions and reads AI memory, without any other manager right.
+AI_ADMIN = 'Relay AI Admin'
 # An API reader of every conversation: it never sends or changes anything.
 READ_ONLY = 'Relay Read Only'
 # Only these roles change or send in Relay. Any other user, even with DocPerm read through another role, only reads.
@@ -102,6 +104,13 @@ def can_manage(user=None):
     return user == 'Administrator' or bool({MANAGER, 'System Manager'}.intersection(frappe.get_roles(user)))
 
 
+def can_admin_ai(user=None):
+    """Writes management instructions and reads AI memory: a manager or a Relay AI Admin."""
+    import frappe
+    user = user or frappe.session.user
+    return can_manage(user) or AI_ADMIN in frappe.get_roles(user)
+
+
 def can_configure(user=None):
     import frappe
     return frappe.has_permission('Relay Settings', 'write', user=user)
@@ -127,7 +136,7 @@ def install_roles():
     """Run through the app installer, never from a public endpoint."""
     import frappe
     # Without desk access a Website User with the read-only role stays a Website User.
-    for name in (USER, TEAM_USER, MANAGER, HUB_SERVICE, AI_AGENT, READ_ONLY):
+    for name in (USER, TEAM_USER, MANAGER, HUB_SERVICE, AI_AGENT, AI_ADMIN, READ_ONLY):
         if not frappe.db.exists('Role', name):
             frappe.get_doc({'doctype': 'Role', 'role_name': name, 'desk_access': int(name not in (HUB_SERVICE, READ_ONLY))}).insert()
 

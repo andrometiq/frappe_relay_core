@@ -438,9 +438,11 @@ class RecordRowsTests(unittest.TestCase):
         self.get_all = self.enterContext(patch.object(memory.frappe, 'get_all', create=True, return_value=[]))
         self.check_type = self.enterContext(patch('relay_core.business_inbox.check_type'))
         self.enabled = self.enterContext(patch('relay_core.ai_features.is_enabled', return_value=True))
-        self.manager = self.enterContext(patch('relay_core.permissions.can_manage', return_value=True))
+        self.roles = self.enterContext(patch('frappe.get_roles', create=True,
+                                             return_value=['Relay Communication User', 'Relay AI Agent', 'Relay AI Admin']))
+        self.enterContext(patch('frappe.session', _dict(user='meera@example.com'), create=True))
 
-    def test_a_staff_user_reads_the_rows_of_one_level_newest_first(self):
+    def test_an_ai_admin_reads_the_rows_of_one_level_newest_first(self):
         with patch('relay_core.business_access.business_document') as document:
             self.assertEqual(memory.record_rows(*RECORD, 'Month', 6), [])
         self.check_type.assert_called_once_with(RECORD[0])
@@ -451,11 +453,12 @@ class RecordRowsTests(unittest.TestCase):
         self.assertEqual(self.get_all.call_args.kwargs['limit_page_length'], 6)
         self.assertNotIn('address', self.get_all.call_args.kwargs['fields'])
 
-    def test_ai_off_or_a_user_who_is_not_a_manager_gets_no_rows(self):
+    def test_ai_off_or_a_writer_or_ai_agent_without_ai_admin_gets_no_rows(self):
         from frappe import PermissionError
-        for enabled, manager in ((False, True), (True, False)):
-            self.enabled.return_value, self.manager.return_value = enabled, manager
-            with self.subTest(enabled=enabled, manager=manager), \
+        for enabled, roles in ((False, ['Relay AI Admin']), (True, ['Relay Communication User']),
+                               (True, ['Relay Communication User', 'Relay AI Agent'])):
+            self.enabled.return_value, self.roles.return_value = enabled, roles
+            with self.subTest(enabled=enabled, roles=roles), \
                     patch('relay_core.business_access.business_document') as document, \
                     patch.object(memory.frappe, 'throw', create=True, side_effect=PermissionError), \
                     self.assertRaises(PermissionError):

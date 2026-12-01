@@ -557,17 +557,17 @@ Create or change a standing instruction. Blank company and business_doctype appl
 - **Use when:** the user states a lasting business rule, policy or fact the AI must always follow.
 - **Do not use when:** it is about one dated event; use events_save.
 - **Returns:** {name}.
-- **Common errors:** "Use 1–8000 instruction characters"; "Edit this playbook in Relay AI Playbook" for an app or skill playbook; "Only a Relay Communication Manager can change management instructions" for a title that starts, or started, with "Instruction (management):"; "Invalid knowledge fields"; "Not permitted".
+- **Common errors:** "Use 1–8000 instruction characters"; "Edit this playbook in Relay AI Playbook" for an app or skill playbook; "Only a Relay Communication Manager or Relay AI Admin can change management instructions" for a title that starts, or started, with "Instruction (management):"; "Invalid knowledge fields"; "Not permitted".
 - **Arguments:** `values`, `name`?, `request_key`?
 
 ### `memory_read` (R)
 
-Read the saved AI memory of one business record: Day, Week, Month or Year summaries of its chats, newest first; only rows whose last build succeeded. The nightly job builds them; Day rows stay 7 days and Week rows this month. Needs AI features on and the Relay Communication Manager role.
+Read the saved AI memory of one business record: Day, Week, Month or Year summaries of its chats, newest first; only rows whose last build succeeded. The nightly job builds them; Day rows stay 7 days and Week rows this month. Needs AI features on and the Relay Communication Manager or Relay AI Admin role.
 
 - **Use when:** you need what happened with a customer or another business record over days, weeks or months.
 - **Do not use when:** you need the exact messages; use records_messages.
 - **Returns:** {items: [{level, channel, company, period_start, period_end, summary, message_count}]}; one row per chat address and period. Summary lines are "time | channel | who | asked | sent | outcome".
-- **Common errors:** "Not permitted" while AI features are off, for a user who is not a manager, or for a record the user cannot read; "Not found".
+- **Common errors:** "Not permitted" while AI features are off, for a user without those roles, or for a record the user cannot read; "Not found".
 - **Arguments:** `record_doctype`, `record_name`, `level`?, `limit`?
 
 ### `messages_document_read` (R)

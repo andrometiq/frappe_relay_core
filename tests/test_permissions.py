@@ -4,7 +4,7 @@ import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from relay_core.permissions import AI_AGENT, MANAGER, TEAM_USER, USER, HUB_SERVICE, READ_ONLY
+from relay_core.permissions import AI_ADMIN, AI_AGENT, MANAGER, TEAM_USER, USER, HUB_SERVICE, READ_ONLY
 
 DOCTYPES = Path('relay_core/relay_core/doctype')
 LETTERS = {'read': 'r', 'write': 'w', 'create': 'c', 'delete': 'd'}
@@ -150,7 +150,22 @@ class AccessTests(unittest.TestCase):
         with patch.dict(sys.modules, frappe=fake):
             permissions.install_roles()
         self.assertEqual([(row['role_name'], row['desk_access']) for row in created],
-                         [(USER, 1), (TEAM_USER, 1), (HUB_SERVICE, 0), (AI_AGENT, 1), (READ_ONLY, 0)])
+                         [(USER, 1), (TEAM_USER, 1), (HUB_SERVICE, 0), (AI_AGENT, 1), (AI_ADMIN, 1), (READ_ONLY, 0)])
+
+    def test_the_ai_admin_role_adds_only_the_ai_admin_right(self):
+        from relay_core import permissions
+        meera = [USER, AI_AGENT, AI_ADMIN]
+        with patch.dict(sys.modules, frappe=fake_frappe(meera)):
+            self.assertTrue(permissions.can_admin_ai())
+            self.assertEqual((permissions.can_manage(), permissions.sees_all_teams(), permissions.can_configure()),
+                             (False, False, False))
+        with patch.dict(sys.modules, frappe=fake_frappe([AI_ADMIN])):
+            self.assertFalse(permissions.can_write())
+        self.assertFalse({AI_ADMIN} & (permissions.ALL_RECORDS_ROLES | permissions.ALL_TEAMS_ROLES | permissions.WRITE_ROLES))
+        self.assertTrue(all(AI_ADMIN not in rights for rights in PERMS.values()))
+        for roles, allowed in (([USER, AI_AGENT], False), ([USER], False), ([MANAGER], True), (['System Manager'], True)):
+            with patch.dict(sys.modules, frappe=fake_frappe(roles)):
+                self.assertEqual(permissions.can_admin_ai(), allowed, roles)
 
 
 def read_everything(roles, **extra):
