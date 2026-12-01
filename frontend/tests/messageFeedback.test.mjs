@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { canGiveFeedback, feedbackFileURL, feedbackSubmission, isFeedbackImage, learnNote, recorderType, voiceFileName } from '../src/services/messageFeedback.js'
+import { canGiveFeedback, feedbackFileURL, feedbackSubmission, isFeedbackImage, learnNote, recorderType, transcriptNote, voiceFileName } from '../src/services/messageFeedback.js'
 
 const read = path => readFile(new URL('../src/' + path, import.meta.url), 'utf8')
 
@@ -60,4 +60,13 @@ test('feedback that was not learned says why, after save and under the message',
   const box = await read('components/messages/MessageFeedback.vue')
   assert.match(box, /if \(learnNote\(saved\)\) toast\(learnNote\(saved\)\)/)
   assert.match(box, /<small v-if="learnNote\(item\)"/)
+})
+
+test('a voice note says when it is being transcribed or could not be', async () => {
+  assert.equal(transcriptNote({ transcript_status: 'Pending' }), 'Transcribing voice note…')
+  assert.equal(transcriptNote({ transcript_status: 'Unavailable' }), 'Voice note not transcribed: transcription is off')
+  assert.equal(transcriptNote({ transcript_status: 'Failed' }), 'Voice note could not be transcribed')
+  assert.equal(transcriptNote({ transcript_status: 'Completed', transcript: 'Say sir' }), '')
+  assert.equal(transcriptNote({ transcript_status: '' }), '', 'Feedback without a voice note has no note')
+  assert.match(await read('components/messages/MessageFeedback.vue'), /v-else-if="transcriptNote\(item\)"/)
 })

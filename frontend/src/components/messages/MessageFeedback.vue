@@ -4,7 +4,7 @@ import { Button, FeatherIcon, FormControl, toast } from '@relay/ui'
 import { coreApi } from '../../services/coreApi'
 import { stableSubmission } from '../../services/submission'
 import { readBase64 } from '../../services/templateMedia'
-import { MAX_FEEDBACK_FILES, feedbackFileURL, feedbackSubmission, isFeedbackImage, learnNote, recorderType, voiceFileName } from '../../services/messageFeedback'
+import { MAX_FEEDBACK_FILES, feedbackFileURL, feedbackSubmission, isFeedbackImage, learnNote, recorderType, transcriptNote, voiceFileName } from '../../services/messageFeedback'
 
 /** Saved feedback under one message and, while open, the box to give more. A save comes back over Socket.IO. */
 const props = defineProps({ message: { type: Object, required: true }, open: Boolean })
@@ -83,7 +83,7 @@ async function save() {
         <small v-if="item.memory" title="Saved as a fact the Relay AI uses in later replies">Learned</small></header>
       <p v-if="item.text">{{ item.text }}</p>
       <p v-if="item.transcript" class="message-feedback-transcript">{{ item.transcript }}</p>
-      <small v-else-if="item.transcript_status === 'Pending'">Transcribing voice note…</small>
+      <small v-else-if="transcriptNote(item)">{{ transcriptNote(item) }}</small>
       <small v-if="learnNote(item)" class="message-feedback-note">{{ learnNote(item) }}</small>
       <div v-if="item.files.length" class="message-feedback-files">
         <template v-for="file in item.files" :key="file.name">

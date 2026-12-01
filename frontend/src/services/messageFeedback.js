@@ -24,6 +24,12 @@ export function learnNote(feedback) {
   return feedback?.learn_reason ? 'Saved, but not learned: ' + feedback.learn_reason : ''
 }
 
+const TRANSCRIPT_NOTES = { Pending: 'Transcribing voice note…', Unavailable: 'Voice note not transcribed: transcription is off',
+  Failed: 'Voice note could not be transcribed' }
+export function transcriptNote(feedback) {
+  return feedback?.transcript ? '' : TRANSCRIPT_NOTES[feedback?.transcript_status] || ''
+}
+
 export function feedbackFileURL(file, download = false) {
   return '/api/method/relay_core.message_feedback.file?name=' + encodeURIComponent(file.name) + (download ? '&download=1' : '')
 }
