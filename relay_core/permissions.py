@@ -9,6 +9,8 @@ AI_AGENT = 'Relay AI Agent'
 AI_ADMIN = 'Relay AI Admin'
 # An API reader of every conversation: it never sends or changes anything.
 READ_ONLY = 'Relay Read Only'
+# Marks an MCP user that answers one customer turn: its tools act only inside that turn's chat (mcp_tools.scope).
+SCOPED_AGENT = 'Relay Scoped Agent'
 # Only these roles change or send in Relay. Any other user, even with DocPerm read through another role, only reads.
 WRITE_ROLES = frozenset({USER, TEAM_USER, MANAGER, AI_AGENT, HUB_SERVICE, 'System Manager'})
 MCP_METHOD = 'relay_core.mcp.endpoint'
@@ -136,9 +138,10 @@ def install_roles():
     """Run through the app installer, never from a public endpoint."""
     import frappe
     # Without desk access a Website User with the read-only role stays a Website User.
-    for name in (USER, TEAM_USER, MANAGER, HUB_SERVICE, AI_AGENT, AI_ADMIN, READ_ONLY):
+    for name in (USER, TEAM_USER, MANAGER, HUB_SERVICE, AI_AGENT, AI_ADMIN, READ_ONLY, SCOPED_AGENT):
         if not frappe.db.exists('Role', name):
-            frappe.get_doc({'doctype': 'Role', 'role_name': name, 'desk_access': int(name not in (HUB_SERVICE, READ_ONLY))}).insert()
+            frappe.get_doc({'doctype': 'Role', 'role_name': name,
+                            'desk_access': int(name not in (HUB_SERVICE, READ_ONLY, SCOPED_AGENT))}).insert()
 
 
 def sequential_name(kind):

@@ -9,10 +9,11 @@ from relay_core.mcp_tools import coordination, registry
 
 
 def setUpModule():
-    """Every user in these tests holds a Relay writer role."""
-    writer = patch('relay_core.permissions.can_write', return_value=True)
-    writer.start()
-    unittest.addModuleCleanup(writer.stop)
+    """Every user in these tests holds a Relay writer role and is not a scoped agent."""
+    for role in (patch('relay_core.permissions.can_write', return_value=True),
+                 patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False)):
+        role.start()
+        unittest.addModuleCleanup(role.stop)
 
 
 class EndpointTests(unittest.TestCase):

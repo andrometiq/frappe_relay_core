@@ -78,6 +78,48 @@ The older `relay.*` tool names still work but are not listed.
 5. With AI features on: `skills_options` for the channel, model, users, read capabilities (kind report) and actions. Then `skills_validate` until it is valid, and `skills_save` in Shadow mode.
 6. Ask the user to check the records on the AI Events, Knowledge and Skills screens and the Shadow drafts. Make the skill Live (enabled, mode Automatic) only when the user agrees: run `skills_validate`, then `skills_save` with `confirm: true`.
 
+## Scoped agents
+
+A user with the Relay Scoped Agent role answers one customer turn. The trusted MCP proxy, never the model, sends `X-Relay-Scope-Message: <RELAY-MSG-##########>` on every request. The scope is the chat of that message, the Frappe Contact behind the chat, and the business records that Contact is linked to plus the record of the message.
+
+- Without the header, or with an unknown message, every tool except `guide_read` is refused.
+- `tools/list` shows only the tools below. Every other tool, the `relay.*` names included, is refused with "Not permitted".
+- `after_message`, when given, must be a message of the scope chat.
+- Users without the role are not changed.
+
+Tools without a scope target: `business_lookup`, `business_lookup_types`, `events_list`, `events_read`, `guide_read`, `knowledge_list`, `knowledge_read`, `persona_read`, `templates_list`.
+
+Tools with a scope target:
+
+- `chat_claim`: `contact` is the scope chat.
+- `chat_comment_add`: `contact` is the scope chat; every one of `messages` is a message of the scope chat.
+- `chat_mark_read`: `contact` is the scope chat.
+- `chat_release`: `contact` is the scope chat.
+- `chat_send_choices`: `message` is a message of the scope chat.
+- `chat_send_email`: `message` is a message of the scope chat; every `to` and `cc` address is a verified endpoint of the scope chat on `channel`.
+- `chat_send_file`: `message` is a message of the scope chat, or `number` on `channel` is its verified endpoint.
+- `chat_send_media`: `number` on `channel` is a verified endpoint of the scope chat.
+- `chat_send_other`: `message` is a message of the scope chat; `data.sticker_message`, when given, is a message of the scope chat.
+- `chat_send_template`: `number` on `channel` is a verified endpoint of the scope chat; `business_doctype` and `business_name`, when given, are a scope record.
+- `chat_send_text`: `message` is a message of the scope chat.
+- `chat_start`: `contact` is the Frappe Contact of the scope chat; `business_doctype` and `business_name`, when given, are a scope record.
+- `contacts_read`: `contact` is the scope chat.
+- `memory_read`: `record_doctype` and `record_name` are a scope record.
+- `message_feedback_add`: `message` is a message of the scope chat.
+- `message_feedback_list`: `message` is a message of the scope chat.
+- `messages_document_read`: `message` is a message of the scope chat.
+- `messages_list`: `contact` is the scope chat.
+- `messages_media_read`: `message` is a message of the scope chat.
+- `messages_read_one`: `message` is a message of the scope chat.
+- `records_messages`: `doctype` and `name` are a scope record.
+- `reply_context`: `contact` is the scope chat.
+- `send_retry`: `message` is a message of the scope chat.
+- `send_status`: `message` is a message of the scope chat.
+- `tickets_create`: every one of `messages` is a message of the scope chat.
+- `tickets_list`: `contact` is the scope chat.
+- `tickets_read`: `name` is a ticket of the scope chat (its first message is from that chat).
+- `tickets_update`: `name` is a ticket of the scope chat (its first message is from that chat).
+
 ## Tools
 
 ### `account_overview` (R)

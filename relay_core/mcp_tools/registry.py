@@ -105,10 +105,12 @@ def listed() -> list[Tool]:
 
 
 def callable_tools() -> list[Tool]:
-    """The listed tools the session user may call: a user without a Relay writer role sees only read tools."""
+    """The listed tools the session user may call: a user without a Relay writer role sees only read tools, and a
+    scoped agent only its scope's tools."""
+    from relay_core.mcp_tools.scope import is_tool_allowed
     from relay_core.permissions import can_write
     writer = can_write()
-    return [entry for entry in listed() if writer or entry.safety == READ]
+    return [entry for entry in listed() if (writer or entry.safety == READ) and is_tool_allowed(entry.name)]
 
 
 def find(name) -> Tool | None:
@@ -196,6 +198,8 @@ def call(name, arguments) -> dict:
         problem = check(entry.schema, arguments)
         if problem:
             raise ToolError(problem)
+        from relay_core.mcp_tools.scope import require
+        require(entry.name, arguments)
         if entry.safety == READ:
             return result(entry.handler(**arguments))
         from relay_core.permissions import can_write

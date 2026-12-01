@@ -108,10 +108,27 @@ def markdown() -> str:
              'and cookie sessions are refused. Requests are at most 1 MB; `templates_media_upload` and `events_attach` may send up to 7 MB.', '',
              'Safety classes: ' + ', '.join(f'**{key}** {label}' for key, label in SAFETY.items()) + '.', '',
              'The older `relay.*` tool names still work but are not listed.', '', GUIDE.replace('# Relay guide', '## Guide'),
-             '## Tools', '']
+             *scoped_agents(), '## Tools', '']
     for entry in sorted(listed(), key=lambda item: item.name):
         lines += [f'### `{entry.name}` ({entry.safety})', '', entry.doc['summary'], '']
         lines += [f'- **{label}:** {entry.doc[key]}' for key, label in DOC_PARTS]
         arguments = ', '.join(f'`{name}`' + ('' if name in entry.schema['required'] else '?') for name in entry.schema['properties'])
         lines += [f'- **Arguments:** {arguments or "none"}', '']
     return '\n'.join(lines)
+
+
+def scoped_agents() -> list[str]:
+    """The docs/mcp.md section of the scoped agent contract, from its rules."""
+    from relay_core.mcp_tools.scope import CHECKS, GUIDE as GUIDE_TOOL, HEADER, RULES
+    free = ', '.join(f'`{name}`' for name, checks in sorted(RULES.items()) if not checks)
+    lines = ['## Scoped agents', '',
+             f'A user with the Relay Scoped Agent role answers one customer turn. The trusted MCP proxy, never the model, sends '
+             f'`{HEADER}: <RELAY-MSG-##########>` on every request. The scope is the chat of that message, the Frappe Contact '
+             'behind the chat, and the business records that Contact is linked to plus the record of the message.', '',
+             f'- Without the header, or with an unknown message, every tool except `{GUIDE_TOOL}` is refused.',
+             '- `tools/list` shows only the tools below. Every other tool, the `relay.*` names included, is refused with "Not permitted".',
+             '- `after_message`, when given, must be a message of the scope chat.',
+             '- Users without the role are not changed.', '', f'Tools without a scope target: {free}.', '',
+             'Tools with a scope target:', '']
+    lines += [f'- `{name}`: ' + '; '.join(CHECKS[check] for check in checks) + '.' for name, checks in sorted(RULES.items()) if checks]
+    return lines + ['']
