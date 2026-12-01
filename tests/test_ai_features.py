@@ -8,7 +8,8 @@ from relay_core.ai import configuration
 from relay_core.automation import service as automation
 from relay_core.learning import service as learning
 
-AI_JOBS = ('recover_learning', 'recover_summaries', 'recover_translations', 'recover_voice_transcripts')
+AI_JOBS = ('recover_learning', 'recover_summaries', 'recover_translations', 'recover_voice_transcripts',
+           'recover_feedback_transcripts')
 AI_APIS = ((configuration.directory, ()), (configuration.save, ({},)), (learning.directory, ()), (summaries.latest, ('CON-1',)),
            (summaries.generate, ('CON-1', 'WA', 'all', 'key')), (translations.retry, ('T-1',)), (tickets.resume_ai, ('TKT-1',)),
            (tickets.ai_history, ('TKT-1',)), (automation.takeover, ('CON-1',)))

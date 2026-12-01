@@ -576,7 +576,7 @@ Save the owner's feedback on one reply that a staff member or the Relay AI wrote
 
 - **Use when:** the owner comments on how a reply was written, for example in your own chat with the owner.
 - **Do not use when:** the note is about the chat, not one reply; use chat_comment_add.
-- **Returns:** the saved feedback: {name, message, text, given_by, given_by_name, memory (the learned fact or null), creation, files}.
+- **Returns:** the saved feedback: {name, message, text, given_by, given_by_name, memory (the learned fact or null), learned, learn_reason (why an AI reply's feedback was not learned, such as a full memory), creation, files}.
 - **Common errors:** "Feedback is only for a message a person or the Relay AI wrote" for templates, campaigns and other automatic sends; "Feedback request key was already used" when a key is reused for other text; "Not permitted" without those roles.
 - **Arguments:** `message`, `text`, `request_key`
 
@@ -586,7 +586,7 @@ Read the feedback saved on one reply, oldest first, with who gave it, voice note
 
 - **Use when:** before you add feedback, or when the owner asks what was said about a reply.
 - **Do not use when:** you need the chat's internal notes; use messages_list and the portal notes.
-- **Returns:** {message, author: {kind (Staff or AI), user}, feedback_allowed, items: [{name, text, transcript, transcript_status, given_by, given_by_name, memory, creation, files: [{name, file_name, file_size, voice}]}]}.
+- **Returns:** {message, author: {kind (Staff or AI), user}, feedback_allowed, items: [{name, text, transcript, transcript_status, given_by, given_by_name, memory, learned, learn_reason, creation, files: [{name, file_name, file_size, voice}]}]}.
 - **Common errors:** "Feedback is only for a message a person or the Relay AI wrote"; "Not permitted" for a user who neither gives feedback nor wrote the reply.
 - **Arguments:** `message`
 

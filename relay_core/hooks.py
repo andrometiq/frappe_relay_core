@@ -19,7 +19,8 @@ scheduler_events = {
         "* * * * *": [f"relay_core.scheduled_jobs.{job}" for job in (
             "recover_automation", "recover_projection", "recover_ticket_notifications", "recover_flows",
             "recover_messages", "recover_learning", "recover_summaries", "recover_campaigns",
-            "recover_translations", "recover_voice_transcripts", "recover_business_events")],
+            "recover_translations", "recover_voice_transcripts", "recover_feedback_transcripts",
+            "recover_business_events")],
         "*/10 * * * *": ["relay_core.scheduled_jobs.sync_whatsapp_templates"],
         "30 1 * * *": ["relay_core.scheduled_jobs.build_ai_memory"],
     },

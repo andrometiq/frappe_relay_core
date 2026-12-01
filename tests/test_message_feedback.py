@@ -89,6 +89,7 @@ class AuthorTests(FeedbackCase):
         message_feedback.add_feedback(rows, {'staff': origin(STAFF), 'auto': origin(None, True)})
         self.assertEqual((rows[0]['author'], rows[0]['feedback_allowed']), ({'kind': 'Staff', 'user': STAFF}, True))
         self.assertEqual(rows[0]['feedback'][0]['given_by_name'], 'Owner')
+        self.assertFalse(rows[0]['feedback'][0]['learned'])
         self.assertEqual(rows[0]['feedback'][0]['files'], [{'name': 'FILE-1', 'file_name': 'voice.webm', 'file_size': 9, 'voice': True}])
         self.assertNotIn('author', rows[1])
         self.giver.return_value = False
@@ -155,15 +156,48 @@ class AddTests(FeedbackCase):
         self.assertEqual((feedback.author_kind, feedback.automation_run, feedback.skill, feedback.memory),
                          ('AI', 'RUN-AI', 'Orders', 'RELAY-AIM-0000000001'))
 
-    def test_a_full_memory_keeps_the_feedback_without_a_fact(self):
+    def test_a_full_memory_keeps_the_feedback_and_says_why_it_was_not_learned(self):
         self.message(origin(None, True, 'RUN-AI'), business_name=None)
-        fact = fixtures.Doc()
-        fact.insert = Mock(side_effect=self.f.ValidationError('full'))
+        fact = Mock()
+        fact.insert.side_effect = self.f.ValidationError('This skill has 100 active facts.')
         with patch('relay_core.ai.fact_memory.feedback_fact', return_value=fact) as make, \
                 patch.object(message_feedback.ai_features, 'is_enabled', return_value=True):
             self.add()
         self.assertEqual(make.call_args.args[1:3], ('Skill', None), 'Without a business the fact is for the skill')
-        self.assertIsNone(self.inserted[0].memory)
+        self.assertEqual((self.inserted[0].memory, self.inserted[0].learn_reason), (None, 'This skill has 100 active facts.'))
+
+    def test_ai_features_off_keeps_the_feedback_and_says_why(self):
+        self.message(origin(None, True, 'RUN-AI'))
+        with patch('relay_core.ai.fact_memory.feedback_fact') as make, \
+                patch.object(message_feedback.ai_features, 'is_enabled', return_value=False):
+            self.add()
+        make.assert_not_called()
+        self.assertEqual(self.inserted[0].learn_reason, 'AI features are off')
+
+    def test_an_mcp_agents_reply_teaches_the_chats_fallback_skill(self):
+        self.message(origin(MEERA))
+        fact = fixtures.Doc(name='RELAY-AIM-0000000002')
+        with patch('relay_core.ai.fact_memory.feedback_fact', return_value=fact) as make, \
+                patch.object(message_feedback, 'fallback_skill', return_value='Default support-001') as fallback, \
+                patch.object(message_feedback.ai_features, 'is_enabled', return_value=True):
+            self.add('Say sir')
+        feedback = self.inserted[0]
+        fallback.assert_called_once_with(feedback)
+        make.assert_called_once_with('Default support-001', 'Business',
+                                     {'business_doctype': 'Customer', 'business_name': 'Kestrel Traders'}, 'Say sir')
+        self.assertEqual((feedback.author, feedback.author_kind, feedback.skill, feedback.memory),
+                         (MEERA, 'AI', 'Default support-001', 'RELAY-AIM-0000000002'))
+
+    def test_the_fallback_is_the_channels_default_skill_else_the_site_default(self):
+        self.f._dict = fixtures.Doc
+        self.f.db.get_value.return_value = 'WA-001'
+        with patch('relay_core.ai.hand_over.default_skills', return_value=[fixtures.Doc(name='Channel default')]) as channel, \
+                patch('relay_core.ai.skills.ensure_default', return_value='Default support-001') as site:
+            self.assertEqual(message_feedback.fallback_skill(fixtures.Doc(message=MSG)), 'Channel default')
+            self.assertEqual(channel.call_args.args[0].channel, 'WA-001')
+            channel.return_value = []
+            self.assertEqual(message_feedback.fallback_skill(fixtures.Doc(message=MSG)), 'Default support-001')
+        site.assert_called_once_with()
 
     def test_a_voice_note_and_files_are_private_attachments_and_the_voice_is_transcribed(self):
         self.message(origin(STAFF))
@@ -242,12 +276,28 @@ class TranscribeTests(FeedbackCase):
         self.enterContext(patch.object(message_feedback.ai_features, 'is_enabled', return_value=True))
         self.enterContext(patch('relay_core.voice_transcripts.configured_provider', return_value=fixtures.Doc(doctype='AI Model')))
 
+    def test_a_lost_job_is_queued_again_and_fails_after_three_tries(self):
+        from datetime import datetime
+        self.f.get_all = Mock(return_value=['FBK-1'])
+        with patch.object(message_feedback, 'now_datetime', return_value=datetime(2026, 12, 1, 12)):
+            message_feedback.recover()
+        self.assertEqual(self.f.get_all.call_args.kwargs['filters']['modified'], ['<', datetime(2026, 12, 1, 11, 45)])
+        filters = self.f.get_all.call_args.kwargs['filters']
+        self.assertEqual(filters['transcript_status'], 'Pending')
+        self.assertEqual(self.f.enqueue.call_args.kwargs['name'], 'FBK-1')
+        self.doc.transcript_attempts = 3
+        with patch('relay_core.voice_transcripts.transcribe') as transcribe:
+            message_feedback.transcribe('FBK-1')
+        transcribe.assert_not_called()
+        self.assertEqual((self.doc.transcript_status, self.doc.transcript_attempts), ('Failed', 4))
+        self.assertEqual(self.doc.learn_reason, 'The feedback has no text or transcript to learn from')
+
     def test_the_transcript_is_saved_and_an_ai_reply_learns_from_it(self):
         with patch('relay_core.voice_transcripts.transcribe', return_value=('Say sir', {})) as transcribe, \
                 patch.object(message_feedback, 'learn') as learn:
             message_feedback.transcribe('FBK-1')
         self.assertEqual(transcribe.call_args.args[1:], (b'webm', 'audio/webm', (message_feedback.DOCTYPE, 'FBK-1')))
-        self.assertEqual((self.doc.transcript, self.doc.transcript_status), ('Say sir', 'Completed'))
+        self.assertEqual((self.doc.transcript, self.doc.transcript_status, self.doc.transcript_attempts), ('Say sir', 'Completed', 1))
         learn.assert_called_once_with(self.doc)
 
     def test_a_provider_failure_marks_the_transcript_failed(self):
@@ -255,7 +305,7 @@ class TranscribeTests(FeedbackCase):
                 patch.object(message_feedback, 'learn') as learn:
             message_feedback.transcribe('FBK-1')
         self.assertEqual(self.doc.transcript_status, 'Failed')
-        learn.assert_not_called()
+        learn.assert_called_once_with(self.doc)
         self.assertEqual(self.f.session.user, OWNER, 'The job restores its user')
 
 

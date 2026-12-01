@@ -20,7 +20,9 @@
     "voice_file",
     "transcript",
     "transcript_status",
+    "transcript_attempts",
     "memory",
+    "learn_reason",
     "request_key"
   ],
   "fields": [
@@ -118,10 +120,22 @@
       "read_only": 1
     },
     {
+      "fieldname": "transcript_attempts",
+      "label": "Transcript attempts",
+      "fieldtype": "Int",
+      "read_only": 1
+    },
+    {
       "fieldname": "memory",
       "label": "Learned fact",
       "fieldtype": "Link",
       "options": "Relay AI Memory",
+      "read_only": 1
+    },
+    {
+      "fieldname": "learn_reason",
+      "label": "Not learned because",
+      "fieldtype": "Small Text",
       "read_only": 1
     },
     {

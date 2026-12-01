@@ -232,8 +232,8 @@ def chat_comment_add(contact, body, request_key, messages=None, mentions=None):
                'customer never sees it. Needs the Relay Communication Manager, Relay AI Admin or System Manager role.',
     'use_when': 'the owner comments on how a reply was written, for example in your own chat with the owner.',
     'avoid_when': 'the note is about the chat, not one reply; use chat_comment_add.',
-    'returns': 'the saved feedback: {name, message, text, given_by, given_by_name, memory (the learned fact or null), '
-               'creation, files}.',
+    'returns': 'the saved feedback: {name, message, text, given_by, given_by_name, memory (the learned fact or null), learned, '
+               'learn_reason (why an AI reply\'s feedback was not learned, such as a full memory), creation, files}.',
     'errors': '"Feedback is only for a message a person or the Relay AI wrote" for templates, campaigns and other automatic '
               'sends; "Feedback request key was already used" when a key is reused for other text; "Not permitted" '
               'without those roles.'})
@@ -247,7 +247,8 @@ def message_feedback_add(message, text, request_key):
     'use_when': 'before you add feedback, or when the owner asks what was said about a reply.',
     'avoid_when': 'you need the chat\'s internal notes; use messages_list and the portal notes.',
     'returns': '{message, author: {kind (Staff or AI), user}, feedback_allowed, items: [{name, text, transcript, '
-               'transcript_status, given_by, given_by_name, memory, creation, files: [{name, file_name, file_size, voice}]}]}.',
+               'transcript_status, given_by, given_by_name, memory, learned, learn_reason, creation, files: [{name, file_name, '
+               'file_size, voice}]}]}.',
     'errors': '"Feedback is only for a message a person or the Relay AI wrote"; "Not permitted" for a user who neither '
               'gives feedback nor wrote the reply.'})
 def message_feedback_list(message):

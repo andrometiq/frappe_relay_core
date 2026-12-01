@@ -8,6 +8,7 @@ import mimetypes
 import re
 
 import frappe
+from frappe.utils import add_to_date, now_datetime
 
 from relay_core import ai_features, file_limits, locks
 from relay_core.business_access import document_name
@@ -24,7 +25,10 @@ VOICE_TYPES = {'webm': 'audio/webm', 'ogg': 'audio/ogg', 'm4a': 'audio/mp4', 'mp
                'wav': 'audio/wav'}
 DENIED = 'Only a Relay Communication Manager, Relay AI Admin or System Manager can give message feedback'
 NOT_WRITTEN = 'Feedback is only for a message a person or the Relay AI wrote, not for automatic sends'
-FEEDBACK_FIELDS = ['name', 'message', 'text', 'transcript', 'transcript_status', 'given_by', 'memory', 'creation']
+FEEDBACK_FIELDS = ['name', 'message', 'text', 'transcript', 'transcript_status', 'given_by', 'memory', 'learn_reason',
+                   'creation']
+MAX_TRANSCRIPT_ATTEMPTS = 3
+STALE_MINUTES = 15
 
 
 def require_giver() -> None:
@@ -91,7 +95,8 @@ def feedback_items(messages) -> dict:
     result = {}
     for row in rows:
         voice = row.pop('voice_file')
-        result.setdefault(row.message, []).append(dict(row, given_by_name=cards.get(row.given_by) or row.given_by, files=[
+        result.setdefault(row.message, []).append(dict(row, given_by_name=cards.get(row.given_by) or row.given_by,
+                                                       learned=bool(row.memory), files=[
             {'name': file.name, 'file_name': file.file_name, 'file_size': file.file_size, 'voice': file.name == voice}
             for file in files.get(row.name, [])]))
     return result
@@ -195,35 +200,40 @@ def transcribe_later(doc):
         doc.transcript_status = 'Unavailable'
         return
     doc.transcript_status = 'Pending'
-    frappe.enqueue('relay_core.message_feedback.transcribe', name=doc.name, queue='long', timeout=300,
-                   job_id='relay-feedback-transcript:' + doc.name, deduplicate=True, enqueue_after_commit=True)
+    enqueue_transcript(doc.name)
+
+
+def enqueue_transcript(name):
+    frappe.enqueue('relay_core.message_feedback.transcribe', name=name, queue='long', timeout=300,
+                   job_id='relay-feedback-transcript:' + name, deduplicate=True, enqueue_after_commit=True)
+
+
+def recover():
+    """Queue again the voice notes whose transcription job was lost; transcribe gives up after three tries."""
+    stale = add_to_date(now_datetime(), minutes=-STALE_MINUTES)
+    for name in frappe.get_all(DOCTYPE, filters={'transcript_status': 'Pending', 'modified': ['<', stale]}, pluck='name',
+                               order_by='modified asc', limit_page_length=20):
+        enqueue_transcript(name)
 
 
 @ai_features.when_enabled
 def transcribe(name):
     """The voice note's transcript, with the same transcriber as received voice notes. An AI reply's feedback without
-    text then learns from the transcript."""
-    from relay_core import voice_transcripts
-    from relay_core.automation.providers import ProviderError
+    text then learns from the transcript. A provider error fails at once; a lost job is retried by recover()."""
     actor = frappe.session.user
     frappe.set_user('Administrator')
     try:
         doc = frappe.get_doc(DOCTYPE, name)
         if doc.transcript_status != 'Pending':
             return
-        try:
-            provider = voice_transcripts.configured_provider()
-            if not provider:
-                raise ProviderError('No voice transcription provider is configured')
-            voice_transcripts.check_provider(provider)
-            file = frappe.get_doc('File', doc.voice_file)
-            mime = VOICE_TYPES[file.file_name.rsplit('.', 1)[-1].lower()]
-            doc.transcript, _ = voice_transcripts.transcribe(provider, file.get_content(encodings=()), mime, (DOCTYPE, doc.name))
-            doc.transcript_status = 'Completed'
-        except (ValueError, ProviderError, frappe.ValidationError):
-            frappe.db.rollback()
+        doc.transcript_attempts = (doc.transcript_attempts or 0) + 1
+        if doc.transcript_attempts > MAX_TRANSCRIPT_ATTEMPTS:
             doc.transcript_status = 'Failed'
-        if doc.transcript_status == 'Completed' and doc.author_kind == 'AI' and not doc.memory:
+        else:
+            doc.save(ignore_permissions=True)
+            frappe.db.commit()  # Count the attempt first, so a crash or lost job is retried at most three times.
+            doc.transcript, doc.transcript_status = transcript_of(doc)
+        if doc.author_kind == 'AI' and not doc.memory and not doc.text:
             learn(doc)
         doc.save(ignore_permissions=True)
         publish(doc)
@@ -232,20 +242,56 @@ def transcribe(name):
         frappe.set_user(actor)
 
 
+def transcript_of(doc) -> tuple[str, str]:
+    """(transcript, status) of the feedback's voice note."""
+    from relay_core import voice_transcripts
+    from relay_core.automation.providers import ProviderError
+    try:
+        provider = voice_transcripts.configured_provider()
+        if not provider:
+            raise ProviderError('No voice transcription provider is configured')
+        voice_transcripts.check_provider(provider)
+        file = frappe.get_doc('File', doc.voice_file)
+        mime = VOICE_TYPES[file.file_name.rsplit('.', 1)[-1].lower()]
+        text, _ = voice_transcripts.transcribe(provider, file.get_content(encodings=()), mime, (DOCTYPE, doc.name))
+        return text, 'Completed'
+    except (ValueError, ProviderError, frappe.ValidationError):
+        frappe.db.rollback()
+        return '', 'Failed'
+
+
 def learn(doc):
-    """Feedback on an AI run's reply becomes a Feedback fact of its skill: for the message's business when it has one,
-    else for the whole skill. A full or switched-off memory keeps the feedback without a fact."""
+    """Feedback on an AI reply becomes a Feedback fact: for the message's business when it has one, else for the whole
+    skill. A reply without an AI run, such as an MCP agent's, uses the skill the Relay AI falls back to in that chat.
+    When no fact is saved, learn_reason says why; a voice note still being transcribed has no reason yet."""
     from relay_core.ai.fact_memory import MAX_LENGTH, feedback_fact
     content = ' '.join((doc.text or doc.transcript or '').split())[:MAX_LENGTH]
-    if not (doc.skill and content and ai_features.is_enabled()):
+    doc.learn_reason = None
+    if not content:
+        if doc.transcript_status != 'Pending':
+            doc.learn_reason = 'The feedback has no text or transcript to learn from'
         return
+    if not ai_features.is_enabled():
+        doc.learn_reason = 'AI features are off'
+        return
+    doc.skill = doc.skill or fallback_skill(doc)
     business = {'business_doctype': doc.business_doctype, 'business_name': doc.business_name} if doc.business_name else None
     fact = feedback_fact(doc.skill, 'Business' if business else 'Skill', business, content)
     try:
         fact.insert(ignore_permissions=True)  # require_giver authorized the giver, as Relay AI Admin has no DocPerm.
-    except frappe.ValidationError:
+    except frappe.ValidationError as error:
+        doc.learn_reason = str(error) or 'The fact could not be saved'
         return
     doc.memory = fact.name
+
+
+def fallback_skill(doc) -> str:
+    """The channel's enabled default skill, which the Relay AI uses when no other skill matches, else the site's
+    default skill."""
+    from relay_core.ai.hand_over import default_skills
+    from relay_core.ai.skills import ensure_default
+    skills = default_skills(frappe._dict(channel=frappe.db.get_value('Relay Message', doc.message, 'channel')))
+    return skills[0].name if skills else ensure_default()
 
 
 def notify(doc):
