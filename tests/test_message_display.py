@@ -80,10 +80,13 @@ class SenderTests(unittest.TestCase):
         self.assertIn("'send_group','legacy_author']", source)
         self.assertIn('add_senders(decorate_messages(items, channel_docs))', source)
 
-    def test_rows_without_outgoing_messages_read_nothing(self):
-        with patch('frappe.get_all') as get_all:
-            self.assertEqual(add_senders([{'name': 'M1', 'direction': 'Incoming'}]), [{'name': 'M1', 'direction': 'Incoming'}])
+    def test_rows_without_outgoing_messages_read_no_sender_but_get_their_feedback(self):
+        rows = [{'name': 'M1', 'direction': 'Incoming'}]
+        with patch('frappe.get_all') as get_all, \
+                patch('relay_core.message_feedback.add_feedback', side_effect=lambda rows, found: rows) as feedback:
+            self.assertEqual(add_senders(rows), rows)
         get_all.assert_not_called()
+        feedback.assert_called_once_with(rows, {})
 
 
 class ChannelStepMarkerTests(unittest.TestCase):

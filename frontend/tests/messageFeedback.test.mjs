@@ -8,7 +8,7 @@ const read = path => readFile(new URL('../src/' + path, import.meta.url), 'utf8'
 test('only a message the server allows takes feedback, never a pending send', () => {
   assert.equal(canGiveFeedback({ name: 'M1', feedback_allowed: true }), true)
   assert.equal(canGiveFeedback({ name: 'M1', feedback_allowed: false }), false)
-  assert.equal(canGiveFeedback({ name: 'M1' }), false, 'Automatic sends carry no flag')
+  assert.equal(canGiveFeedback({ name: 'M1' }), false, 'A row without the server flag takes none')
   assert.equal(canGiveFeedback({ name: 'pending:1', feedback_allowed: true, _pending: true }), false)
 })
 

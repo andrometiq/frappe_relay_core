@@ -67,7 +67,7 @@
       "fieldname": "author_kind",
       "label": "Author kind",
       "fieldtype": "Select",
-      "options": "Staff\nAI",
+      "options": "Staff\nAI\nAutomation\nContact",
       "reqd": 1,
       "read_only": 1
     },
@@ -155,5 +155,5 @@
       "print": 1
     }
   ],
-  "modified": "2026-12-01 12:00:00.000000"
+  "modified": "2026-12-02 12:00:00.000000"
 }

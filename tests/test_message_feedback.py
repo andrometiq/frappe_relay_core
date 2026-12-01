@@ -47,7 +47,7 @@ class FeedbackCase(unittest.TestCase):
         self.f.get_all.side_effect = self.get_all
         self.feedback_rows, self.files = [], []
         self.enterContext(patch.object(message_feedback, 'frappe', self.f))
-        self.giver = self.enterContext(patch.object(message_feedback, 'can_admin_ai', return_value=True))
+        self.giver = self.enterContext(patch.object(message_feedback, 'can_write', return_value=True))
         self.enterContext(patch.object(message_feedback.locks, 'lock', return_value=contextlib.nullcontext()))
         self.enterContext(patch('relay_core.user_profiles.user_cards', return_value=[{'user': OWNER, 'name': 'Owner'}]))
         self.enterContext(patch('relay_core.file_limits.get_max_bytes', return_value=100))
@@ -78,7 +78,7 @@ class FeedbackCase(unittest.TestCase):
 
 
 class AuthorTests(FeedbackCase):
-    def test_a_person_or_the_ai_writes_and_automatic_sends_have_no_author(self):
+    def test_every_message_has_an_author_kind(self):
         rows = [{'name': name, 'direction': 'Outgoing', 'message_data': data} for name, data in (
             ('staff', {}), ('ai', {}), ('flow-ai', {}), ('rule', {}), ('agent', {}), ('flow', {}), ('admin', {}), ('notice', {}),
             ('template', {'kind': 'text', 'template': {'name': 'offer'}}), ('campaign', '{"campaign": "C1"}'))]
@@ -90,26 +90,27 @@ class AuthorTests(FeedbackCase):
         self.assertEqual(authors['ai'], {'kind': 'AI', 'user': None, 'run': 'RUN-AI', 'skill': 'Orders'})
         self.assertEqual(authors['agent']['kind'], 'AI', 'An MCP agent with the Relay AI Agent role is the AI')
         self.assertEqual(authors['flow-ai']['kind'], 'AI', "A flow's AI skill step replies through its own skill run")
-        self.assertEqual(set(authors), {'staff', 'ai', 'flow-ai', 'agent'},
-                         'Rule automation, flows, notices, Administrator, templates and campaigns take no feedback')
+        for name in ('rule', 'flow', 'admin', 'notice', 'template', 'campaign'):
+            self.assertEqual(authors[name], {'kind': 'Automation', 'user': None, 'run': None, 'skill': None}, name)
+        incoming = message_feedback.authors([Document(name='in', direction='Incoming')], {})
+        self.assertEqual(incoming['in']['kind'], 'Contact')
 
-    def test_rows_show_feedback_to_a_giver_and_to_the_author_only(self):
-        self.feedback_rows = [dict(name='FBK-1', message='staff', text='Shorter please', given_by=OWNER, voice_file='FILE-1')]
+    def test_every_reader_of_the_chat_sees_feedback_on_any_message_and_a_sender_may_give_it(self):
+        self.feedback_rows = [dict(name='FBK-1', message='staff', text='Shorter please', given_by=OWNER, voice_file='FILE-1'),
+                              dict(name='FBK-2', message='in', text='Good question', given_by=OWNER, voice_file=None)]
         self.files = [dict(name='FILE-1', file_name='voice.webm', file_size=9, attached_to_name='FBK-1')]
-        rows = [{'name': 'staff', 'direction': 'Outgoing'}, {'name': 'auto', 'direction': 'Outgoing'}]
-        message_feedback.add_feedback(rows, {'staff': origin(STAFF), 'auto': origin(None, True)})
-        self.assertEqual((rows[0]['author'], rows[0]['feedback_allowed']), ({'kind': 'Staff', 'user': STAFF}, True))
+        for writer in (True, False):
+            self.giver.return_value = writer
+            self.f.session.user = 'other@example.invalid'
+            rows = [{'name': 'staff', 'direction': 'Outgoing'}, {'name': 'auto', 'direction': 'Outgoing'},
+                    {'name': 'in', 'direction': 'Incoming'}]
+            message_feedback.add_feedback(rows, {'staff': origin(STAFF), 'auto': origin(None, True)})
+            self.assertEqual([row['author']['kind'] for row in rows], ['Staff', 'Automation', 'Contact'])
+            self.assertEqual([row['feedback_allowed'] for row in rows], [writer] * 3)
+            self.assertEqual([len(row['feedback']) for row in rows], [1, 0, 1], 'A read-only reader sees feedback too')
         self.assertEqual(rows[0]['feedback'][0]['given_by_name'], 'Owner')
         self.assertFalse(rows[0]['feedback'][0]['learned'])
         self.assertEqual(rows[0]['feedback'][0]['files'], [{'name': 'FILE-1', 'file_name': 'voice.webm', 'file_size': 9, 'voice': True}])
-        self.assertNotIn('author', rows[1])
-        self.giver.return_value = False
-        for user, shown in ((STAFF, 1), ('other@example.invalid', 0)):
-            self.f.session.user = user
-            rows = [{'name': 'staff', 'direction': 'Outgoing'}]
-            message_feedback.add_feedback(rows, {'staff': origin(STAFF)})
-            self.assertFalse(rows[0]['feedback_allowed'], user)
-            self.assertEqual(len(rows[0]['feedback']), shown, user)
 
 
 class AddTests(FeedbackCase):
@@ -118,18 +119,34 @@ class AddTests(FeedbackCase):
         with patch.object(message_feedback, 'result', side_effect=lambda name: name):
             return message_feedback.add(MSG, key, text, files)
 
-    def test_a_user_who_is_not_a_giver_is_denied_before_anything_is_read(self):
+    def test_a_read_only_user_is_denied_before_anything_is_read(self):
         self.giver.return_value = False
-        with patch.object(message_feedback, 'readable_message') as read, self.assertRaisesRegex(PermissionError, 'Relay AI Admin'):
+        with patch.object(message_feedback, 'readable_message') as read, self.assertRaisesRegex(PermissionError, 'only read'):
             message_feedback.add(MSG, KEY, 'Too formal')
         read.assert_not_called()
         self.assertEqual(self.inserted, [])
 
-    def test_automatic_sends_and_empty_feedback_are_refused(self):
-        self.message(origin(None, True))
-        with self.assertRaisesRegex(ValueError, 'not for automatic sends'):
-            self.add()
+    def test_a_user_without_access_to_the_chat_is_denied(self):
+        with patch.object(message_feedback, 'readable_message', side_effect=PermissionError('Not permitted')), \
+                self.assertRaises(PermissionError):
+            message_feedback.add(MSG, KEY, 'Too formal')
         self.assertEqual(self.inserted, [])
+
+    def test_feedback_on_an_automatic_send_or_a_customer_message_is_only_kept(self):
+        for direction, sender in (('Outgoing', origin(None, True, 'RUN-RULE')), ('Incoming', None)):
+            self.inserted.clear()
+            with self.subTest(direction=direction), contextlib.ExitStack() as stack:
+                source = Document(name=MSG, direction=direction, relay_contact='RELAY-CON-0000000001', message_data='{}',
+                                  business_doctype=None, business_name=None)
+                stack.enter_context(patch.object(message_feedback, 'readable_message', return_value=(source, None)))
+                origins = stack.enter_context(patch('relay_core.message_display.origins', return_value={MSG: sender}))
+                learn = stack.enter_context(patch.object(message_feedback, 'learn'))
+                notify = stack.enter_context(patch.object(message_feedback, 'notify'))
+                self.add()
+                self.assertEqual(self.inserted[0].author_kind, 'Automation' if direction == 'Outgoing' else 'Contact')
+                learn.assert_not_called()
+                notify.assert_not_called()
+                self.assertEqual(origins.called, direction == 'Outgoing')
 
     def test_empty_feedback_is_refused(self):
         self.message(origin(STAFF))
@@ -255,14 +272,23 @@ class AddTests(FeedbackCase):
 
 
 class ReadTests(FeedbackCase):
-    def test_a_reader_who_neither_gives_feedback_nor_wrote_the_message_is_denied(self):
+    def test_any_reader_of_the_chat_reads_feedback_and_others_are_denied(self):
         self.message(origin(STAFF))
         self.giver.return_value = False
-        self.f.session.user = 'other@example.invalid'
-        with self.assertRaises(PermissionError):
-            message_feedback.read(MSG)
-        self.f.session.user = STAFF
+        self.f.session.user = 'reader@example.invalid'
         self.assertEqual(message_feedback.read(MSG)['author'], {'kind': 'Staff', 'user': STAFF})
+        self.assertFalse(message_feedback.read(MSG)['feedback_allowed'])
+        with patch.object(message_feedback, 'readable_message', side_effect=PermissionError('Not permitted')), \
+                self.assertRaises(PermissionError):
+            message_feedback.read(MSG)
+
+    def test_a_file_is_served_only_to_a_reader_of_its_chat(self):
+        self.f.get_doc.side_effect = lambda doctype, name: fixtures.Doc(attached_to_doctype=message_feedback.DOCTYPE,
+                                                                       attached_to_name='FBK-1', is_private=1)
+        self.f.db.get_value.return_value = MSG
+        with patch.object(message_feedback, 'readable_message', side_effect=PermissionError('Not permitted')), \
+                self.assertRaises(PermissionError):
+            message_feedback.file('FILE-1')
 
     def test_a_file_of_another_record_is_not_served(self):
         self.f.get_doc.side_effect = lambda doctype, name: fixtures.Doc(attached_to_doctype='Relay Message', is_private=1)

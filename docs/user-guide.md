@@ -130,7 +130,7 @@ Message menu (point at a message):
 | Download attachment | Saves the file. |
 | Discuss internally | Opens an internal note on this message. The customer never sees it. |
 | Create ticket | Opens "Create ticket" with this message quoted. |
-| Feedback | Opens a box under a reply that a staff member or the Relay AI wrote. Write text, record a voice note, or add images and files, then select Save. Templates, campaigns and other automatic sends have no Feedback item. Only Relay Communication Managers, Relay AI Admins and System Managers see it. Feedback on a Relay AI reply becomes a learned fact of its skill. Feedback on a staff reply sends that staff member a notification. The feedback shows under the message for the givers and the reply's author. |
+| Feedback | Opens a box under any message: a customer message, a staff or Relay AI reply, or an automatic send. Write text, record a voice note, or add images and files, then select Save. Every user who can send in the chat can give feedback. Every user who can read the chat sees it under the message. Feedback on a Relay AI reply becomes a learned fact. Feedback on a staff reply sends that staff member a notification. Other feedback is only kept. |
 | React / Clear reaction | Sends or removes an emoji reaction. |
 
 Reply box:

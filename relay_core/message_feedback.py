@@ -1,8 +1,8 @@
-"""Feedback on an outgoing message that a person or the Relay AI wrote.
+"""Feedback on any message of a chat, with text, a voice note and files.
 
-Communication managers, Relay AI Admins and System Managers give it with text, a voice note and files. Feedback on an
-AI reply becomes a Feedback fact in fact memory; feedback on a staff reply notifies its author. Templates, campaigns
-and other automatic sends take no feedback."""
+Every Relay user who reads a chat sees its feedback; a user who may also send in it gives feedback. Feedback on an AI
+reply becomes a Feedback fact in fact memory; feedback on a staff reply notifies its author; feedback on an automatic
+send or a customer's message is only kept."""
 import hashlib
 import mimetypes
 import re
@@ -13,7 +13,7 @@ from frappe.utils import add_to_date, now_datetime
 from relay_core import ai_features, file_limits, locks
 from relay_core.business_access import document_name
 from relay_core.messaging import object_value, readable_message
-from relay_core.permissions import AI_AGENT, can_admin_ai
+from relay_core.permissions import AI_AGENT, can_write
 
 DOCTYPE = 'Relay Message Feedback'
 MAX_TEXT = 4000
@@ -23,8 +23,7 @@ FILENAME = re.compile(r'[^/\\"\x00-\x1f]{1,120}')
 # Browsers record WebM (Chrome), Ogg (Firefox) or MP4 (Safari); the transcriber reads these.
 VOICE_TYPES = {'webm': 'audio/webm', 'ogg': 'audio/ogg', 'm4a': 'audio/mp4', 'mp4': 'audio/mp4', 'mp3': 'audio/mpeg',
                'wav': 'audio/wav'}
-DENIED = 'Only a Relay Communication Manager, Relay AI Admin or System Manager can give message feedback'
-NOT_WRITTEN = 'Feedback is only for a message a person or the Relay AI wrote, not for automatic sends'
+DENIED = 'Your Relay role can only read this chat, so it cannot give feedback'
 FEEDBACK_FIELDS = ['name', 'message', 'text', 'transcript', 'transcript_status', 'given_by', 'memory', 'learn_reason',
                    'creation']
 MAX_TRANSCRIPT_ATTEMPTS = 3
@@ -32,7 +31,8 @@ STALE_MINUTES = 15
 
 
 def require_giver() -> None:
-    if not can_admin_ai():
+    """The user may send in Relay; readable_message then checks the chat."""
+    if not can_write():
         frappe.throw(DENIED, frappe.PermissionError)
 
 
@@ -43,10 +43,11 @@ def is_bulk(row) -> bool:
 
 
 def authors(rows, found) -> dict:
-    """{message name: {'kind', 'user', 'run', 'skill'}} of the outgoing rows a person or the Relay AI wrote. `found` is
-    message_display.origins of the rows, which may be dicts or Documents. An AI run with a skill, also a flow's AI skill
-    step, is the Relay AI; a user with the Relay AI Agent role (an MCP agent) is AI too. Automation without a skill,
-    flow replies, events, routing, automatic email, handoff notices, Administrator's and system sends have no author."""
+    """{message name: {'kind', 'user', 'run', 'skill'}} of every row, which may be a dict or a Document. `found` is
+    message_display.origins of the outgoing rows. Kinds: Contact for an incoming message; AI for an AI run with a skill
+    (also a flow's AI skill step) or a user with the Relay AI Agent role (an MCP agent); Staff for another person who
+    pressed Send; Automation for templates, campaigns, rule automation, flows, fixed channel steps, events, routing,
+    automatic email, handoff notices, Administrator's and system sends."""
     runs = sorted({origin['run'] for origin in found.values() if origin['run']})
     skills = dict(frappe.get_all('Relay Automation Run', filters={'name': ['in', runs]}, fields=['name', 'skill'],
                                  as_list=True)) if runs else {}
@@ -54,30 +55,32 @@ def authors(rows, found) -> dict:
     agents = {user for user in users if AI_AGENT in frappe.get_roles(user)}
     result = {}
     for row in rows:
-        name = row.get('name')
-        origin = found.get(name)
-        if not origin or is_bulk(row):
-            continue
-        if origin['run'] and skills.get(origin['run']):
-            result[name] = {'kind': 'AI', 'user': None, 'run': origin['run'], 'skill': skills[origin['run']]}
+        name, origin = row.get('name'), found.get(row.get('name'))
+        author = {'kind': 'Automation', 'user': None, 'run': None, 'skill': None}
+        if row.get('direction') == 'Incoming':
+            author['kind'] = 'Contact'
+        elif not origin or is_bulk(row):
+            pass
+        elif origin['run'] and skills.get(origin['run']):
+            author.update(kind='AI', run=origin['run'], skill=skills[origin['run']])
         elif not origin['automatic'] and origin['user'] in users:
-            result[name] = {'kind': 'AI' if origin['user'] in agents else 'Staff', 'user': origin['user'],
-                            'run': None, 'skill': None}
+            author.update(kind='AI' if origin['user'] in agents else 'Staff', user=origin['user'])
+        result[name] = author
     return result
 
 
 def add_feedback(rows, found):
-    """Mark the rows a person or the Relay AI wrote with `author` and `feedback_allowed`, and give each its saved
-    `feedback` when the reader may give feedback or wrote the message. Rows are permission-checked."""
-    written = authors(rows, found)
-    giver, user = can_admin_ai(), frappe.session.user
-    shown = sorted(name for name, author in written.items() if giver or author['user'] == user)
-    saved = feedback_items(shown) if shown else {}
-    for row in rows:
-        author = written.get(row.get('name'))
-        if author:
-            row.update(author={'kind': author['kind'], 'user': author['user']}, feedback_allowed=giver,
-                       feedback=saved.get(row['name'], []))
+    """Give every row its `author`, its saved `feedback` and `feedback_allowed` for a reader who may send. Rows are
+    permission-checked, so their readers see the feedback."""
+    named = [row for row in rows if row.get('name')]
+    if not named:
+        return rows
+    written, giver = authors(named, found), can_write()
+    saved = feedback_items(sorted(written))
+    for row in named:
+        author = written[row['name']]
+        row.update(author={'kind': author['kind'], 'user': author['user']}, feedback_allowed=giver,
+                   feedback=saved.get(row['name'], []))
     return rows
 
 
@@ -103,24 +106,20 @@ def feedback_items(messages) -> dict:
     return result
 
 
-def written_message(message):
-    """The readable message and its author, or a refusal for an automatic send."""
+def message_author(message):
+    """The message, after the chat's read check, and its author."""
     from relay_core.message_display import origins
     source, _ = readable_message(message)
-    author = authors([source], origins([source.name])).get(source.name) if source.direction == 'Outgoing' else None
-    if not author:
-        frappe.throw(NOT_WRITTEN)
-    return source, author
+    found = origins([source.name]) if source.direction == 'Outgoing' else {}
+    return source, authors([source], found)[source.name]
 
 
 @frappe.whitelist(methods=['GET'])
 def read(message):
-    """The feedback of one message, for a giver or the message's author."""
-    source, author = written_message(message)
-    if not can_admin_ai() and author['user'] != frappe.session.user:
-        frappe.throw(DENIED, frappe.PermissionError)
+    """The feedback of one message, for any reader of its chat."""
+    source, author = message_author(message)
     return {'message': source.name, 'author': {'kind': author['kind'], 'user': author['user']},
-            'feedback_allowed': can_admin_ai(), 'items': feedback_items([source.name]).get(source.name, [])}
+            'feedback_allowed': can_write(), 'items': feedback_items([source.name]).get(source.name, [])}
 
 
 @frappe.whitelist(methods=['POST'])
@@ -128,7 +127,7 @@ def add(message, request_key, text='', files=None):
     """Save feedback with text and up to six files: [{filename, content_base64, voice}]. One file may be the voice
     note, which is transcribed in the background. A repeated request_key returns the first feedback."""
     require_giver()
-    source, author = written_message(message)
+    source, author = message_author(message)
     if not isinstance(text, str) or len(text.strip()) > MAX_TEXT:
         frappe.throw(f'Feedback must contain at most {MAX_TEXT} characters')
     if not isinstance(request_key, str) or not REQUEST_KEY.fullmatch(request_key):
@@ -183,7 +182,7 @@ def save(source, author, text, files, key):
         transcribe_later(doc)
     if author['kind'] == 'AI':
         learn(doc)
-    elif author['user'] != doc.given_by:
+    elif author['kind'] == 'Staff' and author['user'] != doc.given_by:
         notify(doc)
     doc.save(ignore_permissions=True)
     publish(doc)
@@ -282,7 +281,7 @@ def learn(doc):
     fact = feedback_fact(doc.skill, 'Business' if business else 'Skill', business, content)
     shown = len(frappe.local.message_log)
     try:
-        fact.insert(ignore_permissions=True)  # require_giver authorized the giver, as Relay AI Admin has no DocPerm.
+        fact.insert(ignore_permissions=True)  # Any sender in the chat may teach; most have no DocPerm.
     except frappe.ValidationError as error:
         # The reason goes back as learn_reason, not as a server message on a request that saved the feedback.
         del frappe.local.message_log[shown:]

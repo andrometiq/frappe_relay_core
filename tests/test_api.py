@@ -375,3 +375,7 @@ def setUpModule():
         switch = mock.patch(target, return_value=True)
         switch.start()
         addModuleCleanup(switch.stop)
+    # Message feedback on rows has its own tests in test_message_feedback.
+    feedback = mock.patch('relay_core.message_feedback.add_feedback', side_effect=lambda rows, found: rows)
+    feedback.start()
+    addModuleCleanup(feedback.stop)

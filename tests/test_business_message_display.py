@@ -24,6 +24,7 @@ class Query:
 class BusinessMessageDisplayTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch('relay_core.business_access.require_type'))
+        self.enterContext(patch('relay_core.message_feedback.add_feedback', side_effect=lambda rows, found: rows))
         self.channel = Mock()
         self.channel.get.side_effect = {'channel':'Email','title':'Support','mailbox_address':'support@example.invalid'}.get
         self.business = Mock()

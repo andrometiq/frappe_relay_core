@@ -51,12 +51,10 @@ def add_senders(rows):
     """Name who sent each outgoing row as `sender`: {'user', 'name', 'image'} for a person, or {'automated': 1, 'name': 'Automation'}.
     Rows must already be permission-checked; this adds only the sender's display card and the message feedback."""
     outgoing = [row['name'] for row in rows if row.get('direction') == 'Outgoing' and row.get('name')]
-    if not outgoing:
-        return rows
-    found = origins(outgoing)
+    found = origins(outgoing) if outgoing else {}
     users = {name: person(origin) for name, origin in found.items()}
     from relay_core.user_profiles import user_cards
-    cards = {card['user']: card for card in user_cards(sorted({user for user in users.values() if user}))}
+    cards = {card['user']: card for card in user_cards(sorted({user for user in users.values() if user}))} if users else {}
     for row in rows:
         if row.get('name') not in users:
             continue

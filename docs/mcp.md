@@ -572,22 +572,22 @@ Read the saved AI memory of one business record: Day, Week, Month or Year summar
 
 ### `message_feedback_add` (W)
 
-Save the owner's feedback on one reply that a staff member or the Relay AI wrote. Feedback on a Relay AI reply also becomes a learned fact of its skill; feedback on a staff reply notifies that staff member. The customer never sees it. Needs the Relay Communication Manager, Relay AI Admin or System Manager role.
+Save feedback on any message of a chat: a customer message, a staff or Relay AI reply, or an automatic send. Feedback on a Relay AI reply also becomes a learned fact of its skill; feedback on a staff reply notifies that staff member; other feedback is only kept. The customer never sees it. Needs send access to the chat.
 
-- **Use when:** the owner comments on how a reply was written, for example in your own chat with the owner.
-- **Do not use when:** the note is about the chat, not one reply; use chat_comment_add.
+- **Use when:** the owner comments on one message, for example in your own chat with the owner.
+- **Do not use when:** the note is about the chat, not one message; use chat_comment_add.
 - **Returns:** the saved feedback: {name, message, text, given_by, given_by_name, memory (the learned fact or null), learned, learn_reason (why an AI reply's feedback was not learned, such as a full memory), creation, files}.
-- **Common errors:** "Feedback is only for a message a person or the Relay AI wrote" for templates, campaigns and other automatic sends; "Feedback request key was already used" when a key is reused for other text; "Not permitted" without those roles.
+- **Common errors:** "Feedback request key was already used" when a key is reused for other text; "Not permitted" for a chat you cannot read; "Your Relay role can only read this chat" for a read-only user.
 - **Arguments:** `message`, `text`, `request_key`
 
 ### `message_feedback_list` (R)
 
-Read the feedback saved on one reply, oldest first, with who gave it, voice note transcripts and file names.
+Read the feedback saved on one message, oldest first, with who gave it, voice note transcripts and file names.
 
-- **Use when:** before you add feedback, or when the owner asks what was said about a reply.
+- **Use when:** before you add feedback, or when the owner asks what was said about a message.
 - **Do not use when:** you need the chat's internal notes; use messages_list and the portal notes.
-- **Returns:** {message, author: {kind (Staff or AI), user}, feedback_allowed, items: [{name, text, transcript, transcript_status, given_by, given_by_name, memory, learned, learn_reason, creation, files: [{name, file_name, file_size, voice}]}]}.
-- **Common errors:** "Feedback is only for a message a person or the Relay AI wrote"; "Not permitted" for a user who neither gives feedback nor wrote the reply.
+- **Returns:** {message, author: {kind (Staff, AI, Automation or Contact), user}, feedback_allowed, items: [{name, text, transcript, transcript_status, given_by, given_by_name, memory, learned, learn_reason, creation, files: [{name, file_name, file_size, voice}]}]}.
+- **Common errors:** "Not permitted" for a chat you cannot read.
 - **Arguments:** `message`
 
 ### `messages_document_read` (R)
