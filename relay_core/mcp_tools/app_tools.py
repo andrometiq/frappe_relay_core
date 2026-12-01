@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from functools import partial
 
 import frappe
+from frappe.utils import now_datetime
 
 from relay_core.ai.registry import bridge, sandbox
 from relay_core.ai.registry.builtin import UNAVAILABLE
@@ -61,19 +62,27 @@ def file_key(message: str, file_url: str) -> str:
     return FILE_KEY + message + ':' + hashlib.sha256(file_url.encode()).hexdigest()
 
 
-def remember_files(message: str, value) -> None:
-    """Keep each File whose file_url a tool result holds, so app_tool_send_file may send it to this message's chat."""
+def remember_files(message: str, value, since) -> None:
+    """Keep each File named by a `file_url` key of a tool result, so app_tool_send_file may send it to this message's
+    chat. Only a File attached to a record, or made since the call started, counts: a tool that echoes its arguments
+    cannot hand out any other private file."""
     pending = [value]
     while pending:
         item = pending.pop()
-        if isinstance(item, dict):
-            pending.extend(item.values())
-        elif isinstance(item, list):
+        if isinstance(item, list):
             pending.extend(item)
-        elif isinstance(item, str) and item.startswith(('/files/', '/private/files/')):
-            name = frappe.db.get_value('File', {'file_url': item}, 'name')
-            if name:
-                frappe.cache.set_value(file_key(message, item), name, expires_in_sec=FILE_MINUTES * 60)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+            remember_file(message, item.get('file_url'), since)
+
+
+def remember_file(message: str, file_url, since) -> None:
+    if not (isinstance(file_url, str) and file_url.startswith(('/files/', '/private/files/'))):
+        return
+    file = frappe.db.get_value('File', {'file_url': file_url}, ['name', 'attached_to_doctype', 'attached_to_name', 'creation'],
+                               as_dict=True)
+    if file and (file.attached_to_doctype and file.attached_to_name or file.creation >= since):
+        frappe.cache.set_value(file_key(message, file_url), file.name, expires_in_sec=FILE_MINUTES * 60)
 
 
 class ToolRun:
@@ -84,7 +93,7 @@ class ToolRun:
         self.message, self.contact, self.calls = message, contact, []
 
     def call(self, tools: dict[str, bridge.OfferedTool], key: str, arguments: dict, *, deadline: float):
-        started, status = time.monotonic(), 'error'
+        started, status, since = time.monotonic(), 'error', now_datetime()
         try:
             entry = tools.get(key)
             if not entry:
@@ -100,7 +109,7 @@ class ToolRun:
                 frappe.log_error(title=f'Relay AI tool {key} failed', defer_insert=True)
                 raise ToolError(UNAVAILABLE) from None
             value = json.loads(json.dumps(value, default=str))
-            remember_files(self.message, value)
+            remember_files(self.message, value, since)
             status = 'ok'
             return value
         finally:

@@ -2,6 +2,7 @@
 access checks, size limits, code mode and one hashed log row per request."""
 import json
 import types
+from datetime import datetime
 import unittest
 from unittest.mock import Mock, patch
 
@@ -47,7 +48,13 @@ def invoice_pdf(*, ctx: ToolContext) -> dict:
 
 TOOLS = {'acme_app.tools.open_orders': open_orders, 'acme_app.tools.order_total': order_total,
          'acme_app.tools.propose_order': propose_order, 'acme_app.tools.invoice_pdf': invoice_pdf}
-FILES = {'/private/files/inv-1.pdf': 'FILE-1'}
+CALL_START = datetime(2026, 12, 1, 10, 0)
+FILES = {'/private/files/inv-1.pdf': frappe._dict(name='FILE-1', attached_to_doctype='Sales Invoice', attached_to_name='INV-1',
+                                                  creation=datetime(2026, 11, 1)),
+         '/private/files/secret.pdf': frappe._dict(name='FILE-2', attached_to_doctype=None, attached_to_name=None,
+                                                   creation=datetime(2026, 11, 1)),
+         '/private/files/new.pdf': frappe._dict(name='FILE-3', attached_to_doctype=None, attached_to_name=None,
+                                                creation=datetime(2026, 12, 1, 10, 0, 1))}
 
 
 def manifest(key, tool):
@@ -77,7 +84,8 @@ class AppToolCase(unittest.TestCase):
         self.candidates = self.enterContext(patch('relay_core.ai.matching.candidates', return_value=[self.skill]))
         self.enterContext(patch.object(frappe, 'get_doc', side_effect=self.get_doc, create=True))
         self.enterContext(patch.object(frappe, 'db', Mock(), create=True))
-        frappe.db.get_value.side_effect = lambda doctype, filters, field: FILES.get(filters['file_url'])
+        frappe.db.get_value.side_effect = lambda doctype, filters, field, as_dict=False: FILES.get(filters['file_url'])
+        self.enterContext(patch.object(app_tools, 'now_datetime', return_value=CALL_START))
         self.cache = {}
         self.enterContext(patch.object(frappe, 'cache', types.SimpleNamespace(
             set_value=lambda key, value, expires_in_sec: self.cache.__setitem__(key, (value, expires_in_sec)),
@@ -293,6 +301,15 @@ class SendFileTests(AppToolCase):
         with self.assertRaisesRegex(registry.ToolError, 'Send only a file_url'):
             self.send_file()
         self.send.assert_not_called()
+
+    def test_only_file_url_keys_of_attached_or_new_files_are_kept(self):
+        app_tools.remember_files(MSG, {'echo': '/private/files/secret.pdf', 'rows': [
+            {'file_url': '/private/files/secret.pdf'}, {'file_url': '/private/files/new.pdf'}, {'file_url': 42}]}, CALL_START)
+        kept = {value for value, _ in self.cache.values()}
+        self.assertEqual(kept, {'FILE-3'})
+        with self.assertRaisesRegex(registry.ToolError, 'Send only a file_url'):
+            self.send_file(file='/private/files/secret.pdf')
+        self.assertEqual(self.send_file(file='/private/files/new.pdf'), {'name': 'ACT-1'})
 
     def test_no_chat_access_is_refused_before_the_file_is_read(self):
         self.call('app_tool_call', {'message': MSG, 'tool': 'acme.invoice_pdf'})
