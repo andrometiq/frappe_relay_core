@@ -250,6 +250,16 @@ Release your claim on a chat and resume the automation your claim paused.
 - **Common errors:** "Only <user> can release this claim".
 - **Arguments:** `contact`
 
+### `chat_send_choices` (S)
+
+Reply on WhatsApp with tap choices: 1-3 choices go as reply buttons, 4-10 as a list.
+
+- **Use when:** the customer should pick one answer, inside the 24-hour window. A tap comes back as an incoming message with the choice title as text and its id as selection_id.
+- **Do not use when:** the chat is not a private WhatsApp chat, or the window is closed; use chat_send_text or chat_send_template.
+- **Returns:** {name: action, status, message}. The same request_key returns the first result.
+- **Common errors:** "Outside the 24-hour reply window": send chat_send_template instead; "Interactive choices require WhatsApp"; "Interactive choice labels are too long" (buttons 20, list 72 characters); "Choice labels and values must be unambiguous".
+- **Arguments:** `message`, `body`, `choices`, `button`?, `request_key`, `quote`?, `after_message`?
+
 ### `chat_send_email` (S)
 
 Send an email from a Relay mailbox; give message to reply in that email thread.
@@ -259,6 +269,16 @@ Send an email from a Relay mailbox; give message to reply in that email thread.
 - **Returns:** {status, message} of the send.
 - **Common errors:** "Not permitted" for a mailbox the user cannot use; invalid address.
 - **Arguments:** `to`, `cc`?, `subject`, `body`, `channel`, `message`?, `request_key`, `after_message`?
+
+### `chat_send_file` (S)
+
+Send a file you hold as bytes (base64, at most 5 MB) as an image, video, audio or document into one chat: the chat of message, or of number on channel.
+
+- **Use when:** the user asks to send a file that has no public HTTPS link, inside the 24-hour window.
+- **Do not use when:** the file has an HTTPS link (use chat_send_media) or the window is closed (use chat_send_template).
+- **Returns:** {name: action, status, message}. The same request_key returns the first result and keeps one file.
+- **Common errors:** "Outside the 24-hour reply window": send chat_send_template instead; give message or number with channel; "This number has no chat on this channel"; "Choose a supported WhatsApp attachment format"; "A WhatsApp photo must be at most 5 MB"; "WhatsApp audio does not support captions"; "mime_type does not match the filename".
+- **Arguments:** `message`?, `number`?, `channel`?, `filename`, `content_base64`, `media_type`, `mime_type`?, `caption`?, `request_key`, `quote`?, `after_message`?
 
 ### `chat_send_media` (S)
 
@@ -539,6 +559,16 @@ Create or change a standing instruction. Blank company and business_doctype appl
 - **Returns:** {name}.
 - **Common errors:** "Use 1–8000 instruction characters"; "Edit this playbook in Relay AI Playbook" for an app or skill playbook; "Invalid knowledge fields"; "Not permitted".
 - **Arguments:** `values`, `name`?, `request_key`?
+
+### `messages_document_read` (R)
+
+Read the text of a document a customer sent (PDF, DOCX, XLSX, TXT, CSV, MD, JSON or HTML, at most 10 MB), or the fields of a location or contact card message.
+
+- **Use when:** a message has message_type document, location, contact or contacts and you must know what it says.
+- **Do not use when:** the message is a picture or voice note; use messages_media_read.
+- **Returns:** a document: {message, kind: document, filename, content_type, size, text, truncated}, text cut to max_characters; a location: {message, kind: location, location: {latitude, longitude, name, address}}; a contact card: {message, kind: contacts, contacts: [{name, phones, emails, ...}]}.
+- **Common errors:** "This file type is not read"; "This is a picture; use messages_media_read"; "The PDF is password protected"; "No readable text was found"; "The document is larger than 10 MB"; "This message has no supported attachment"; "Not found" or "Not permitted" outside the user's scope.
+- **Arguments:** `message`, `max_characters`?
 
 ### `messages_list` (R)
 

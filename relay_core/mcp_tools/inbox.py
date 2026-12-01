@@ -11,6 +11,7 @@ UNREAD_PER_CHAT = 10
 # An image block is at most 5 MB of base64; one media answer stays inside it.
 MEDIA_MAX_BYTES = 3_750_000
 IMAGE_TYPES = ('image/jpeg', 'image/png', 'image/webp', 'image/gif')
+DOCUMENT_MAX_BYTES = 10 * 1024 * 1024
 
 
 def brief(row, fields=MESSAGE_FIELDS):
@@ -105,22 +106,63 @@ def messages_read_one(message):
 def messages_media_read(message, format='image'):
     import base64
     import json
+
+    raw, summary = attachment(message, MEDIA_MAX_BYTES, 'The media is larger than 3.75 MB')
+    data = base64.b64encode(raw).decode()
+    if format == 'base64':
+        # The bytes go once: the text block is only the summary, so the answer stays about 4/3 of the media.
+        return Blocks([{'type': 'text', 'text': json.dumps(summary)}], {**summary, 'content_base64': data})
+    if summary['content_type'] not in IMAGE_TYPES:
+        raise ToolError('This media is not a picture')
+    return Blocks([{'type': 'image', 'data': data, 'mimeType': summary['content_type']}], summary)
+
+
+def attachment(message, limit, too_large):
+    """(bytes, {filename, content_type, size}) of the attachment of one message the user may read."""
     import re
 
     from relay_core.attachments import read
     response = read(message, download=1)
     raw = response.get_data()
-    if len(raw) > MEDIA_MAX_BYTES:
-        raise ToolError('The media is larger than 3.75 MB')
+    if len(raw) > limit:
+        raise ToolError(too_large)
     disposition = re.search(r'filename="([^"]*)"', response.headers.get('Content-Disposition', ''))
-    summary = {'filename': disposition.group(1) if disposition else '', 'content_type': response.mimetype, 'size': len(raw)}
-    data = base64.b64encode(raw).decode()
-    if format == 'base64':
-        # The bytes go once: the text block is only the summary, so the answer stays about 4/3 of the media.
-        return Blocks([{'type': 'text', 'text': json.dumps(summary)}], {**summary, 'content_base64': data})
-    if response.mimetype not in IMAGE_TYPES:
-        raise ToolError('This media is not a picture')
-    return Blocks([{'type': 'image', 'data': data, 'mimeType': response.mimetype}], summary)
+    return raw, {'filename': disposition.group(1) if disposition else '', 'content_type': response.mimetype, 'size': len(raw)}
+
+
+@tool('messages_document_read', READ, obj({'message': MESSAGE, 'max_characters': limit(100_000, 20_000)}, ('message',)), {
+    'summary': 'Read the text of a document a customer sent (PDF, DOCX, XLSX, TXT, CSV, MD, JSON or HTML, at most 10 MB), '
+               'or the fields of a location or contact card message.',
+    'use_when': 'a message has message_type document, location, contact or contacts and you must know what it says.',
+    'avoid_when': 'the message is a picture or voice note; use messages_media_read.',
+    'returns': 'a document: {message, kind: document, filename, content_type, size, text, truncated}, text cut to '
+               'max_characters; a location: {message, kind: location, location: {latitude, longitude, name, address}}; '
+               'a contact card: {message, kind: contacts, contacts: [{name, phones, emails, ...}]}.',
+    'errors': '"This file type is not read"; "This is a picture; use messages_media_read"; "The PDF is password protected"; '
+              '"No readable text was found"; "The document is larger than 10 MB"; "This message has no supported attachment"; '
+              '"Not found" or "Not permitted" outside the user\'s scope.'})
+def messages_document_read(message, max_characters=20_000):
+    from relay_core.messaging import object_value, readable_message
+    data = object_value(readable_message(message)[0].message_data or {})
+    for kind in ('location', 'contacts'):
+        if data.get(kind):
+            return {'message': message, 'kind': kind, kind: data[kind]}
+    return document_text(message, max_characters)
+
+
+def document_text(message, max_characters):
+    from relay_core.ai.event_sources import XLSX, SourceError, extract, mime_of
+    raw, summary = attachment(message, DOCUMENT_MAX_BYTES, 'The document is larger than 10 MB')
+    name = summary['filename'].lower()
+    mime = XLSX if name.endswith('.xlsx') else mime_of(name, summary['content_type'])
+    if mime in IMAGE_TYPES:
+        raise ToolError('This is a picture; use messages_media_read')
+    try:
+        text = extract(raw, mime)
+    except SourceError as error:
+        raise ToolError(str(error)) from None
+    return {'message': message, 'kind': 'document', **summary, 'text': text[:max_characters],
+            'truncated': len(text) > max_characters}
 
 
 @tool('reply_context', READ, obj({'contact': CONTACT, 'limit': limit(50, 20)}, ('contact',)), {

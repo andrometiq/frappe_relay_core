@@ -1,4 +1,5 @@
 import importlib
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -49,6 +50,12 @@ CASES = {
     'chat_send_media': ({'number': '919876543210', 'channel': CH, 'media_url': 'https://x.test/a.pdf', 'media_type': 'document',
                          'request_key': KEY}, [('relay_core.messaging_api', 'send_media', {})],
                         (('919876543210', 'https://x.test/a.pdf', 'document'), {'caption': None, 'filename': None, 'key': KEY, 'channel': CH})),
+    'chat_send_choices': ({'message': MSG, 'body': 'Which size?', 'choices': [{'id': 'size-m', 'title': 'M'}], 'request_key': KEY},
+                          [('relay_core.messaging', 'send', {})],
+                          ((MSG, 'choices', {'body': 'Which size?', 'choices': [{'label': 'M', 'value': 'size-m'}]}, KEY), {'quote': 1})),
+    'chat_send_file': ({'message': MSG, 'filename': 'bill.pdf', 'content_base64': 'JVBERg==', 'media_type': 'document',
+                        'request_key': KEY}, [('relay_core.attachments', 'upload', {'name': 'FILE-1'}), ('relay_core.messaging', 'send', {})],
+                       ((MSG, 'bill.pdf', 'JVBERg=='), {})),
     'chat_send_other': ({'message': MSG, 'kind': 'reaction', 'data': {'emoji': 'ok'}, 'request_key': KEY},
                         [('relay_core.messaging', 'send', {})], ((MSG, 'reaction', {'emoji': 'ok'}, KEY), {})),
     'chat_send_template': ({'number': '919876543210', 'channel': CH, 'template': 'hello', 'language': 'en', 'request_key': KEY},
@@ -143,7 +150,7 @@ CASES = {
                     ((SKILL, None), {})),
 }
 COVERED_ELSEWHERE = {'campaigns_validate', 'campaigns_control', 'chat_claim', 'chat_release', 'changes_since', 'activity_log',
-                     'messages_media_read'}
+                     'messages_media_read', 'messages_document_read'}
 
 
 def run_case(name, arguments, targets):
@@ -193,8 +200,8 @@ class RegistryTests(unittest.TestCase):
 
     def test_chat_tools_take_after_message(self):
         chat = {entry.name for entry in registry.listed() if entry.chat}
-        self.assertEqual(chat, {'chat_send_text', 'chat_send_media', 'chat_send_other', 'chat_send_template', 'chat_send_email',
-                                'chat_send_telegram', 'chat_start', 'send_retry'})
+        self.assertEqual(chat, {'chat_send_text', 'chat_send_media', 'chat_send_choices', 'chat_send_file', 'chat_send_other',
+                                'chat_send_template', 'chat_send_email', 'chat_send_telegram', 'chat_start', 'send_retry'})
         for name in chat:
             self.assertIn('after_message', registry.TOOLS[name].schema['properties'])
 
@@ -284,6 +291,79 @@ class WrappedCallTests(unittest.TestCase):
             result = registry.call('chat_start', {'contact': 'Ravi', 'channel': CH, 'business_doctype': 'Customer',
                                                   'business_name': 'C1', 'kind': 'text', 'request_key': KEY})
         self.assertEqual(result['content'][0]['text'], 'kind text needs the text argument')
+
+
+class ChoiceSendTests(unittest.TestCase):
+    def prepared(self, count, button=None):
+        from relay_core import messaging
+        source = Mock(sender_endpoint='919876543210', provider_id='wamid.1')
+        arguments = {'message': MSG, 'body': 'Pick one', 'request_key': KEY,
+                     'choices': [{'id': f'c{index}', 'title': f'Choice {index}'} for index in range(count)],
+                     **({'button': button} if button else {})}
+        with patch.object(messaging, 'send', Mock(return_value={})) as send:
+            registry.TOOLS['chat_send_choices'].handler(**arguments)
+        _, kind, data, _ = send.call_args.args
+        return messaging.prepare_choices(source, Mock(channel='WhatsApp'), {'provider': 'WhatsApp'}, data)[1]['interactive']
+
+    def test_up_to_three_choices_go_as_buttons_with_their_ids(self):
+        interactive = self.prepared(3)
+        self.assertEqual(interactive['type'], 'button')
+        self.assertEqual(interactive['action']['buttons'][2], {'type': 'reply', 'reply': {'id': 'c2', 'title': 'Choice 2'}})
+
+    def test_four_to_ten_choices_go_as_a_list_with_the_button_label(self):
+        interactive = self.prepared(10, button='Sizes')
+        self.assertEqual((interactive['type'], interactive['action']['button']), ('list', 'Sizes'))
+        self.assertEqual(len(interactive['action']['sections'][0]['rows']), 10)
+
+    def test_more_than_ten_choices_or_a_long_label_are_refused(self):
+        too_many = {'message': MSG, 'body': 'x', 'request_key': KEY, 'choices': [{'id': str(i), 'title': str(i)} for i in range(11)]}
+        self.assertIn('1-10 items', check(registry.TOOLS['chat_send_choices'].schema, too_many))
+        long_title = dict(too_many, choices=[{'id': 'a', 'title': 'x' * 73}])
+        self.assertIn('at most 72', check(registry.TOOLS['chat_send_choices'].schema, long_title))
+
+
+class FileSendTests(unittest.TestCase):
+    ARGUMENTS = {'filename': 'bill.pdf', 'content_base64': 'JVBERg==', 'media_type': 'document', 'request_key': KEY}
+
+    def send(self, **arguments):
+        with patch('relay_core.attachments.upload', return_value={'name': 'FILE-1'}) as upload, \
+                patch('relay_core.messaging.send', return_value={'status': 'Sent'}) as send:
+            registry.TOOLS['chat_send_file'].handler(**{**self.ARGUMENTS, **arguments})
+        return upload, send
+
+    def test_a_reply_sends_the_uploaded_file_as_its_kind(self):
+        upload, send = self.send(message=MSG, caption='Your bill', media_type='image', filename='bill.jpg',
+                                 mime_type='image/jpeg')
+        upload.assert_called_once_with(MSG, 'bill.jpg', 'JVBERg==')
+        self.assertEqual(send.call_args.args, (MSG, 'photo', {'attachment': 'FILE-1', 'caption': 'Your bill'}, KEY))
+        self.assertEqual(send.call_args.kwargs, {'quote': 1})
+
+    def test_a_number_on_a_channel_sends_from_its_newest_message_without_a_quote(self):
+        with patch('relay_core.messaging_api.endpoint_key', return_value='k') as key, \
+                patch('frappe.db', Mock(get_value=Mock(return_value=CON))), \
+                patch('relay_core.timeline.newest', return_value={'name': MSG}) as newest:
+            _, send = self.send(number='+919876543210', channel=CH)
+        key.assert_called_once_with(CH, '919876543210')
+        newest.assert_called_once_with({'relay_contact': CON, 'channel': CH})
+        self.assertEqual(send.call_args.args, (MSG, 'document', {'attachment': 'FILE-1'}, KEY))
+        self.assertEqual(send.call_args.kwargs, {'quote': 0})
+
+    def test_a_number_without_a_chat_and_bad_arguments_are_refused(self):
+        from relay_core.mcp_tools.registry import ToolError
+        with patch('frappe.db', Mock(get_value=Mock(return_value=None))):
+            with self.assertRaisesRegex(ToolError, 'no chat on this channel'):
+                self.send(number='919876543210', channel=CH)
+        for arguments in ({}, {'message': MSG, 'number': '919876543210', 'channel': CH}, {'number': '919876543210'}):
+            with self.subTest(arguments=arguments), self.assertRaisesRegex(ToolError, 'Give message, or number with channel'):
+                self.send(**arguments)
+        with self.assertRaisesRegex(ToolError, 'mime_type does not match'):
+            self.send(message=MSG, mime_type='image/png')
+
+    def test_the_file_size_is_capped_in_the_schema_and_large_requests_are_allowed(self):
+        entry = registry.TOOLS['chat_send_file']
+        self.assertTrue(entry.large)
+        self.assertEqual(entry.schema['properties']['content_base64']['maxLength'], 6_990_508)
+        self.assertIn('at most', check(entry.schema, dict(self.ARGUMENTS, message=MSG, content_base64='A' * 6_990_512)))
 
 
 class CampaignGuardTests(unittest.TestCase):
@@ -471,3 +551,52 @@ class MediaReadTests(unittest.TestCase):
             self.assertFalse(self.call(media())['isError'])
         self.assertEqual(registry.TOOLS['messages_media_read'].safety, READ)
 
+
+class DocumentReadTests(unittest.TestCase):
+    def call(self, response=None, message_data=None, **arguments):
+        source = Mock(message_data=message_data or {'kind': 'document', 'media': {'id': 'm1'}})
+        with patch('relay_core.messaging.readable_message', return_value=(source, Mock())) as readable, \
+                patch('relay_core.attachments.read', return_value=response) as read:
+            answer = registry.call('messages_document_read', {'message': MSG, **arguments})
+        readable.assert_called_once_with(MSG)
+        return answer, read
+
+    def test_a_text_document_comes_back_cut_to_max_characters(self):
+        answer, read = self.call(media(b'Order 42\n\nTwo shirts', 'application/octet-stream', 'order.txt'), max_characters=8)
+        read.assert_called_once_with(MSG, download=1)
+        self.assertEqual(answer['structuredContent'], {'message': MSG, 'kind': 'document', 'filename': 'order.txt',
+                                                       'content_type': 'application/octet-stream', 'size': 20,
+                                                       'text': 'Order 42', 'truncated': True})
+
+    def test_a_spreadsheet_is_read_by_its_extension(self):
+        from openpyxl import Workbook
+        import io
+        book, raw = Workbook(), io.BytesIO()
+        book.active.append(['Shirt', 450])
+        book.save(raw)
+        answer, _ = self.call(media(raw.getvalue(), 'application/octet-stream', 'rates.xlsx'))
+        self.assertEqual(answer['structuredContent']['text'], '# Sheet\nShirt | 450')
+
+    def test_location_and_contact_cards_return_their_fields_without_a_download(self):
+        place = {'latitude': 9.92, 'longitude': 78.12, 'name': 'Shop'}
+        answer, read = self.call(message_data={'kind': 'location', 'location': place})
+        self.assertEqual(answer['structuredContent'], {'message': MSG, 'kind': 'location', 'location': place})
+        read.assert_not_called()
+        cards = [{'name': {'formatted_name': 'Ravi'}, 'phones': [{'phone': '+91 90000 00002'}]}]
+        answer, _ = self.call(message_data=json.dumps({'kind': 'contacts', 'contacts': cards}))
+        self.assertEqual(answer['structuredContent']['contacts'], cards)
+
+    def test_pictures_unknown_types_and_large_files_are_refused(self):
+        for response, error in ((media(), 'This is a picture; use messages_media_read'),
+                                (media(b'MZ', 'application/octet-stream', 'tool.exe'), 'This file type is not read'),
+                                (media(b'x' * (10 * 1024 * 1024 + 1), 'application/pdf', 'big.pdf'),
+                                 'The document is larger than 10 MB')):
+            with self.subTest(error=error):
+                answer, _ = self.call(response)
+                self.assertTrue(answer['isError'])
+                self.assertEqual(answer['content'][0]['text'], error)
+
+    def test_it_is_a_read_tool_that_a_reader_may_call(self):
+        with patch('relay_core.permissions.can_write', return_value=False):
+            self.assertFalse(self.call(media(b'hi', 'text/plain', 'a.txt'))[0]['isError'])
+        self.assertEqual(registry.TOOLS['messages_document_read'].safety, READ)

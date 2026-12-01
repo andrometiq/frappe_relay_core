@@ -92,8 +92,12 @@ def upload(message,filename,content_base64):
         frappe.throw('Use a plain attachment filename of at most 120 characters')
     limit=file_limits.get_max_bytes()
     raw=file_limits.get_decoded_bytes(content_base64,limit,'The attachment')
-    file=save_attachment(filename,raw,source.name)
-    return {'name':file.name,'filename':file.file_name,'size':len(raw)}
+    from frappe.core.doctype.file.utils import get_content_hash
+    # A repeated upload, such as a retried send, reuses the same file.
+    name=frappe.db.get_value('File',{'attached_to_doctype':'Relay Message','attached_to_name':source.name,'is_private':1,
+                                     'file_name':filename,'content_hash':get_content_hash(raw)},'name')
+    name=name or save_attachment(filename,raw,source.name).name
+    return {'name':name,'filename':filename,'size':len(raw)}
 
 
 def private_file(filename,raw,doctype=None,name=None):

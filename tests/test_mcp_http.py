@@ -131,6 +131,37 @@ class MCPHTTPTests(MCPSite):
         self.assertTrue({'changes_since', 'chat_claim', 'chat_send_text', 'campaigns_control'} <= names)
         self.assertIn('Safe polling loop', self.tool('guide_read', {})['structuredContent']['guide'])
 
+    def test_new_chat_tools_are_listed_and_refuse_an_unknown_message(self):
+        response = self.post({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, {'Authorization': self.tokens[self.operator]})
+        names = {entry['name'] for entry in response.json()['result']['tools']}
+        self.assertTrue({'chat_send_choices', 'chat_send_file', 'messages_document_read'} <= names)
+        unknown = 'RELAY-MSG-9999999999'
+        for name, arguments in (('chat_send_choices', {'message': unknown, 'body': 'Pick', 'request_key': 'http-choice-0001',
+                                                      'choices': [{'id': 'a', 'title': 'A'}]}),
+                                ('chat_send_file', {'message': unknown, 'filename': 'a.txt', 'content_base64': 'aGk=',
+                                                    'media_type': 'document', 'request_key': 'http-file-00001'}),
+                                ('messages_document_read', {'message': unknown})):
+            with self.subTest(tool=name):
+                result = self.tool(name, arguments)
+                self.assertTrue(result['isError'])
+                self.assertRegex(result['structuredContent']['error'], '^(Not permitted|Not found)')
+
+    def test_a_file_send_may_use_a_large_request_and_a_reader_tool_may_not(self):
+        token = {'Authorization': self.tokens[self.operator]}
+        content = 'A' * (2 * 1024 * 1024)
+        file_call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'chat_send_file', 'arguments': {
+            'message': 'RELAY-MSG-9999999999', 'filename': 'a.pdf', 'content_base64': content, 'media_type': 'document',
+            'request_key': 'http-file-large1'}}}
+        self.assertEqual(self.post(file_call, token).status_code, 200)
+        read_call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                     'params': {'name': 'messages_document_read', 'arguments': {'message': 'RELAY-MSG-9999999999', 'padding': content}}}
+        self.assertEqual(self.post(read_call, token).status_code, 413)
+
+    def test_a_user_without_a_relay_role_cannot_call_the_new_tools(self):
+        body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                'params': {'name': 'messages_document_read', 'arguments': {'message': 'RELAY-MSG-9999999999'}}}
+        self.assertEqual(self.post(body, {'Authorization': self.tokens[self.outsider]}).status_code, 403)
+
 
 if __name__ == '__main__':
     unittest.main()

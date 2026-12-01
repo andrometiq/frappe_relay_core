@@ -35,7 +35,9 @@ Relay finds the skill the same way Relay AI does: the enabled skills of the mess
   "message_type": "text | image | audio | video | document | sticker | location | ...",
   "has_media": true,
   "business": {"doctype": "Customer", "doctype_label": "Customer", "name": "CUST-0001"},
-  "timestamp": "2026-11-25T10:50:52Z"
+  "timestamp": "2026-11-25T10:50:52Z",
+  "selection_id": "size-m",
+  "selection_type": "button_reply | list_reply | template_button"
 }
 ```
 
@@ -45,6 +47,8 @@ Relay finds the skill the same way Relay AI does: the enabled skills of the mess
 - A voice note goes at once; Relay never waits for its own transcript. When Relay already has one, `transcript` holds it (and `text` too); else `transcript` is empty and the agent transcribes the audio itself.
 - `contact_name` is empty when the display name is a phone number or contains an email address.
 - No phone numbers, emails or secrets in the body. Media bytes are not sent. The agent sees a picture through the Relay MCP `messages_media_read` with the default format (an MCP image block), and reads a voice note's audio with `format: base64` (at most 3.75 MB).
+- `selection_id` and `selection_type` are present only when the customer tapped a reply button, a list row or a template quick reply button. `selection_id` is the `id` the choice had in `chat_send_choices` (or the template button payload), and `text` is the choice title. Older messages without a stored type send `interactive`.
+- The agent reads a document's text with the Relay MCP `messages_document_read`, which also returns the fields of a location or contact card message.
 - `business` is the business record linked to this message (Relay links it on receipt), or null when the message has none.
 - A number with a marketing opt-out (after STOP) still sends its later, non-keyword messages: the opt-out covers campaigns only, the same rule as the Relay automation.
 

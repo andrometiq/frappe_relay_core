@@ -31,6 +31,8 @@ HEADERS = {'User-Agent': 'RelayCore-EventMemory/1', 'Accept': 'text/html, text/p
 
 PDF = 'application/pdf'
 DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+MAX_SHEET_ROWS = 5000
 TEXT_TYPES = {'text/plain', 'text/markdown', 'text/csv', 'application/json'}
 HTML_TYPES = {'text/html', 'application/xhtml+xml'}
 IMAGE_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
@@ -210,6 +212,28 @@ def docx_text(raw: bytes) -> str:
     return html.unescape(re.sub(r'<[^>]+>', '', re.sub(r'</w:p>|<w:br/>|<w:tab/>', '\n', xml)))
 
 
+def xlsx_text(raw: bytes) -> str:
+    """Each sheet as its name and rows of cells joined by ' | ', at most MAX_SHEET_ROWS rows in all."""
+    from openpyxl import load_workbook
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        if sum(entry.file_size for entry in archive.infolist()) > MAX_DOCX_XML:
+            raise SourceError('The spreadsheet is too large to read')
+    workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+    lines, rows = [], 0
+    for sheet in workbook.worksheets:
+        lines.append(f'# {sheet.title}')
+        for row in sheet.iter_rows(values_only=True):
+            if rows >= MAX_SHEET_ROWS:
+                break
+            rows += 1
+            cells = ['' if value is None else str(value) for value in row]
+            while cells and not cells[-1]:
+                cells.pop()
+            lines.append(' | '.join(cells))
+    workbook.close()
+    return '\n'.join(lines)
+
+
 def extract(raw: bytes, mime: str | None, describe=None) -> str:
     """Plain text of a file or page body. `describe(raw, mime)` reads an image; without it images are skipped."""
     if mime in IMAGE_TYPES:
@@ -218,7 +242,7 @@ def extract(raw: bytes, mime: str | None, describe=None) -> str:
         readers = {mime: lambda body: describe(body, mime)}
     else:
         readers = {**dict.fromkeys(TEXT_TYPES, lambda body: body.decode('utf-8', errors='replace')),
-                   **dict.fromkeys(HTML_TYPES, html_text), PDF: pdf_text, DOCX: docx_text}
+                   **dict.fromkeys(HTML_TYPES, html_text), PDF: pdf_text, DOCX: docx_text, XLSX: xlsx_text}
     if mime not in readers:
         raise SourceError('This file type is not read')
     try:
