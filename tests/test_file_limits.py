@@ -2,7 +2,7 @@ import base64
 import sys
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 from relay_core import attachments, bulk_campaigns, file_limits
@@ -62,6 +62,7 @@ class AttachmentUploadLimitTests(unittest.TestCase):
         channel = frappe._dict(channel='WhatsApp')
         for item in (patch.object(attachments.messaging, 'readable_source', return_value=(source, channel, {})),
                      patch.object(file_limits, 'get_max_bytes', return_value=12),
+                     patch.object(attachments.frappe, 'db', Mock(get_value=Mock(return_value=None))),
                      patch.object(attachments.frappe, 'throw', side_effect=throw)):
             item.start()
             self.addCleanup(item.stop)

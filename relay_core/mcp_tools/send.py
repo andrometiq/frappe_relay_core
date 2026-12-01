@@ -1,4 +1,6 @@
 """Customer sends. Every tool here reaches a real person, so each one needs a request_key and is idempotent on it."""
+from relay_core.channels.contract import MEGABYTE
+from relay_core.file_limits import encoded_length
 from relay_core.mcp_tools.inbox import MESSAGE
 from relay_core.mcp_tools.registry import CURSOR, FLAG, NAME_FIELD, READ, REQUEST_KEY, SEND, STRING, ToolError, obj, tool
 
@@ -11,6 +13,12 @@ OTHER_DATA = obj({'latitude': {'type': 'number'}, 'longitude': {'type': 'number'
                   'contacts': {'type': 'array', 'items': {'type': 'object'}, 'minItems': 1, 'maxItems': 5},
                   'emoji': {'type': 'string', 'maxLength': 100}, 'sticker_message': MESSAGE})
 WINDOW_ERROR = '"Outside the 24-hour reply window": send chat_send_template instead'
+CHOICE = obj({'id': {'type': 'string', 'minLength': 1, 'maxLength': 80, 'description': 'The selection_id a tap returns.'},
+              'title': {'type': 'string', 'minLength': 1, 'maxLength': 72, 'description': 'At most 20 characters for buttons.'}},
+             ('id', 'title'))
+# A file goes base64 in one MCP request of at most 7 MB.
+FILE_MAX_BYTES = 5 * MEGABYTE
+FILE_KINDS = {'image': 'photo', 'video': 'video', 'audio': 'audio', 'document': 'document'}
 
 
 @tool('chat_send_text', SEND, obj({'message': MESSAGE, 'text': TEXT, 'request_key': REQUEST_KEY, 'quote': FLAG,
@@ -39,6 +47,72 @@ def chat_send_text(message, text, request_key, quote=1, via=None):
 def chat_send_media(number, channel, media_url, media_type, request_key, caption=None, filename=None):
     from relay_core.messaging_api import send_media
     return send_media(number, media_url, media_type, caption=caption, filename=filename, key=request_key, channel=channel)
+
+
+@tool('chat_send_choices', SEND, obj({'message': MESSAGE, 'body': {'type': 'string', 'minLength': 1, 'maxLength': 1024},
+                                      'choices': {'type': 'array', 'items': CHOICE, 'minItems': 1, 'maxItems': 10},
+                                      'button': {'type': 'string', 'minLength': 1, 'maxLength': 20,
+                                                 'description': 'Label of the list button; default Choose.'},
+                                      'request_key': REQUEST_KEY, 'quote': FLAG}, ('message', 'body', 'choices', 'request_key')), {
+    'summary': 'Reply on WhatsApp with tap choices: 1-3 choices go as reply buttons, 4-10 as a list.',
+    'use_when': 'the customer should pick one answer, inside the 24-hour window. A tap comes back as an incoming message '
+                'with the choice title as text and its id as selection_id.',
+    'avoid_when': 'the chat is not a private WhatsApp chat, or the window is closed; use chat_send_text or chat_send_template.',
+    'returns': '{name: action, status, message}. The same request_key returns the first result.',
+    'errors': WINDOW_ERROR + '; "Interactive choices require WhatsApp"; "Interactive choice labels are too long" (buttons 20, '
+              'list 72 characters); "Choice labels and values must be unambiguous".'}, chat=True)
+def chat_send_choices(message, body, choices, request_key, button=None, quote=1):
+    from relay_core.messaging import send
+    data = {'body': body, 'choices': [{'label': row['title'], 'value': row['id']} for row in choices],
+            **({'button': button} if button else {})}
+    return send(message, 'choices', data, request_key, quote=quote)
+
+
+@tool('chat_send_file', SEND, obj({'message': MESSAGE, 'number': NUMBER, 'channel': CHANNEL,
+                                   'filename': {'type': 'string', 'minLength': 1, 'maxLength': 120},
+                                   'content_base64': {'type': 'string', 'minLength': 4, 'maxLength': encoded_length(FILE_MAX_BYTES)},
+                                   'media_type': {'type': 'string', 'enum': list(FILE_KINDS)},
+                                   'mime_type': {'type': 'string', 'maxLength': 100, 'description': 'Optional; must match the '
+                                                 'filename extension, which decides the type.'},
+                                   'caption': {'type': 'string', 'maxLength': 1024}, 'request_key': REQUEST_KEY, 'quote': FLAG},
+                                  ('filename', 'content_base64', 'media_type', 'request_key')), {
+    'summary': 'Send a file you hold as bytes (base64, at most 5 MB) as an image, video, audio or document into one chat: '
+               'the chat of message, or of number on channel.',
+    'use_when': 'the user asks to send a file that has no public HTTPS link, inside the 24-hour window.',
+    'avoid_when': 'the file has an HTTPS link (use chat_send_media) or the window is closed (use chat_send_template).',
+    'returns': '{name: action, status, message}. The same request_key returns the first result and keeps one file.',
+    'errors': WINDOW_ERROR + '; give message or number with channel; "This number has no chat on this channel"; "Choose a '
+              'supported WhatsApp attachment format"; "A WhatsApp photo must be at most 5 MB"; "WhatsApp audio does not support '
+              'captions"; "mime_type does not match the filename".'}, chat=True, large=True)
+def chat_send_file(filename, content_base64, media_type, request_key, message=None, number=None, channel=None, mime_type=None,
+                   caption=None, quote=1):
+    import mimetypes
+
+    from relay_core.attachments import upload
+    from relay_core.messaging import send
+    if bool(message) == bool(number and channel):
+        raise ToolError('Give message, or number with channel')
+    if mime_type and mime_type != mimetypes.guess_type(filename)[0]:
+        raise ToolError('mime_type does not match the filename')
+    if not message:
+        message, quote = chat_message(number, channel), 0
+    file = upload(message, filename, content_base64)
+    data = {'attachment': file['name'], **({'caption': caption} if caption else {})}
+    return send(message, FILE_KINDS[media_type], data, request_key, quote=quote)
+
+
+def chat_message(number, channel):
+    """The newest message of the verified chat of number on channel, the source a reply goes from."""
+    import frappe
+
+    from relay_core import timeline
+    from relay_core.messaging_api import destination_number, endpoint_key
+    contact = frappe.db.get_value('Relay Contact Endpoint', {'endpoint_key': endpoint_key(channel, destination_number(number)),
+                                                             'verified': 1}, 'relay_contact')
+    newest = contact and timeline.newest({'relay_contact': contact, 'channel': channel})
+    if not newest:
+        raise ToolError('This number has no chat on this channel; send chat_send_template')
+    return newest['name']
 
 
 @tool('chat_send_other', SEND, obj({'message': MESSAGE, 'kind': {'type': 'string', 'enum': ['location', 'contact', 'sticker', 'reaction']},

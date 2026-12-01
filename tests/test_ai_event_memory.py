@@ -223,6 +223,20 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(event_sources.read_file(image, MB, describe=lambda raw, mime: 'Poster: 20 Nov').text,
                          'Poster: 20 Nov')
 
+    def test_a_spreadsheet_reads_as_sheet_names_and_rows_up_to_the_row_limit(self):
+        from openpyxl import Workbook
+        book = Workbook()
+        book.active.title = 'Prices'
+        book.active.append(['Item', 'Rate'])
+        book.active.append(['Shirt', 450])
+        book.create_sheet('Notes').append(['Free delivery', None])
+        raw = io.BytesIO()
+        book.save(raw)
+        self.assertEqual(event_sources.extract(raw.getvalue(), event_sources.XLSX),
+                         '# Prices\nItem | Rate\nShirt | 450\n# Notes\nFree delivery')
+        with patch.object(event_sources, 'MAX_SHEET_ROWS', 1):
+            self.assertEqual(event_sources.extract(raw.getvalue(), event_sources.XLSX), '# Prices\nItem | Rate\n# Notes')
+
     def test_binary_file_is_read_byte_exact(self):
         png = bytes.fromhex('89504e470d0a1a0a0000000d49484452')  # Frappe's windows-1250 fallback decodes these bytes.
         seen = []
