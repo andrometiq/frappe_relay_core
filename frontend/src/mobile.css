@@ -170,8 +170,8 @@
 .v1-shell.relay-shell .connected-inbox>:is(.relay-page-enter-from,.relay-page-leave-to){transform:translateX(100%)}
 .v1-shell.relay-shell .connected-inbox>.relay-page-leave-active{display:flex;box-shadow:-8px 0 24px rgba(0,0,0,.12)}
 .v1-shell.relay-shell .connected-inbox>.whatsapp-empty-pane:is(.relay-page-enter-active,.relay-page-leave-active){display:none}
-.v1-shell.relay-shell .connected-inbox:has(>.relay-page-enter-active.connected-thread:not(.whatsapp-empty-pane)) .contact-directory{display:flex;animation:relay-push-under 260ms var(--relay-ease) forwards}
-.v1-shell.relay-shell .connected-inbox:has(>.relay-page-leave-active.connected-thread:not(.whatsapp-empty-pane)) .contact-directory{animation:relay-pop-under 260ms var(--relay-ease)}
+.v1-shell.relay-shell .connected-inbox.is-pushing .contact-directory{display:flex;animation:relay-push-under 260ms var(--relay-ease) forwards}
+.v1-shell.relay-shell .connected-inbox.is-popping .contact-directory{animation:relay-pop-under 260ms var(--relay-ease)}
 
 /* Ticket and campaign details push in; their lists slide back */
 @media (max-width:768px){

@@ -312,14 +312,14 @@ test('arrivals wait while newer history is missing and Go to latest preserves th
 
 test('Go to latest releases the actual thread scroll hold after clearing its saved position',async t=>{
   const {reactive}=await import('vue')
-  const {createScrollHold}=await import('../src/components/messages/scrollHold.js')
+  const {createScrollHold,firstRowBelow}=await import('../src/components/messages/scrollHold.js')
   const component=(await readFile(new URL('../src/components/messages/MessageThread.vue',import.meta.url),'utf8'))
     .match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*\n/gm,'')
   const props=reactive({rows:[],position:{name:'anchor',offset:42,atBottom:false}})
   const scope=effectScope(), unmount=[]
   const bindings={ref,computed,watch,nextTick,onMounted(){},onBeforeUnmount:fn=>unmount.push(fn),
     inject:injectCapabilities,defineProps:()=>props,defineEmits:()=>()=>{},useRealtimeRefresh(){},
-    useMessageInfo:()=>({close(){}}),useMobileLayout:()=>false,useLoadMore(){},createScrollHold,
+    useMessageInfo:()=>({close(){}}),useMobileLayout:()=>false,useLoadMore(){},createScrollHold,firstRowBelow,
     coreApi:async()=>({readers:[]}),window:{removeEventListener(){}},document:{removeEventListener(){}}}
   const thread=scope.run(()=>new Function(...Object.keys(bindings),component+'\nreturn {viewport,scroll};')(...Object.values(bindings)))
   t.after(()=>{scope.stop();unmount.forEach(fn=>fn())})
@@ -398,14 +398,14 @@ test('Go to latest on a fully loaded thread shows the arrivals without loading t
 
 test('the thread reports its scroll position without focus but marks messages seen only with focus',async t=>{
   const {reactive}=await import('vue')
-  const {createScrollHold}=await import('../src/components/messages/scrollHold.js')
+  const {createScrollHold,firstRowBelow}=await import('../src/components/messages/scrollHold.js')
   const component=(await readFile(new URL('../src/components/messages/MessageThread.vue',import.meta.url),'utf8'))
     .match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*\n/gm,'')
   const props=reactive({rows:[],position:null}), events=[], scope=effectScope(), unmount=[]
   const page={visibilityState:'visible',focused:false,hasFocus(){return this.focused},removeEventListener(){}}
   const bindings={ref,computed,watch,nextTick,onMounted(){},onBeforeUnmount:fn=>unmount.push(fn),
     inject:injectCapabilities,defineProps:()=>props,defineEmits:()=>(name,value)=>events.push([name,value]),useRealtimeRefresh(){},
-    useMessageInfo:()=>({close(){}}),useMobileLayout:()=>false,useLoadMore(){},createScrollHold,
+    useMessageInfo:()=>({close(){}}),useMobileLayout:()=>false,useLoadMore(){},createScrollHold,firstRowBelow,
     coreApi:async()=>({readers:[]}),window:{removeEventListener(){}},document:page}
   const thread=scope.run(()=>new Function(...Object.keys(bindings),component+'\nreturn {viewport,trackVisible};')(...Object.values(bindings)))
   t.after(()=>{scope.stop();unmount.forEach(fn=>fn())})

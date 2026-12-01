@@ -2,6 +2,17 @@
 // while bubbles above or below change size (media, transcripts, async parts, paging).
 const BOTTOM_SLACK = 80
 
+// Rows run in page order, so the first row that ends below a line is found by bisection, not by measuring every row.
+export function firstRowBelow(rows, line) {
+  let low = 0, high = rows.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (rows[middle].getBoundingClientRect().bottom > line) high = middle
+    else low = middle + 1
+  }
+  return low
+}
+
 // `isEnd` says whether the loaded rows reach the newest message; only then does the bottom follow new rows.
 export function createScrollHold(viewport, isEnd = () => true) {
   let hold = 'bottom', expectedTop = null
@@ -47,7 +58,7 @@ export function createScrollHold(viewport, isEnd = () => true) {
       expectedTop = null
       if (isEnd() && isNearBottom(node)) { hold = 'bottom'; return }
       const top = node.getBoundingClientRect().top
-      const row = rows().find(item => item.getBoundingClientRect().bottom > top + 20)
+      const all = rows(), row = all[firstRowBelow(all, top + 20)]
       hold = row ? { name: row.dataset.message, offset: offsetOf(node, row) } : null
     },
   }

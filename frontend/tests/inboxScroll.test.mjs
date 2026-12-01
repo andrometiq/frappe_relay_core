@@ -88,3 +88,37 @@ test('a permissions change refreshes the thread in place', async () => {
   const messages = await source('../src/composables/useMessages.js')
   assert.match(messages, /if\(kinds\.has\('permissions'\)\)\{\+\+requestSequence;windows\.clear\(\);quietReload=true;\}/)
 })
+
+test('older pages never refetch the readers, and a bubble reserves room for the read-by stack only when it has one', async () => {
+  const thread = await source('../src/components/messages/MessageThread.vue')
+  assert.match(thread, /const readerNames=computed\(\(\)=>\(props\.rows\|\|\[\]\)\.filter\(row=>!row\._pending\)\.map\(row=>row\.name\)\.slice\(-150\)\)/)
+  assert.match(thread, /watch\(\(\)=>props\.selected\+'\|'\+readerNames\.value\.join\(','\)/)
+  assert.match(thread, /text!==shownReaders/)
+  assert.match(thread, /\.conversation-bubble:has\(\.message-readers\)\{margin-bottom:24px\}/)
+  assert.doesNotMatch(thread, /nth-last-child/)
+})
+
+test('the thread memoises each message row on its own template, scans for visible rows by bisection and keeps :has() off the page', async () => {
+  const thread = await source('../src/components/messages/MessageThread.vue')
+  const hold = await source('../src/components/messages/scrollHold.js')
+  const motion = await source('../src/mobile.css')
+  assert.match(thread, /<template v-for="message in threadRows" :key="message\.name"\s+v-memo="\[/)
+  assert.doesNotMatch(thread.split('<article')[1].split('>')[0], /v-memo/)
+  assert.match(thread, /firstRowBelow\(all, bounds\.top \+ 20\)/)
+  assert.match(hold, /export function firstRowBelow/)
+  assert.doesNotMatch(motion, /connected-inbox:has/)
+  assert.match(motion, /\.connected-inbox\.is-pushing \.contact-directory/)
+})
+
+test('only the thread drives the list push and pop, never the empty pane', async () => {
+  const inbox = await source('../src/components/ConnectedMessages.vue')
+  assert.match(inbox, /const motion = \(element, value\) => \{ if \(!element\.classList\.contains\('whatsapp-empty-pane'\)\)/)
+  for (const hook of ['before-enter', 'after-enter', 'enter-cancelled', 'before-leave', 'after-leave', 'leave-cancelled']) {
+    assert.match(inbox, new RegExp(`@${hook}="motion\\(\\$event, `))
+  }
+})
+
+test('a failed message row re-renders when its delivery reason opens', async () => {
+  const thread = await source('../src/components/messages/MessageThread.vue')
+  assert.match(thread.split('v-memo="[')[1].split(']">')[0], /reasonShown === message\.name/)
+})
