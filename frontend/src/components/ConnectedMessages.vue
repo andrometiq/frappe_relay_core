@@ -123,7 +123,10 @@ const panelRecord = computed(() => {
   if (!businessName.value) return primary.value ? { ...primary.value, doctype: primary.value.doctype_label || primary.value.doctype } : null;
   return { doctype: businessContext.value?.doctype_label || businessType.value, name: businessName.value, title: title.value, profile: businessContext.value?.profile };
 });
-const isMobile = useMobileLayout(), infoOpen = ref(false), linking = ref(false);
+// The chat page sliding in or out moves the inbox list under it; a class on the section does this without a :has() rule, which made every message insert re-check the whole page.
+const isMobile = useMobileLayout(), infoOpen = ref(false), linking = ref(false), pageMotion = ref('');
+// Only the thread drives the list's push and pop: the empty pane's own enter and leave would overwrite them.
+const motion = (element, value) => { if (!element.classList.contains('whatsapp-empty-pane')) pageMotion.value = isMobile.value ? value : '' }
 const primary = computed(() => businessName.value ? null : contactRecord.value?.primary);
 const otherLinks = computed(() => businessName.value ? '' : linkedLabel(contactRecord.value));
 const menuActions = computed(() => [
@@ -381,7 +384,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
 </script>
 
 <template>
-  <section class="connected-inbox" :class="{ 'has-conversation': active, 'panel-overlay': !docked }" aria-label="Business inbox">
+  <section class="connected-inbox" :class="{ 'has-conversation': active, 'panel-overlay': !docked, 'is-pushing': pageMotion === 'push', 'is-popping': pageMotion === 'pop' }" aria-label="Business inbox">
     <StartConversation v-if="startOpen" :key="businessName + ':' + startContact + startTemplate + startBusiness" :template="startTemplate" :contact="startContact" :contact-label="startContactLabel" :channel="startChannel"
       :contacts="startBusiness ? linkedContacts : []"
       :business-doctype="startBusiness ? businessType : ''" :business-name="startBusiness ? businessName : ''" @close="startOpen = false" @sent="started" />
@@ -391,7 +394,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
         @business="openBusiness" @select="openContact" @start="openStart()" @navigate="state.clearSelection(false)" />
     </aside>
 
-    <Transition name="relay-page" :css="isMobile">
+    <Transition name="relay-page" :css="isMobile" @before-enter="motion($event, 'push')" @after-enter="motion($event, '')" @enter-cancelled="motion($event, '')" @before-leave="motion($event, 'pop')" @after-leave="motion($event, '')" @leave-cancelled="motion($event, '')">
     <div v-if="active" class="connected-thread">
       <header class="conversation-heading">
         <Button class="mobile-only conversation-back" icon="chevron-left" aria-label="Back to conversations" title="Back to conversations" @click="state.clearSelection()" />

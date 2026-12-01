@@ -18,7 +18,7 @@ import MessageContent from "../MessageContent.vue";
 import { messageData, objectValue, attachmentDownloadURL, reactionLabels, ownReaction } from "../messageContent";
 import { channelCan, multipleChannels, onPickedChannel } from "../../services/enabledChannels";
 import { messageNumberTags } from "../../services/whatsappNumbers";
-import { createScrollHold } from "./scrollHold";
+import { createScrollHold, firstRowBelow } from "./scrollHold";
 import { dayDividers, groupStarts, isMine, quoteIndex, timeOf } from "./threadIndex";
 import { groupSends } from "../../services/sendGroups";
 import { notesInThread } from "../../services/threadNotes";
@@ -133,12 +133,16 @@ const can = (message, feature) => channelCan(capabilities.value, objectValue(mes
 const cursorReaders=ref([]);
 let readerGeneration=0;
 const readersByMessage=computed(()=>{const result={};for(const reader of cursorReaders.value)(result[reader.last_read_message]||=[]).push(reader);return result;});
+// Readers are asked for the newest 150 messages only: once a chat holds 150, an older page above never asks again.
+const readerNames=computed(()=>(props.rows||[]).filter(row=>!row._pending).map(row=>row.name).slice(-150));
+let shownReaders='[]';
 async function loadReaders(){
- const current=++readerGeneration,names=(props.rows||[]).filter(row=>!row._pending).map(row=>row.name).slice(-150);
- if(!names.length){cursorReaders.value=[];return;}
- try{const result=await coreApi('message_reads.cursors',{messages:JSON.stringify(names)});if(current===readerGeneration)cursorReaders.value=result.readers||[]}catch{if(current===readerGeneration)cursorReaders.value=[];}
+ const current=++readerGeneration,names=readerNames.value;
+ const show=readers=>{const text=JSON.stringify(readers);if(current===readerGeneration&&text!==shownReaders){shownReaders=text;cursorReaders.value=readers}};
+ if(!names.length){show([]);return;}
+ try{const result=await coreApi('message_reads.cursors',{messages:JSON.stringify(names)});show(result.readers||[])}catch{show([])}
 }
-watch(()=>props.selected+'|'+(props.rows||[]).map(row=>row.name).join(','),()=>loadReaders(),{immediate:true});
+watch(()=>props.selected+'|'+readerNames.value.join(','),()=>loadReaders(),{immediate:true});
 useRealtimeRefresh([],['reads'],loadReaders);
 const viewport = ref(null), content = ref(null);
 // Before the newest page is loaded, the reader keeps their message while newer pages append below it.
@@ -224,12 +228,8 @@ function trackVisible() {
     const node = viewport.value;
     if (!node) return;
     const bounds = node.getBoundingClientRect();
-    const visible = [...node.querySelectorAll("[data-message]")].filter(
-      (row) => {
-        const rect = row.getBoundingClientRect();
-        return rect.top < bounds.bottom - 20 && rect.bottom > bounds.top + 20;
-      },
-    );
+    const all = [...node.querySelectorAll("[data-message]")], visible = [];
+    for (let index = firstRowBelow(all, bounds.top + 20); index < all.length && all[index].getBoundingClientRect().top < bounds.bottom - 20; index++) visible.push(all[index]);
     if (!visible.length) return;
     // The position drives "Go to latest" and arrivals, so it is kept even when the window has no focus.
     emit("position", {name:visible[0].dataset.message, offset:visible[0].getBoundingClientRect().top-bounds.top,
@@ -345,7 +345,9 @@ function actions(message) {
     <p v-if="pagingError" class="message-page-error" role="alert">Could not load more messages. <button type="button" @click="emit('retryPage')">Retry</button></p>
     <div v-if="more" ref="earlier" class="h-px" aria-hidden="true" />
     <div ref="content" class="message-thread-content">
-    <template v-for="message in threadRows" :key="message.name">
+    <!-- A row re-renders only when one of these changes, so a page load leaves the rest of a long thread alone. -->
+    <template v-for="message in threadRows" :key="message.name"
+      v-memo="[starts.has(message.name), selecting, selection.includes(message.name), fresh.has(message.name), message, message.status, message.error, message.action, busy, message.name === anchor, reactionTarget === message.name, menu?.message.name === message.name, readersByMessage[message.name], quoted(message), showChannel, contactName, capabilities, dividers.get(message.name), message.name === unread, numberTags[message.name], message._pending, message.direction, message.reactions, message.sends, message.note, message.contact_label, message.sender, message.provider_context, message.delivery_error, message.emailRequest, message.edited_at, isMobile, reasonShown === message.name]">
       <div v-if="dividers.has(message.name)" class="message-date-divider">
         <span>{{ dividers.get(message.name) }}</span>
       </div>
@@ -385,7 +387,6 @@ function actions(message) {
         :aria-checked="selecting && selectableMessage(message) ? selection.includes(message.name) : undefined"
         @click.capture="toggleSelection(message, $event)"
         @keydown.space="selecting && toggleSelection(message, $event)"
-        v-memo="[starts.has(message.name), selecting, selection.includes(message.name), fresh.has(message.name), message, message.status, message.error, message.action, busy, message.name === anchor, reactionTarget === message.name, menu?.message.name === message.name, readersByMessage[message.name], quoted(message), showChannel, contactName, capabilities]"
         @pointermove="pressMove" @pointerdown="pressStart(message, $event)" @pointerup="pressEnd" @pointercancel="pressEnd" @pointerleave="pressEnd"
         @contextmenu="isMobile && $event.preventDefault()"
       >

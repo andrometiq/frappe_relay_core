@@ -11,6 +11,11 @@ const kind = computed(() => attachmentKind(props.data.kind));
 const filename = computed(() => props.data.media?.file_name || props.data.media?.filename || "");
 const audioLabel = computed(() => props.data.kind === "voice" || props.data.media?.voice ? "Voice message" : "Audio");
 const label = computed(() => ({ image: "Photo", video: "Video", audio: audioLabel.value, document: "Document" })[kind.value]);
+// Stored dimensions, when the message has them, size the frame before the bytes load; otherwise it is 4:3.
+const ratio = computed(() => {
+  const { width, height } = props.data.media || {};
+  return width > 0 && height > 0 ? Math.min(2.2, Math.max(0.72, width / height)) : 0;
+});
 const size = computed(() => formatBytes(media.value?.size || props.data.media?.file_size));
 let generation = 0, visibility;
 
@@ -69,7 +74,7 @@ watch([() => props.message.name, () => props.link], async () => {
       <button v-if="error.retry" type="button" @click="load">Retry</button>
       <button v-else-if="media && kind !== 'document'" type="button" @click="save">Download</button>
     </div>
-    <div v-else-if="kind === 'image' || kind === 'video'" ref="frame" class="media-visual" :class="{ 'is-shown': shown }">
+    <div v-else-if="kind === 'image' || kind === 'video'" ref="frame" class="media-visual" :class="{ 'is-shown': shown }" :style="ratio ? { aspectRatio: String(ratio) } : undefined">
       <span v-if="!shown" class="media-placeholder" role="status">
         <FeatherIcon :name="loading || media ? 'loader-circle' : kind === 'image' ? 'image' : 'video'" :size="22" />
         {{ loading || media ? 'Loading ' + label.toLowerCase() + '…' : label }}

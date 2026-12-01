@@ -92,11 +92,22 @@ async function viewer(props) {
   const loadMedia = async name => { loads.push(name); if (name === 'RELAY-MSG-BAD') throw Object.assign(Error('Media could not be loaded.'), { retry: true }); return { url: 'blob:' + name } }
   const scope = Vue.effectScope(), mounted = []
   const state = scope.run(() => new Function('defineProps', 'onMounted', 'onBeforeUnmount', 'computed', 'nextTick', 'ref', 'watch', 'loadMedia', 'formatBytes', 'attachmentKind', 'documentType',
-    script + '\nreturn { frame, media, error, observe }')(() => props, callback => mounted.push(callback), () => {}, Vue.computed, Vue.nextTick, Vue.ref, Vue.watch, loadMedia, () => '', attachmentKind, documentType))
+    script + '\nreturn { frame, media, error, observe, ratio }')(() => props, callback => mounted.push(callback), () => {}, Vue.computed, Vue.nextTick, Vue.ref, Vue.watch, loadMedia, () => '', attachmentKind, documentType))
   state.frame.value = { node: 'frame' }
   mounted.forEach(callback => callback())
   return { state, observed, loads, scope }
 }
+
+test('stored photo dimensions size the frame before the bytes load, and a message without them keeps 4:3', async () => {
+  const props = Vue.reactive({ message: { name: 'RELAY-MSG-1' }, data: { kind: 'image', media: { width: 600, height: 800 } }, link: '', downloadable: true })
+  const { state, scope } = await viewer(props)
+  assert.equal(state.ratio.value, 0.75)
+  props.data = { kind: 'image', media: { width: 100, height: 900 } }
+  assert.equal(state.ratio.value, 0.72)
+  props.data = { kind: 'image', media: {} }
+  assert.equal(state.ratio.value, 0)
+  scope.stop()
+})
 
 test('a refreshed message keeps its media and a new message after an error loads again', async () => {
   const props = Vue.reactive({ message: { name: 'RELAY-MSG-BAD' }, data: { kind: 'video' }, link: '', downloadable: true })
