@@ -87,12 +87,14 @@ The older `relay.*` tool names still work but are not listed.
 
 ## Scoped agents
 
-A user with the Relay Scoped Agent role answers one customer turn. The trusted MCP proxy, never the model, sends `X-Relay-Scope-Message: <RELAY-MSG-##########>` on every request. The scope is the chat of that message, the Frappe Contact behind the chat, and the business records that Contact is linked to plus the record of the message.
+A user with the Relay Scoped Agent role answers one customer turn. The trusted MCP proxy, never the model, sends `X-Relay-Scope-Message: <RELAY-MSG-##########>` and `X-Relay-Scope-Signature: <hex HMAC-SHA256 of that message name>` on every request. The HMAC key is the site config value `relay_scope_secret`, which only the site and the proxy know. The scope is the chat of that message, the Frappe Contact behind the chat, and the business records that Contact is linked to plus the record of the message.
 
-- Without the header, or with an unknown message, every tool except `guide_read` is refused.
+- Without both headers, with a wrong signature, with an unknown message, or on a site without `relay_scope_secret`, every tool except `guide_read` is refused.
 - `tools/list` shows only the tools below. Every other tool, the `relay.*` names included, is refused with "Not permitted".
 - `after_message`, when given, must be a message of the scope chat.
 - Users without the role are not changed.
+- A scope record can be shared: other people linked to the same business record are in it too. `memory_read` then gives summaries of their chats, and `chat_start` and `chat_send_template` may name that record. Raw messages of other chats stay refused.
+- `business_lookup` searches every record of a configured lookup type, not only the scope records. Configure its share fields so that they hold only data that any customer may see.
 
 Tools without a scope target: `business_lookup`, `business_lookup_types`, `events_list`, `events_read`, `guide_read`, `knowledge_list`, `knowledge_read`, `persona_read`, `templates_list`.
 

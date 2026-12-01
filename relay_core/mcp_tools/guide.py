@@ -126,16 +126,25 @@ def markdown() -> str:
 
 def scoped_agents() -> list[str]:
     """The docs/mcp.md section of the scoped agent contract, from its rules."""
-    from relay_core.mcp_tools.scope import CHECKS, GUIDE as GUIDE_TOOL, HEADER, RULES
+    from relay_core.mcp_tools.scope import CHECKS, GUIDE as GUIDE_TOOL, HEADER, RULES, SECRET, SIGNATURE
     free = ', '.join(f'`{name}`' for name, checks in sorted(RULES.items()) if not checks)
     lines = ['## Scoped agents', '',
              f'A user with the Relay Scoped Agent role answers one customer turn. The trusted MCP proxy, never the model, sends '
-             f'`{HEADER}: <RELAY-MSG-##########>` on every request. The scope is the chat of that message, the Frappe Contact '
-             'behind the chat, and the business records that Contact is linked to plus the record of the message.', '',
-             f'- Without the header, or with an unknown message, every tool except `{GUIDE_TOOL}` is refused.',
+             f'`{HEADER}: <RELAY-MSG-##########>` and `{SIGNATURE}: <hex HMAC-SHA256 of that message name>` on every request. '
+             f'The HMAC key is the site config value `{SECRET}`, which only the site and the proxy know. The scope is the chat '
+             'of that message, the Frappe Contact behind the chat, and the business records that Contact is linked to plus the '
+             'record of the message.', '',
+             f'- Without both headers, with a wrong signature, with an unknown message, or on a site without `{SECRET}`, '
+             f'every tool except `{GUIDE_TOOL}` is refused.',
              '- `tools/list` shows only the tools below. Every other tool, the `relay.*` names included, is refused with "Not permitted".',
              '- `after_message`, when given, must be a message of the scope chat.',
-             '- Users without the role are not changed.', '', f'Tools without a scope target: {free}.', '',
+             '- Users without the role are not changed.',
+             '- A scope record can be shared: other people linked to the same business record are in it too. `memory_read` '
+             'then gives summaries of their chats, and `chat_start` and `chat_send_template` may name that record. Raw '
+             'messages of other chats stay refused.',
+             '- `business_lookup` searches every record of a configured lookup type, not only the scope records. Configure '
+             'its share fields so that they hold only data that any customer may see.', '',
+             f'Tools without a scope target: {free}.', '',
              'Tools with a scope target:', '']
     lines += [f'- `{name}`: ' + '; '.join(CHECKS[check] for check in checks) + '.' for name, checks in sorted(RULES.items()) if checks]
     return lines + ['']

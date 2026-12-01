@@ -1,15 +1,19 @@
 """Scoped agents: an MCP user with the Relay Scoped Agent role answers one customer turn and acts only inside it.
 
-The trusted MCP proxy names that turn's message in the X-Relay-Scope-Message header of every request; the model never
-sets it. The scope is the message's chat, the Frappe Contact behind it and the business records that Contact is linked
+The trusted MCP proxy names that turn's message in the X-Relay-Scope-Message header of every request and signs it in
+X-Relay-Scope-Signature with the site's relay_scope_secret; the model never sets either. The scope is the message's chat, the Frappe Contact behind it and the business records that Contact is linked
 to. Tools not in RULES are refused; the tools in RULES run only when every target argument is inside the scope.
 """
+import hashlib
+import hmac
 import re
 from dataclasses import dataclass
 
 import frappe
 
 HEADER = 'X-Relay-Scope-Message'
+SIGNATURE = 'X-Relay-Scope-Signature'
+SECRET = 'relay_scope_secret'
 MESSAGE_ID = re.compile(r'^RELAY-MSG-[0-9]{10}$')
 GUIDE = 'guide_read'
 
@@ -122,10 +126,23 @@ def is_tool_allowed(name: str) -> bool:
     return name in RULES or not is_scoped_agent()
 
 
+def signature(secret: str, message: str) -> str:
+    """The hex HMAC-SHA256 of the message name that the proxy sends in X-Relay-Scope-Signature."""
+    return hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
 def current() -> Scope | None:
-    """The scope the proxy named in this request, or None when the header is missing or names no message."""
-    message = frappe.get_request_header(HEADER) if getattr(frappe.local, 'request', None) else None
-    return Scope.of(message) if isinstance(message, str) and MESSAGE_ID.match(message) else None
+    """The scope the proxy named and signed in this request, or None when a header, its signature or the site's
+    secret is missing or wrong, or the message is unknown."""
+    if not getattr(frappe.local, 'request', None):
+        return None
+    message, signed = frappe.get_request_header(HEADER), frappe.get_request_header(SIGNATURE)
+    secret = frappe.conf.get(SECRET)
+    if not (secret and isinstance(message, str) and MESSAGE_ID.match(message) and isinstance(signed, str)):
+        return None
+    if not hmac.compare_digest(signature(secret, message).encode(), signed.encode()):
+        return None
+    return Scope.of(message)
 
 
 def require(name: str, arguments: dict) -> None:
@@ -136,7 +153,7 @@ def require(name: str, arguments: dict) -> None:
         raise frappe.PermissionError(f'{name} is not available to a scoped agent')
     scope = current()
     if scope is None:
-        raise frappe.PermissionError(f'A scoped agent needs a known message in {HEADER}')
+        raise frappe.PermissionError(f'A scoped agent needs a known message in {HEADER}, signed in {SIGNATURE}')
     for check in ('after_message', *RULES[name]):
         if not getattr(scope, 'has_' + check)(arguments):
             raise frappe.PermissionError(f'{name} may act only in the chat of {scope.message} ({check})')

@@ -10,6 +10,7 @@ CHAT, OTHER_CHAT = 'RELAY-CON-0000000001', 'RELAY-CON-0000000002'
 MESSAGE, OWN, FOREIGN = 'RELAY-MSG-0000000010', 'RELAY-MSG-0000000011', 'RELAY-MSG-0000000020'
 PERSON, CH, KEY, NOTE_KEY = 'Ram Kumar', 'RELAY-CH-0000000001', 'scope-key-0001', 'scope-note-key-00001'
 OWN_NUMBER, OTHER_NUMBER = '919876543210', '919800000000'
+SECRET = 'test-scope-secret'
 OWN_RECORD, OTHER_RECORD = ('Customer', 'CUST-1'), ('Customer', 'CUST-2')
 
 
@@ -18,13 +19,14 @@ class Row(dict):
 
 
 class FakeSite:
-    """The frappe surface scope reads: roles, the request header and the message, contact and endpoint rows."""
+    """The frappe surface scope reads: roles, site config, the request headers and the message, contact and endpoint rows."""
 
     PermissionError = frappe.PermissionError
 
     def __init__(self, user='meera@x.test', roles=('Relay Communication User', 'Relay Scoped Agent'), header=MESSAGE):
         self.session = types.SimpleNamespace(user=user)
-        self.headers = {scope.HEADER: header} if header else {}
+        self.headers = signed(header) if header else {}
+        self.conf = {scope.SECRET: SECRET}
         self.local = types.SimpleNamespace(request=object())
         self.get_roles = lambda: list(roles)
         self.get_request_header = self.headers.get
@@ -43,6 +45,10 @@ class FakeSite:
         if doctype == 'Relay Contact Endpoint':
             return self.endpoints.get(name['endpoint_key'])
         raise AssertionError(f'unexpected read {doctype} {name}')
+
+
+def signed(message, secret=SECRET):
+    return {scope.HEADER: message, scope.SIGNATURE: scope.signature(secret, message)}
 
 
 def endpoint_key(number):
@@ -179,14 +185,34 @@ class ScopedAgentTests(unittest.TestCase):
                 scope.require(name, {})
         self.assert_refused('inbox_list', {})
 
+    def assert_only_the_guide(self, headers):
+        self.site.headers.clear()
+        self.site.headers.update(headers)
+        self.assert_refused('reply_context', {'contact': CHAT})
+        self.assertFalse(self.call('guide_read', {})[0]['isError'])
+
     def test_a_missing_unknown_or_malformed_header_allows_only_the_guide(self):
-        for header in (None, 'RELAY-MSG-0000099999', 'TKT-1'):
-            with self.subTest(header):
-                self.site.headers.clear()
-                if header:
-                    self.site.headers[scope.HEADER] = header
-                self.assert_refused('reply_context', {'contact': CHAT})
-                self.assertFalse(self.call('guide_read', {})[0]['isError'])
+        for headers in ({}, signed('RELAY-MSG-0000099999'), signed('TKT-1')):
+            with self.subTest(headers):
+                self.assert_only_the_guide(headers)
+
+    def test_a_missing_or_wrong_signature_allows_only_the_guide(self):
+        other = signed(FOREIGN)[scope.SIGNATURE]
+        for signature in (None, '', 'ab' * 32, other, signed(MESSAGE, 'another-secret')[scope.SIGNATURE], 'é' * 64):
+            with self.subTest(signature):
+                self.assert_only_the_guide({scope.HEADER: MESSAGE, **({scope.SIGNATURE: signature} if signature is not None else {})})
+
+    def test_a_site_without_the_secret_allows_only_the_guide(self):
+        for secret in (None, ''):
+            with self.subTest(secret):
+                self.site.conf = {scope.SECRET: secret}
+                self.assert_only_the_guide(signed(MESSAGE))
+
+    def test_the_signature_names_the_scope_chat(self):
+        self.site.headers.clear()
+        self.site.headers.update(signed(FOREIGN))
+        self.assertFalse(self.call('reply_context', {'contact': OTHER_CHAT})[0]['isError'])
+        self.assert_refused('reply_context', {'contact': CHAT})
 
     def test_tools_list_shows_only_the_scope_tools(self):
         names = {entry.name for entry in registry.callable_tools()}
