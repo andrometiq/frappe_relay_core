@@ -111,7 +111,6 @@ Tools with a scope target:
 - `messages_list`: `contact` is the scope chat.
 - `messages_media_read`: `message` is a message of the scope chat.
 - `messages_read_one`: `message` is a message of the scope chat.
-- `records_messages`: `doctype` and `name` are a scope record.
 - `reply_context`: `contact` is the scope chat.
 - `send_retry`: `message` is a message of the scope chat.
 - `send_status`: `message` is a message of the scope chat.

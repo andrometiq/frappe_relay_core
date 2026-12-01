@@ -25,7 +25,7 @@ RULES: dict[str, tuple[str, ...]] = {
     'chat_send_other': ('message', 'sticker'), 'chat_send_file': ('file_target',), 'chat_send_media': ('number',),
     'chat_send_template': ('number', 'business'), 'chat_send_email': ('message', 'emails'), 'chat_start': ('person', 'business'),
     'tickets_create': ('messages',), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
-    'records_messages': ('record',), 'memory_read': ('memory',),
+    'memory_read': ('memory',),
 }
 # check: what it requires, for docs/mcp.md.
 CHECKS = {
@@ -36,7 +36,7 @@ CHECKS = {
     'file_target': '`message` is a message of the scope chat, or `number` on `channel` is its verified endpoint',
     'emails': 'every `to` and `cc` address is a verified endpoint of the scope chat on `channel`',
     'business': '`business_doctype` and `business_name`, when given, are a scope record',
-    'record': '`doctype` and `name` are a scope record', 'memory': '`record_doctype` and `record_name` are a scope record',
+    'memory': '`record_doctype` and `record_name` are a scope record',
     'ticket': '`name` is a ticket of the scope chat (its first message is from that chat)',
 }
 
@@ -102,9 +102,6 @@ class Scope:
     def has_business(self, arguments) -> bool:
         pair = (arguments.get('business_doctype'), arguments.get('business_name'))
         return pair == (None, None) or pair in self.records
-
-    def has_record(self, arguments) -> bool:
-        return (arguments.get('doctype'), arguments.get('name')) in self.records
 
     def has_memory(self, arguments) -> bool:
         return (arguments.get('record_doctype'), arguments.get('record_name')) in self.records
