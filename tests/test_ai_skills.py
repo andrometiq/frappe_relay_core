@@ -1145,6 +1145,7 @@ class ConversationIdentityTests(unittest.TestCase):
         self.f.db.get_value.side_effect = lambda dt, *args, **kw: self.binding if dt == 'Relay Contact Endpoint' else 1
         access = types.SimpleNamespace(reference=lambda doc: ('Supplier', 'SUP-A'), candidates=lambda contact: [('Supplier', 'SUP-A')],
                                        own_message=lambda doc, user=None: bool(doc.get('own')))
+        self.access = access
         self.company_allowed = self.enterContext(patch('relay_core.permissions.company_allowed', return_value=True))
         no_reference = types.SimpleNamespace(FACTS='memory', ReplyContext=lambda *args: types.SimpleNamespace(
             lines=[], events=[], facts=[], chunks=[], prompt={}, used=None, recall=lambda skill, query: None))
@@ -1187,6 +1188,19 @@ class ConversationIdentityTests(unittest.TestCase):
         self.assertEqual((user, business, scope['business'], readers), ('partner', ('Supplier', 'SUP-A'), ['Supplier', 'SUP-A'], ['partner']))
         self.business.denied = True
         with self.assertRaises(PermissionError): self.service.context(self.skill, Doc(self.message, own=True))
+
+    def test_a_sender_without_a_business_is_accepted_only_with_a_linked_user_when_asked(self):
+        self.access.reference = lambda doc: None
+        with patch('relay_core.identity.contact_user', return_value='partner') as linked:
+            with self.assertRaisesRegex(ValueError, 'Business identity'):
+                self.service.context(self.skill, self.message, automation=False)
+            user, business, scope = self.service.context(self.skill, self.message, automation=False,
+                                                         user_without_business=True)
+        self.assertEqual((user, business, scope['business']), ('partner', (), []))
+        linked.assert_called_once_with('CONTACT-1', 'WhatsApp', '15550000001')
+        with patch('relay_core.identity.contact_user', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'Business identity'):
+                self.service.context(self.skill, self.message, automation=False, user_without_business=True)
 
     def test_default_skill_serves_every_business_type_but_other_skills_do_not(self):
         from relay_core.ai.skills import DEFAULT_KEY

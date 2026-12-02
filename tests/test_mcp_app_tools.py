@@ -122,7 +122,7 @@ class BridgeTests(AppToolCase):
         entry = tools['acme.open_orders']
         self.assertEqual((entry.context.user, entry.context.business, entry.context.run, entry.context.skill),
                          ('sam@example.com', ('Customer', 'Acme Textiles'), None, self.skill))
-        self.assertEqual(self.context.call_args.kwargs, {'automation': False})
+        self.assertEqual(self.context.call_args.kwargs, {'automation': False, 'user_without_business': True})
         self.approved.discard('acme.open_orders')
         self.assertEqual(set(bridge.message_tools(MSG)), {'acme.order_total', 'acme.invoice_pdf'})
 
@@ -137,6 +137,11 @@ class BridgeTests(AppToolCase):
         self.candidates.return_value = []
         with self.assertRaisesRegex(bridge.Refused, 'No enabled AI skill'):
             bridge.message_tools(MSG)
+
+    def test_the_bridge_asks_for_every_channel_skill_and_a_sender_without_a_business(self):
+        bridge.message_tools(MSG)
+        self.assertEqual(self.candidates.call_args.kwargs, {'without_business': True})
+        self.assertEqual(self.context.call_args.kwargs, {'automation': False, 'user_without_business': True})
 
     def test_run_rechecks_approval_and_code_hash_and_passes_the_deadline(self):
         entry = bridge.message_tools(MSG)['acme.open_orders']
@@ -185,6 +190,23 @@ class RunAsUserTests(AppToolCase):
         self.assertEqual(seen, [('sam@example.com', 'sam@example.com', 'WhatsApp')])
         self.assertEqual(frappe.session.user, 'agent@example.com')
         self.contact_user.assert_called_with(CON, 'WhatsApp', ENDPOINT)
+
+    def test_a_linked_user_without_a_business_is_offered_and_runs_the_tools(self):
+        user, _, scope = self.context.return_value
+        self.context.return_value = (user, (), dict(scope, business=[]))
+        seen = self.record()
+        listed = self.call('app_tools_list', {'message': MSG})
+        self.assertFalse(listed['isError'], listed)
+        self.assertIn('acme.open_orders', json.dumps(listed))
+        result = self.call('app_tool_call', {'message': MSG, 'tool': 'acme.open_orders'})
+        self.assertFalse(result['isError'], result)
+        self.assertEqual(seen, [('sam@example.com', 'sam@example.com', 'WhatsApp')])
+
+    def test_a_sender_without_a_business_or_linked_user_is_refused(self):
+        self.context.side_effect = ValueError('Business identity is missing or ambiguous')
+        result = self.call('app_tool_call', {'message': MSG, 'tool': 'acme.open_orders'})
+        self.assertTrue(result['isError'])
+        self.assertIn('Business identity is missing or ambiguous', json.dumps(result))
 
     def test_code_mode_runs_each_tool_as_the_linked_user(self):
         seen = self.record()

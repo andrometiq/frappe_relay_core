@@ -24,11 +24,12 @@ class ToolContext:
     """Run, skill and the authenticated sender scope from `service.context`; reads narrow that scope only.
     `channel` is the sender's channel type ('WhatsApp', 'Telegram' or 'Email'). `tool_user` is the User that the
     `relay_contact_user` hook maps the sender to, or None: an app tool runs as this user when there is one, so its
-    roles and User Permissions apply, and as the current user otherwise. Each tool decides if it needs a user."""
+    roles and User Permissions apply, and as the current user otherwise. Each tool decides if it needs a user. `business`
+    is () for an app-tool bridge sender who has a linked user but no business; business reads then fail."""
     run: str | None
     skill: Any
     user: str
-    business: tuple[str, str]
+    business: tuple[str, str] | tuple[()]
     scope: dict
     channel: str = ''
     tool_user: str | None = None

@@ -37,16 +37,18 @@ def capability_hashes(skill):
     return hashes
 
 
-def context(skill, message, capabilities=None, *, automation=True):
+def context(skill, message, capabilities=None, *, automation=True, user_without_business=False):
     """(user, business, scope) of the authenticated sender of `message` for `skill`. automation=False leaves out the
     channel automation switch, for an agent that answers the chat itself; the scope then says so, so its rechecks
-    do the same."""
+    do the same. user_without_business=True accepts a sender without a business whose verified contact maps to a
+    linked User; business is then ()."""
     from relay_core.business_access import reference, candidates
     from relay_core.ai.skills import is_default
-    business = reference(message)
-    if (not business or business not in candidates(message.relay_contact)
-            or business[0] != skill.business_doctype and not is_default(skill)):
-        raise ValueError('Business identity is missing or ambiguous')
+    business = reference(message) or ()
+    if business or not user_without_business:
+        if (not business or business not in candidates(message.relay_contact)
+                or business[0] != skill.business_doctype and not is_default(skill)):
+            raise ValueError('Business identity is missing or ambiguous')
     contact = frappe.get_doc('Relay Contact', message.relay_contact)
     person = frappe.get_doc('Contact', contact.contact)
     channel = frappe.get_doc('Relay Channel', message.channel)
@@ -57,9 +59,11 @@ def context(skill, message, capabilities=None, *, automation=True):
         raise ValueError('Skill channel is unavailable')
     if message.direction != 'Incoming' or message.message_type not in ('text', '', None, 'photo', 'image', 'voice', 'audio'):
         raise ValueError('This skill requires incoming text or an image')
-    from relay_core.identity import authenticated_sender
+    from relay_core.identity import authenticated_sender, contact_user
     from relay_core.automation.provenance import context_of, conversation_key
     sender = authenticated_sender(message, channel)
+    if not business and not contact_user(message.relay_contact, sender['provider'], sender['endpoint']):
+        raise ValueError('Business identity is missing or ambiguous')
     conversation = conversation_key(message.channel, message.sender_endpoint, context_of(message))
     if message.get('conversation_key') != conversation or not channel.get('company') and is_company_scoped(skill):
         raise ValueError('Conversation or company scope is missing')
@@ -76,7 +80,8 @@ def context(skill, message, capabilities=None, *, automation=True):
         if any(source.get(field) != message.get(field) for field in
                ('content', 'transcript', 'message_data', 'provider_context', 'sender_endpoint')):
             raise frappe.PermissionError('Source message fields are not accessible')
-        frappe.get_doc(*business).check_permission('read')
+        if business:
+            frappe.get_doc(*business).check_permission('read')
         if channel.get('company') and not company_allowed(channel.company):
             raise frappe.PermissionError('Conversation company is not accessible')
     scope = dict(sender, site=frappe.local.site, company=channel.company,

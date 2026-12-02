@@ -1,6 +1,7 @@
 """Approved app read tools for one incoming message, run for its sender outside a Relay AI run. The tools and their
 ToolContext are the ones the Relay AI builds for that message; approval, audience and code hash are checked again on
-every call. A tool runs as the User that the `relay_contact_user` hook maps the sender to, when there is one."""
+every call. A tool runs as the User that the `relay_contact_user` hook maps the sender to, when there is one. A sender
+without a business is served only through that User; its context then has no business."""
 import dataclasses
 from dataclasses import dataclass
 
@@ -29,13 +30,13 @@ def message_tools(name: str) -> dict[str, OfferedTool]:
     from relay_core.ai.registry.tool import offered
     from relay_core.ai.service import context
     message = frappe.get_doc('Relay Message', name)
-    skills = candidates(message)
+    skills = candidates(message, without_business=True)
     if not skills:
         raise Refused('No enabled AI skill serves this message')
     found, problems = {}, []
     for skill in skills:
         try:
-            user, business, scope = context(skill, message, automation=False)
+            user, business, scope = context(skill, message, automation=False, user_without_business=True)
         except (ValueError, frappe.PermissionError, frappe.DoesNotExistError) as error:
             problems.append(str(error))
             continue

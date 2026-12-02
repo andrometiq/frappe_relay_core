@@ -117,6 +117,15 @@ class MatchingTests(unittest.TestCase):
             fake.get_all.return_value = list(range(21))
             with self.assertRaises(ValueError): matching.candidates(_dict(channel='channel'))
 
+    def test_a_sender_without_a_business_gets_every_channel_skill_only_when_asked(self):
+        fake = Mock(); fake.get_all.return_value = ['one']
+        with patch.object(matching,'frappe',fake), patch('relay_core.business_access.reference',return_value=None):
+            self.assertEqual(matching.candidates(_dict(channel='channel')), [])
+            fake.get_all.assert_not_called()
+            self.assertEqual(len(matching.candidates(_dict(channel='channel'), without_business=True)), 1)
+            self.assertEqual(fake.get_all.call_args.kwargs['filters'], {'channel':'channel','enabled':1})
+            self.assertIsNone(fake.get_all.call_args.kwargs['or_filters'])
+
 
 class AdmissionTests(unittest.TestCase):
     def test_latest_message_does_not_require_ingress_user_read_permission(self):
