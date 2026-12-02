@@ -38,6 +38,8 @@ class FakeSite:
         if doctype == 'Relay Message' and as_dict:
             return Row(name=name, relay_contact=self.messages[name], business_doctype=OWN_RECORD[0],
                        business_name=OWN_RECORD[1]) if name in self.messages else None
+        if doctype == 'Relay Message' and field == 'channel':
+            return CH if name in self.messages else None
         if doctype == 'Relay Message':
             return self.messages.get(name)
         if doctype == 'Relay Contact':
@@ -170,6 +172,15 @@ class ScopedAgentTests(unittest.TestCase):
 
     def test_an_email_send_needs_the_scope_message(self):
         self.assert_refused('chat_send_email', email('ram@x.test', message=None))
+
+    def test_a_reply_to_a_message_cannot_name_another_channel(self):
+        other = 'RELAY-CH-0000000002'
+        file = {'message': OWN, 'filename': 'a.txt', 'content_base64': 'aGVsbG8=', 'media_type': 'document',
+                'request_key': KEY}
+        self.assertFalse(self.call('chat_send_file', file)[0]['isError'])
+        self.assertFalse(self.call('chat_send_file', dict(file, channel=CH))[0]['isError'])
+        self.assert_refused('chat_send_file', dict(file, channel=other))
+        self.assert_refused('chat_send_email', dict(email('ram@x.test'), channel=other))
 
     def test_tools_without_a_scope_target_work(self):
         for name, arguments in (('guide_read', {}), ('persona_read', {}), ('templates_list', {}), ('events_list', {}),

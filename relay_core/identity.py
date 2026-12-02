@@ -151,3 +151,36 @@ def contacts_by_phone(number=None, *, region=None):
             if found and row.name not in result.setdefault(found, []):
                 result[found].append(row.name)
     return result
+
+
+CONTACT_USER_HOOK = 'relay_contact_user'
+
+
+def contact_user(contact: str, channel: str, endpoint: str) -> str | None:
+    """The Frappe User that an installed app maps the Relay Contact to, on this channel ('WhatsApp', 'Telegram',
+    'Email') and verified endpoint. Relay never decides it: each `relay_contact_user` hook path is called as
+    fn(contact=, channel=, endpoint=) and returns a User name or None; the first enabled, non-administrator user wins.
+    Without such a hook there is no user."""
+    import frappe
+    for path in frappe.get_hooks(CONTACT_USER_HOOK):
+        user = frappe.get_attr(path)(contact=contact, channel=channel, endpoint=endpoint)
+        if user and user not in ('Guest', 'Administrator') and frappe.db.get_value('User', user, 'enabled'):
+            return user
+    return None
+
+
+def sender_user(message: str) -> dict:
+    """{channel, linked_user: {name, full_name} or None} of a message's verified incoming sender, for an agent's brief.
+    The caller has checked that its user may read the message."""
+    import frappe
+    source = frappe.get_doc('Relay Message', message)
+    channel = frappe.get_doc('Relay Channel', source.channel)
+    user = None
+    if source.direction == 'Incoming':
+        try:
+            sender = authenticated_sender(source, channel)
+            user = contact_user(source.relay_contact, sender['provider'], sender['endpoint'])
+        except ValueError:
+            user = None
+    linked = {'name': user, 'full_name': frappe.db.get_value('User', user, 'full_name')} if user else None
+    return {'channel': channel.channel, 'linked_user': linked}

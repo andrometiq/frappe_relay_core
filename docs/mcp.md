@@ -29,7 +29,8 @@ The older `relay.*` tool names still work but are not listed.
 - **Confirm**: campaign start, schedule, resume and retry, template delete and flow publish need `confirm: true`. Campaign start and schedule also need `expected_recipients` equal to the count from `campaigns_validate`.
 - **Permissions**: you act as the API key's user. A chat, record or campaign the user cannot see returns "Not found" or "Not permitted". Campaigns, contacts_create and flows need the Relay Communication Manager role. An external AI user has Relay Communication User (chats and tickets of its business types) and Relay AI Agent (templates, events, knowledge and reading the persona).
 - **AI setup**: events, knowledge and the persona work whether the Enable AI features switch is on or off; your replies use them too. Skills need the switch, which only a System Manager can turn on. Saving events and knowledge needs Relay Communication Manager or Relay AI Agent; saving the persona and skills needs Relay Communication Manager. A new event, knowledge entry or skill needs a `request_key`. A skill answers customers only when it is enabled in Automatic (Live) mode; that save needs `confirm: true`.
-- **App tools**: the site's apps can give the Relay AI approved read tools, such as open orders or the account balance. `app_tools_list` lists the ones you may call for the sender of one incoming message; `app_tool_call` and `app_tools_run_code` run them with the same approval, code hash and sender scope checks as the Relay AI, so they read only that sender's own data. They need your read access to the chat. Unlike the Relay AI, they also work while the channel's automation is turned off. A file an app tool returns as `file_url` can go to the same chat with `app_tool_send_file` for 30 minutes; no other file can. Every run is in `activity_log` with hashed arguments and code. A script runs under RestrictedPython with the guards of Frappe server scripts but without the Frappe API, so the site needs no server scripts. Size, step and time limits keep a script from filling a worker's memory; the time limit stops script lines, not a tool call that is already running.
+- **App tools**: the site's apps can give the Relay AI approved read tools, such as open orders or the account balance. `app_tools_list` lists the ones you may call for the sender of one incoming message; `app_tool_call` and `app_tools_run_code` run them with the same approval, code hash and sender scope checks as the Relay AI, so they read only that sender's own data. They run as the Frappe User that the site maps the verified sender to (`linked_user` in `messages_read_one` and `reply_context`), with that user's roles and User Permissions; when there is none, `app_tools_list` gives no tools and a reason and the calls are refused. They need your read access to the chat. Unlike the Relay AI, they also work while the channel's automation is turned off. A file an app tool returns as `file_url` can go to the same chat with `app_tool_send_file` for 30 minutes; no other file can. Every run is in `activity_log` with hashed arguments and code. A script runs under RestrictedPython with the guards of Frappe server scripts but without the Frappe API, so the site needs no server scripts. Size, step and time limits keep a script from filling a worker's memory; the time limit stops script lines, not a tool call that is already running.
+- **Reply channel**: a send that names a `message` goes to that message's own channel and endpoint. A scoped agent that also names another `channel` is refused.
 - **Templates** go to Meta for review the moment you create or update them; there is no local draft. Status starts as PENDING; read it again with `templates_list`.
 
 - **Several actors**: staff in the portal, the Relay automation and AI, and other MCP agents can work on the same chats. Each MCP agent is its own Frappe user. Replies show `sent_by` and `via` (`mcp`, `automation`, `staff` or `system`).
@@ -109,8 +110,8 @@ Tools with a scope target:
 - `chat_mark_read`: `contact` is the scope chat.
 - `chat_release`: `contact` is the scope chat.
 - `chat_send_choices`: `message` is a message of the scope chat.
-- `chat_send_email`: `message` is a message of the scope chat; every `to` and `cc` address is a verified endpoint of the scope chat on `channel`.
-- `chat_send_file`: `message` is a message of the scope chat, or `number` on `channel` is its verified endpoint.
+- `chat_send_email`: `message` is a message of the scope chat; `channel`, when given with `message`, is the channel of that message: a reply goes on its own channel; every `to` and `cc` address is a verified endpoint of the scope chat on `channel`.
+- `chat_send_file`: `message` is a message of the scope chat, or `number` on `channel` is its verified endpoint; `channel`, when given with `message`, is the channel of that message: a reply goes on its own channel.
 - `chat_send_media`: `number` on `channel` is a verified endpoint of the scope chat.
 - `chat_send_other`: `message` is a message of the scope chat; `data.sticker_message`, when given, is a message of the scope chat.
 - `chat_send_template`: `number` on `channel` is a verified endpoint of the scope chat; `business_doctype` and `business_name`, when given, are a scope record.
@@ -161,7 +162,7 @@ Call one app tool from app_tools_list for the sender of a message. It reads only
 - **Use when:** one tool call answers the question.
 - **Do not use when:** you need several calls or only a summary of a large result; use app_tools_run_code.
 - **Returns:** {tool, result}. Results larger than 20000 characters are refused. Every call is in activity_log with hashed arguments.
-- **Common errors:** "This tool is not offered for this message; call app_tools_list"; "Capability is not approved"; "Tool code changed after approval"; an argument error such as "arguments.limit must be integer"; "This tool is unavailable" when the tool itself fails.
+- **Common errors:** "This tool is not offered for this message; call app_tools_list"; "This contact has no linked user, so no tools can run"; "Capability is not approved"; "Tool code changed after approval"; an argument error such as "arguments.limit must be integer"; "This tool is unavailable" when the tool itself fails.
 - **Arguments:** `message`, `tool`, `args`?
 
 ### `app_tool_send_file` (S)
@@ -180,7 +181,7 @@ List the site's app tools you may call for the sender of one incoming message: t
 
 - **Use when:** a customer asks about their own business data (orders, balance, stock) and you answer that chat.
 - **Do not use when:** the message is outgoing, or you look for another contact; app tools read only the sender's own data.
-- **Returns:** {message, items: [{key, name, label, description, parameters (JSON schema)}]}; empty items when no skill offers an approved read tool.
+- **Returns:** {message, items: [{key, name, label, description, parameters (JSON schema)}]}; empty items when no skill offers an approved read tool, and {items: [], reason: "This contact has no linked user, so no tools can run"} when the sender's Contact has no linked user. Tools run as that linked user, with its roles and User Permissions.
 - **Common errors:** "No enabled AI skill serves this message"; "Business identity is missing or ambiguous" and other sender scope problems; "Not found" or "Not permitted" for a message outside your chats.
 - **Arguments:** `message`
 
@@ -730,7 +731,7 @@ Read one message with its media details, five messages around it and the reply w
 
 - **Use when:** before you reply to a message, to see its context and if free text is still allowed.
 - **Do not use when:** you only need a list of messages; use messages_list.
-- **Returns:** {message: full message, contact, before: [5], after: [5], reply_window: {open, ...}, claim: the active claim or null}.
+- **Returns:** {message: full message, contact, before: [5], after: [5], reply_window: {open, ...}, claim: the active claim or null, channel: WhatsApp, Telegram or Email, linked_user: {name, full_name} of the User the site maps the verified sender to (app tools run as this user), or null}.
 - **Common errors:** "Not found" for an unknown id; "Not permitted" outside the user's scope.
 - **Arguments:** `message`
 
@@ -790,7 +791,7 @@ Everything you need before you reply in one chat: the persona to reply as, the c
 
 - **Use when:** always, right before you write a reply or a template to this chat.
 - **Do not use when:** you only browse chats; use inbox_list or messages_list.
-- **Returns:** {contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: {persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, available_to}], knowledge: [{title, instructions}], messages: [oldest first], reply_window: {open, ...}, taken_over: true when staff took the chat over (send nothing then)}. A section your user may not read is null; facts not in events or knowledge are unknown.
+- **Returns:** {contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: {persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, available_to}], knowledge: [{title, instructions}], messages: [oldest first], reply_window: {open, ...}, taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest incoming message as messages_read_one gives them}. A section your user may not read is null; facts not in events or knowledge are unknown.
 - **Common errors:** "Not found" or "Not permitted" for a chat outside the user's scope; "Too many knowledge instructions".
 - **Arguments:** `contact`, `limit`?
 

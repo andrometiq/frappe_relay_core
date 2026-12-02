@@ -11,6 +11,7 @@ import frappe
 import relay_core.mcp_tools  # noqa: F401  Registers every tool.
 from relay_core.ai.registry import ToolContext, bridge, relay_tool, sandbox
 from relay_core.ai.registry.builtin import UNAVAILABLE
+from relay_core.ai.registry.context import DISABLED_USER, NO_LINKED_USER
 from relay_core.mcp_tools import app_tools, registry
 from relay_core.mcp_tools.registry import READ
 from test_ai_registry import open_orders, open_orders_changed
@@ -24,7 +25,7 @@ def setUpModule():
     unittest.addModuleCleanup(unscoped.stop)
 
 
-MSG, CON = 'RELAY-MSG-0000000002', 'RELAY-CON-0000000001'
+MSG, CON, ENDPOINT = 'RELAY-MSG-0000000002', 'RELAY-CON-0000000001', 'test-endpoint-1'
 
 
 @relay_tool(audience='customer', label='Order total', business_doctype='Customer')
@@ -80,11 +81,17 @@ class AppToolCase(unittest.TestCase):
         self.enterContext(patch('relay_core.ai.capabilities.active', side_effect=active))
         self.enterContext(patch.object(frappe, 'get_attr', side_effect=lambda path: TOOLS[path], create=True))
         self.context = self.enterContext(patch('relay_core.ai.service.context', return_value=(
-            'sam@example.com', ('Customer', 'Acme Textiles'), {'company': 'Acme', 'contact': CON})))
+            'sam@example.com', ('Customer', 'Acme Textiles'),
+            {'company': 'Acme', 'contact': CON, 'provider': 'WhatsApp', 'endpoint': ENDPOINT})))
+        self.contact_user = self.enterContext(patch('relay_core.identity.contact_user', return_value='sam@example.com'))
+        self.enabled = {'sam@example.com': 1}
         self.candidates = self.enterContext(patch('relay_core.ai.matching.candidates', return_value=[self.skill]))
         self.enterContext(patch.object(frappe, 'get_doc', side_effect=self.get_doc, create=True))
         self.enterContext(patch.object(frappe, 'db', Mock(), create=True))
-        frappe.db.get_value.side_effect = lambda doctype, filters, field, as_dict=False: FILES.get(filters['file_url'])
+        frappe.db.get_value.side_effect = lambda doctype, filters, field, as_dict=False: (
+            self.enabled.get(filters) if doctype == 'User' else FILES.get(filters['file_url']))
+        self.enterContext(patch.object(frappe, 'set_user', side_effect=lambda user: setattr(frappe.session, 'user', user),
+                                       create=True))
         self.enterContext(patch.object(app_tools, 'now_datetime', return_value=CALL_START))
         self.cache = {}
         self.enterContext(patch.object(frappe, 'cache', types.SimpleNamespace(
@@ -155,6 +162,110 @@ class BridgeTests(AppToolCase):
             self.context.return_value = (user, business, given)
             Reader(self.skill, user, business, given).check_scope()
             self.assertEqual(self.context.call_args.kwargs, {'automation': expected})
+
+
+class RunAsUserTests(AppToolCase):
+    """App tools run as the User the relay_contact_user hook maps the verified sender to, and only then."""
+
+    def record(self, error=None):
+        seen = []
+
+        def run(tool, arguments, ctx):
+            seen.append((frappe.session.user, ctx.tool_user, ctx.channel))
+            if error:
+                raise error
+            return {'ok': 1}
+        self.enterContext(patch.object(type(open_orders), '__call__', run))
+        return seen
+
+    def test_a_tool_runs_as_the_linked_user_and_the_session_user_comes_back(self):
+        seen = self.record()
+        result = self.call('app_tool_call', {'message': MSG, 'tool': 'acme.open_orders'})
+        self.assertFalse(result['isError'], result)
+        self.assertEqual(seen, [('sam@example.com', 'sam@example.com', 'WhatsApp')])
+        self.assertEqual(frappe.session.user, 'agent@example.com')
+        self.contact_user.assert_called_with(CON, 'WhatsApp', ENDPOINT)
+
+    def test_code_mode_runs_each_tool_as_the_linked_user(self):
+        seen = self.record()
+        result = self.call('app_tools_run_code', {'message': MSG, 'code': 'result = [tools.open_orders(), tools.open_orders()]'})
+        self.assertFalse(result['isError'], result)
+        self.assertEqual([user for user, _, _ in seen], ['sam@example.com'] * 2)
+        self.assertEqual(frappe.session.user, 'agent@example.com')
+
+    def test_the_session_user_comes_back_after_a_tool_error(self):
+        seen = self.record(RuntimeError('tool failed'))
+        result = self.call('app_tool_call', {'message': MSG, 'tool': 'acme.open_orders'})
+        self.assertEqual(result['content'][0]['text'], UNAVAILABLE)
+        self.assertEqual(seen[0][0], 'sam@example.com')
+        self.assertEqual(frappe.session.user, 'agent@example.com')
+
+    def test_a_sender_without_a_linked_user_gets_no_tools(self):
+        seen = self.record()
+        self.contact_user.return_value = None
+        result = self.call('app_tools_list', {'message': MSG})
+        self.assertFalse(result['isError'], result)
+        self.assertEqual(result['structuredContent'], {'message': MSG, 'items': [], 'reason': NO_LINKED_USER})
+        for name, arguments in (('app_tool_call', {'tool': 'acme.open_orders'}),
+                                ('app_tools_run_code', {'code': 'result = tools.open_orders()'})):
+            with self.subTest(tool=name):
+                result = self.call(name, {'message': MSG, **arguments})
+                self.assertEqual((result['isError'], result['content'][0]['text']), (True, NO_LINKED_USER))
+        self.assertEqual(seen, [])
+
+    def test_a_user_disabled_after_listing_is_refused_before_the_tool_runs(self):
+        seen = self.record()
+        entry = bridge.message_tools(MSG)['acme.open_orders']
+        self.enabled['sam@example.com'] = 0
+        with self.assertRaisesRegex(bridge.Refused, f'^{DISABLED_USER}$'):
+            bridge.run(entry, {}, 99.0)
+        self.assertEqual((seen, frappe.session.user), ([], 'agent@example.com'))
+
+
+class ContactUserTests(unittest.TestCase):
+    """Relay Core never decides the user: only an app's relay_contact_user hook does."""
+
+    def resolve(self, hooks, enabled):
+        from relay_core import identity
+        functions = {path: Mock(return_value=user) for path, user in hooks}
+        with patch.object(frappe, 'get_hooks', return_value=list(functions), create=True), \
+                patch.object(frappe, 'get_attr', side_effect=functions.get, create=True), \
+                patch.object(frappe, 'db', Mock(get_value=lambda doctype, name, field: enabled.get(name)), create=True):
+            return identity.contact_user(CON, 'Telegram', ENDPOINT), functions
+
+    def test_without_a_hook_there_is_no_user(self):
+        self.assertEqual(self.resolve([], {})[0], None)
+
+    def test_the_first_enabled_user_of_the_hooks_wins(self):
+        user, functions = self.resolve([('a.none', None), ('b.user', 'sam@example.com'), ('c.user', 'ram@example.com')],
+                                       {'sam@example.com': 1, 'ram@example.com': 1})
+        self.assertEqual(user, 'sam@example.com')
+        functions['b.user'].assert_called_once_with(contact=CON, channel='Telegram', endpoint=ENDPOINT)
+        functions['c.user'].assert_not_called()
+
+    def test_disabled_and_administrator_users_are_never_returned(self):
+        for answer in ('sam@example.com', 'Administrator', 'Guest'):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.resolve([('a.user', answer)], {'sam@example.com': 0, 'Administrator': 1,
+                                                                     'Guest': 1})[0], None)
+
+    def test_the_brief_shows_the_user_of_a_verified_incoming_sender_only(self):
+        from relay_core import identity
+        source = types.SimpleNamespace(channel='RELAY-CH-0000000001', direction='Incoming', relay_contact=CON)
+        documents = {'Relay Message': source, 'Relay Channel': types.SimpleNamespace(channel='WhatsApp')}
+        with patch.object(frappe, 'get_doc', side_effect=lambda doctype, name: documents[doctype], create=True), \
+                patch.object(frappe, 'db', Mock(get_value=Mock(return_value='Sam Kumar')), create=True), \
+                patch.object(identity, 'contact_user', return_value='sam@example.com') as resolve, \
+                patch.object(identity, 'authenticated_sender',
+                             return_value={'provider': 'WhatsApp', 'endpoint': ENDPOINT}) as verify:
+            self.assertEqual(identity.sender_user(MSG), {'channel': 'WhatsApp', 'linked_user': {
+                'name': 'sam@example.com', 'full_name': 'Sam Kumar'}})
+            resolve.assert_called_once_with(CON, 'WhatsApp', ENDPOINT)
+            verify.side_effect = ValueError('Endpoint verification is missing or revoked')
+            self.assertEqual(identity.sender_user(MSG), {'channel': 'WhatsApp', 'linked_user': None})
+            source.direction = 'Outgoing'
+            self.assertEqual(identity.sender_user(MSG)['linked_user'], None)
+            self.assertEqual(resolve.call_count, 1)
 
 
 class McpToolTests(AppToolCase):

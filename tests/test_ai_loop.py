@@ -2,6 +2,7 @@
 import json
 import types
 import unittest
+from contextlib import contextmanager
 from typing import Annotated
 from unittest.mock import Mock, patch
 
@@ -44,6 +45,16 @@ class LoopCase(unittest.TestCase):
         self.enterContext(patch('relay_core.ai.registry.builtin.skill_tools', side_effect=lambda skill: self.tools))
         self.enterContext(patch('relay_core.ai.registry.tool.load',
                                 side_effect=lambda key, skill, audience: dict(self.tools)[key]))
+        self.linked_user = self.enterContext(patch('relay_core.ai.registry.context.linked_user',
+                                                   return_value='sam@example.com'))
+        self.enterContext(patch('relay_core.ai.registry.context.frappe', Mock(db=Mock(get_value=Mock(return_value=1)))))
+        self.run_as = []
+        self.enterContext(patch('relay_core.ai.tools.as_user', side_effect=self.as_user))
+
+    @contextmanager
+    def as_user(self, user):
+        self.run_as.append(user)
+        yield
 
     def call(self, name='order_status', **arguments):
         return {'id': 'call-' + name, 'name': name, 'arguments': arguments}
@@ -111,6 +122,20 @@ class ToolLoopTests(LoopCase):
         self.assertFalse(self.complete()['handoff'])
         self.attempt.side_effect = [self.outcome(answer('Call 919000000101 about PO-1.'))]
         self.assertTrue(self.complete()['handoff'])
+
+    def test_an_app_tool_runs_as_the_linked_user_with_the_channel(self):
+        self.attempt.side_effect = [self.outcome(calls=[self.call(order='PO-1')]), self.outcome(answer())]
+        self.adapter.complete(self.skill, 'partner', ('Supplier', 'SUP-A'), 'Where is PO-1?', 'RUN-1',
+                              scope={'company': 'Acme Textiles', 'provider': 'Telegram'})
+        self.assertEqual(self.run_as, ['sam@example.com'])
+        self.linked_user.assert_called_once_with({'company': 'Acme Textiles', 'provider': 'Telegram'})
+
+    def test_a_sender_without_a_linked_user_is_offered_no_app_tools(self):
+        self.linked_user.return_value = None
+        self.attempt.side_effect = [self.outcome(calls=[self.call(order='PO-1')]), self.outcome(answer())]
+        with self.assertRaisesRegex(ValueError, 'Invalid search call'):
+            self.complete()
+        self.assertEqual(self.run_as, [])
 
     def test_unknown_tool_names_fail_the_run(self):
         self.attempt.side_effect = [self.outcome(calls=[self.call('sql', query='select 1')]), self.outcome(answer())]

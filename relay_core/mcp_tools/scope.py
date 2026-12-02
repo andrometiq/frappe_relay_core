@@ -26,8 +26,8 @@ RULES: dict[str, tuple[str, ...]] = {
     'messages_read_one': ('message',), 'messages_media_read': ('message',), 'messages_document_read': ('message',),
     'message_feedback_list': ('message',), 'message_feedback_add': ('message',), 'send_status': ('message',),
     'send_retry': ('message',), 'chat_send_text': ('message',), 'chat_send_choices': ('message',),
-    'chat_send_other': ('message', 'sticker'), 'chat_send_file': ('file_target',), 'chat_send_media': ('number',),
-    'chat_send_template': ('number', 'business'), 'chat_send_email': ('message', 'emails'), 'chat_start': ('person', 'business'),
+    'chat_send_other': ('message', 'sticker'), 'chat_send_file': ('file_target', 'message_channel'), 'chat_send_media': ('number',),
+    'chat_send_template': ('number', 'business'), 'chat_send_email': ('message', 'message_channel', 'emails'), 'chat_start': ('person', 'business'),
     'app_tools_list': ('message',), 'app_tool_call': ('message',), 'app_tools_run_code': ('message',),
     'app_tool_send_file': ('message',), 'tickets_create': ('messages',), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
     'memory_read': ('memory',),
@@ -39,6 +39,7 @@ CHECKS = {
     'sticker': '`data.sticker_message`, when given, is a message of the scope chat',
     'number': '`number` on `channel` is a verified endpoint of the scope chat',
     'file_target': '`message` is a message of the scope chat, or `number` on `channel` is its verified endpoint',
+    'message_channel': '`channel`, when given with `message`, is the channel of that message: a reply goes on its own channel',
     'emails': 'every `to` and `cc` address is a verified endpoint of the scope chat on `channel`',
     'business': '`business_doctype` and `business_name`, when given, are a scope record',
     'memory': '`record_doctype` and `record_name` are a scope record',
@@ -95,6 +96,10 @@ class Scope:
             return False
         key = endpoint_key(arguments['channel'], destination_number(arguments['number']))
         return frappe.db.get_value('Relay Contact Endpoint', {'endpoint_key': key, 'verified': 1}, 'relay_contact') == self.chat
+
+    def has_message_channel(self, arguments) -> bool:
+        message, channel = arguments.get('message'), arguments.get('channel')
+        return not (message and channel) or frappe.db.get_value('Relay Message', message, 'channel') == channel
 
     def has_file_target(self, arguments) -> bool:
         return self.has_message(arguments) if arguments.get('message') else self.has_number(arguments)

@@ -163,6 +163,7 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
     from relay_core.ai.service import REPLY_TIMEOUT, authorize_search, check_continuation
     from relay_core.ai.minimise import Minimiser
     from relay_core.ai.registry import ToolContext
+    from relay_core.ai.registry.context import linked_user
     from relay_core.ai.registry.builtin import CoreTools, RunRecord
     from relay_core.ai.registry.loop import SkillRun, tool_limit
     minimiser = minimiser or Minimiser()
@@ -190,6 +191,7 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
         language_history = []
     language = resolve(incoming_text, language_history)
     context = ToolContext(run=run_id, skill=skill, user=user, business=tuple(business), scope=scope or {},
+                          channel=(scope or {}).get('provider', ''), tool_user=linked_user(scope),
                           language=language['language'], deadline=deadline, sources=record.sources)
     tools = core.agent_tools(agent) + core.add_code_tools(agent, context)
     engine = SkillRun(tools, secrets, deadline, max_tool_calls=tool_limit(skill))

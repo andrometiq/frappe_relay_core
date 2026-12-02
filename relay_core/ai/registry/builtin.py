@@ -179,8 +179,10 @@ class CoreTools:
                   (load_playbook, lambda: bool(self.playbook_texts)),
                   (remember, lambda: bool(context.run) and is_available(self.skill, self.business)),
                   (my_tickets, lambda: all(self.business)))
+        # App tools run as the sender's linked user, so a sender without one is offered none.
         self.code_tools = [(key, tool) for key, tool in skill_tools(self.skill)
-                           if all(check() for item, check in usable if is_builtin(tool, item))]
+                           if all(check() for item, check in usable if is_builtin(tool, item))
+                           and (is_builtin(tool) or context.tool_user)]
         self.tool_references = tool_references(self.skill, self.code_tools)
         names = [tool.name for key, tool in self.code_tools]
         if len(set(names)) != len(names) or {'SEARCH', 'EXECUTE'} & set(names):
@@ -195,9 +197,11 @@ class CoreTools:
         return lambda **arguments: self.call(key, tool, arguments)
 
     def call(self, key: str, tool: RelayTool, arguments: dict):
-        """Run one code tool. Built-in tools give their fixed error texts. An app tool error never reaches the model and
-        fails the read, so the run hands off instead of answering without the data."""
+        """Run one code tool; an app tool runs as the sender's linked user. Built-in tools give their fixed error texts.
+        An app tool error never reaches the model and fails the read, so the run hands off instead of answering without
+        the data."""
         from relay_core.ai.registry.tool import call
+        from relay_core.ai.tools import as_user
         if self.actions:
             raise ValueError('Call tools before EXECUTE')
         arguments = self.minimiser.unmask(arguments)
@@ -207,7 +211,11 @@ class CoreTools:
                 declaration = self.declare(reference, tool, arguments)
                 if declaration:
                     return self.minimiser.mask(declaration)
-            result = call(key, arguments, self.context)
+            if is_builtin(tool):
+                result = call(key, arguments, self.context)
+            else:
+                with as_user(self.context.check_tool_user()):
+                    result = call(key, arguments, self.context)
             if reference:
                 self.reader.authorize(reference, arguments)
         except ValueError as error:

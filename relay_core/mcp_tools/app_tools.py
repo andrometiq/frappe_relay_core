@@ -1,5 +1,6 @@
 """App tools: the approved `@relay_tool` read tools of the site's apps, called for the sender of one chat message with
-the scope the Relay AI builds for it, one at a time or from a short script."""
+the scope the Relay AI builds for it, one at a time or from a short script. They run as the User linked to the sender's
+Contact; a sender without one gets no tools."""
 import hashlib
 import json
 import time
@@ -11,6 +12,7 @@ from frappe.utils import now_datetime
 
 from relay_core.ai.registry import bridge, sandbox
 from relay_core.ai.registry.builtin import UNAVAILABLE
+from relay_core.ai.registry.context import NO_LINKED_USER
 from relay_core.mcp_tools import coordination
 from relay_core.mcp_tools.inbox import MESSAGE
 from relay_core.mcp_tools.registry import NAME_FIELD, READ, REQUEST_KEY, SEND, ToolError, check, obj, tool
@@ -143,13 +145,20 @@ class ToolRun:
     'use_when': 'a customer asks about their own business data (orders, balance, stock) and you answer that chat.',
     'avoid_when': 'the message is outgoing, or you look for another contact; app tools read only the sender\'s own data.',
     'returns': '{message, items: [{key, name, label, description, parameters (JSON schema)}]}; empty items when no skill '
-               'offers an approved read tool.',
+               f'offers an approved read tool, and {{items: [], reason: "{NO_LINKED_USER}"}} when the sender\'s Contact '
+               'has no linked user. Tools run as that linked user, with its roles and User Permissions.',
     'errors': '"No enabled AI skill serves this message"; "Business identity is missing or ambiguous" and other sender '
               'scope problems; "Not found" or "Not permitted" for a message outside your chats.'})
 def app_tools_list(message):
     readable_message(message)
+    try:
+        tools = bridge.message_tools(message)
+    except bridge.Refused as error:
+        if str(error) != NO_LINKED_USER:
+            raise ToolError(str(error)) from None
+        return {'message': message, 'items': [], 'reason': NO_LINKED_USER}
     items = [{'key': key, 'name': entry.tool.name, 'label': entry.tool.label, 'description': entry.tool.description,
-              'parameters': entry.tool.parameters} for key, entry in offered(message).items()]
+              'parameters': entry.tool.parameters} for key, entry in tools.items()]
     return {'message': message, 'items': items}
 
 
@@ -160,7 +169,8 @@ def app_tools_list(message):
     'avoid_when': 'you need several calls or only a summary of a large result; use app_tools_run_code.',
     'returns': f'{{tool, result}}. Results larger than {RESULT_CHARS} characters are refused. Every call is in '
                'activity_log with hashed arguments.',
-    'errors': f'"{NOT_OFFERED}"; "Capability is not approved"; "Tool code changed after approval"; an argument error '
+    'errors': f'"{NOT_OFFERED}"; "{NO_LINKED_USER}"; "Capability is not approved"; "Tool code changed after approval"; '
+              'an argument error '
               f'such as "arguments.limit must be integer"; "{UNAVAILABLE}" when the tool itself fails.'})
 def app_tool_call(message, tool, args=None):
     run = ToolRun(message, readable_message(message))

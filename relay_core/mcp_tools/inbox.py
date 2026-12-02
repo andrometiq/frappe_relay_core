@@ -80,17 +80,20 @@ def messages_list(contact, before=None, channel=None, query='', limit=30):
     'use_when': 'before you reply to a message, to see its context and if free text is still allowed.',
     'avoid_when': 'you only need a list of messages; use messages_list.',
     'returns': '{message: full message, contact, before: [5], after: [5], reply_window: {open, ...}, claim: the active '
-               'claim or null}.',
+               'claim or null, channel: WhatsApp, Telegram or Email, linked_user: {name, full_name} of the User the site '
+               'maps the verified sender to (app tools run as this user), or null}.',
     'errors': '"Not found" for an unknown id; "Not permitted" outside the user\'s scope.'})
 def messages_read_one(message):
     from relay_core import api, messaging
+    from relay_core.identity import sender_user
     from relay_core.mcp_tools.coordination import active_claim, public_claim, with_actors
     context = api.message_context(message)
     items = with_actors(context['items'])
     index = next(position for position, row in enumerate(items) if row.get('name') == message)
     return {'message': items[index], 'contact': context['contact'], 'before': [brief(row) for row in items[max(0, index - 5):index]],
             'after': [brief(row) for row in items[index + 1:index + 6]], 'reply_window': messaging.reply_window(message),
-            'claim': public_claim(context['contact'], claim) if (claim := active_claim(context['contact'])) else None}
+            'claim': public_claim(context['contact'], claim) if (claim := active_claim(context['contact'])) else None,
+            **sender_user(message)}
 
 
 @tool('messages_media_read', READ, obj({'message': MESSAGE, 'format': {'type': 'string', 'enum': ['image', 'base64'],
@@ -174,16 +177,20 @@ def document_text(message, max_characters):
     'returns': '{contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: '
                '{persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, '
                'available_to}], knowledge: [{title, instructions}], messages: [oldest first], reply_window: {open, ...}, '
-               'taken_over: true when staff took the chat over (send nothing then)}. '
+               'taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest '
+               'incoming message as messages_read_one gives them}. '
                'A section your user may not read is null; facts not in events or knowledge are unknown.',
     'errors': '"Not found" or "Not permitted" for a chat outside the user\'s scope; "Too many knowledge instructions".'})
 def reply_context(contact, limit=20):
     from relay_core import reply_context as context
     from relay_core.ai.hand_over import is_chat_taken_over
+    from relay_core.identity import sender_user
     from relay_core.mcp_tools.coordination import with_actors
     result = context.read(contact, limit)
-    return {**result, 'messages': with_actors([brief(row) for row in result['messages']['items']]),
-            'taken_over': is_chat_taken_over(contact)}
+    items = result['messages']['items']
+    incoming = next((row['name'] for row in reversed(items) if row.get('direction') == 'Incoming'), None)
+    return {**result, 'messages': with_actors([brief(row) for row in items]), 'taken_over': is_chat_taken_over(contact),
+            **(sender_user(incoming) if incoming else {'channel': None, 'linked_user': None})}
 
 
 @tool('chat_mark_read', WRITE, obj({'contact': CONTACT, 'read': FLAG}, ('contact', 'read')), {

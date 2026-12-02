@@ -6,24 +6,49 @@ from typing import Any
 import frappe
 
 MAX_ROWS = 20
+NO_LINKED_USER = 'This contact has no linked user, so no tools can run'
+DISABLED_USER = "This contact's linked user is disabled, so no tools can run"
+
+
+def linked_user(scope: dict | None) -> str | None:
+    """The User the `relay_contact_user` hook maps the verified sender of `scope` to, or None."""
+    from relay_core.identity import contact_user
+    scope = scope or {}
+    if not (scope.get('contact') and scope.get('provider') and scope.get('endpoint')):
+        return None
+    return contact_user(scope['contact'], scope['provider'], scope['endpoint'])
 
 
 @dataclass(frozen=True, kw_only=True)
 class ToolContext:
-    """Run, skill and the authenticated sender scope from `service.context`; reads narrow that scope only."""
+    """Run, skill and the authenticated sender scope from `service.context`; reads narrow that scope only.
+    `channel` is the sender's channel type ('WhatsApp', 'Telegram' or 'Email'). `tool_user` is the User that the
+    `relay_contact_user` hook maps the sender to: app tools run as this user, so its roles and User Permissions apply,
+    and none runs while it is None."""
     run: str | None
     skill: Any
     user: str
     business: tuple[str, str]
     scope: dict
+    channel: str = ''
+    tool_user: str | None = None
     language: str = ''
     deadline: float | None = None
     # Knowledge sources whose chunks the run returned; delivery checks them again.
     sources: list = dataclasses.field(default_factory=list)
 
+    def check_tool_user(self) -> str:
+        """The enabled, non-administrator user that app tools run as."""
+        if not self.tool_user:
+            raise ValueError(NO_LINKED_USER)
+        if self.tool_user in ('Guest', 'Administrator') or not frappe.db.get_value('User', self.tool_user, 'enabled'):
+            raise ValueError(DISABLED_USER)
+        return self.tool_user
+
     def read_list(self, doctype: str, *, fields: list[str], filters: dict | None = None, limit: int = 5,
                   order_by: str = 'name asc', business_field: str | None = None) -> list[dict]:
-        """Rows of the sender's own business, read as the run user with the same rules as a read pack."""
+        """Rows of the sender's own business, read as `tool_user` (else the run user) with the same rules as a read
+        pack."""
         if type(limit) is not int or not 1 <= limit <= MAX_ROWS:
             raise ValueError('Invalid row limit')
         return self.read(doctype, fields, filters or {}, limit, order_by, business_field)
@@ -48,7 +73,7 @@ class ToolContext:
             for key, value in filters.items():
                 if key in fixed and value != fixed[key]:
                     raise ValueError('Filters can only narrow the sender scope')
-            with as_user(self.user):
+            with as_user(self.tool_user or self.user):
                 names = frappe.get_list(doctype, filters=dict(filters, **fixed), fields=['name'],
                                         page_length=limit, order_by=order_by)
                 rows = []
