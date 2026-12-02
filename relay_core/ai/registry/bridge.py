@@ -1,12 +1,12 @@
 """Approved app read tools for one incoming message, run for its sender outside a Relay AI run. The tools and their
 ToolContext are the ones the Relay AI builds for that message; approval, audience and code hash are checked again on
-every call. A tool runs as the User that the `relay_contact_user` hook maps the sender to, and only when there is one."""
+every call. A tool runs as the User that the `relay_contact_user` hook maps the sender to, when there is one."""
 import dataclasses
 from dataclasses import dataclass
 
 import frappe
 
-from relay_core.ai.registry.context import NO_LINKED_USER, ToolContext, linked_user
+from relay_core.ai.registry.context import ToolContext, linked_user
 from relay_core.ai.registry.tool import RelayTool
 
 
@@ -23,8 +23,7 @@ class OfferedTool:
 
 def message_tools(name: str) -> dict[str, OfferedTool]:
     """{key: tool} of the enabled skills that could answer the message, with the sender scope each skill builds. Only
-    approved customer read tools of a skill's `allowed_tools` are offered; the first skill by name wins a key. A sender
-    without a linked user gets no tools."""
+    approved customer read tools of a skill's `allowed_tools` are offered; the first skill by name wins a key."""
     from relay_core.ai.matching import candidates
     from relay_core.ai.registry.builtin import is_builtin
     from relay_core.ai.registry.tool import offered
@@ -40,29 +39,24 @@ def message_tools(name: str) -> dict[str, OfferedTool]:
         except (ValueError, frappe.PermissionError, frappe.DoesNotExistError) as error:
             problems.append(str(error))
             continue
-        tool_user = linked_user(scope)
-        if not tool_user:
-            problems.append(NO_LINKED_USER)
-            continue
         context_of_skill = ToolContext(run=None, skill=skill, user=user, business=tuple(business), scope=scope,
-                                       channel=scope.get('provider', ''), tool_user=tool_user)
+                                       channel=scope.get('provider', ''), tool_user=linked_user(scope))
         for key, tool in offered(skill):
             if tool.kind == 'read' and not is_builtin(tool):
                 found.setdefault(key, OfferedTool(key, tool, context_of_skill))
     if problems and len(problems) == len(skills):
-        raise Refused(NO_LINKED_USER if NO_LINKED_USER in problems else problems[0][:300])
+        raise Refused(problems[0][:300])
     return found
 
 
 def run(offered: OfferedTool, arguments: dict, deadline: float):
-    """The tool's result, run as the sender's linked user after the approval, audience, code hash and user checks at
-    call time."""
+    """The tool's result, run as the sender's resolved user when there is one, after the approval, audience, code hash
+    and user checks at call time."""
     from relay_core.ai.registry.tool import load
-    from relay_core.ai.tools import as_user
     try:
         tool = load(offered.key, offered.context.skill, 'customer')
-        user = offered.context.check_tool_user()
+        session = offered.context.tool_session()
     except ValueError as error:
         raise Refused(str(error)) from None
-    with as_user(user):
+    with session:
         return tool(arguments, dataclasses.replace(offered.context, deadline=deadline))

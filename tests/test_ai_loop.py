@@ -130,11 +130,10 @@ class ToolLoopTests(LoopCase):
         self.assertEqual(self.run_as, ['sam@example.com'])
         self.linked_user.assert_called_once_with({'company': 'Acme Textiles', 'provider': 'Telegram'})
 
-    def test_a_sender_without_a_linked_user_is_offered_no_app_tools(self):
+    def test_without_a_resolved_user_an_app_tool_runs_as_before(self):
         self.linked_user.return_value = None
         self.attempt.side_effect = [self.outcome(calls=[self.call(order='PO-1')]), self.outcome(answer())]
-        with self.assertRaisesRegex(ValueError, 'Invalid search call'):
-            self.complete()
+        self.assertFalse(self.complete()['handoff'])
         self.assertEqual(self.run_as, [])
 
     def test_unknown_tool_names_fail_the_run(self):

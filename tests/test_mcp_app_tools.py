@@ -11,7 +11,7 @@ import frappe
 import relay_core.mcp_tools  # noqa: F401  Registers every tool.
 from relay_core.ai.registry import ToolContext, bridge, relay_tool, sandbox
 from relay_core.ai.registry.builtin import UNAVAILABLE
-from relay_core.ai.registry.context import DISABLED_USER, NO_LINKED_USER
+from relay_core.ai.registry.context import DISABLED_USER
 from relay_core.mcp_tools import app_tools, registry
 from relay_core.mcp_tools.registry import READ
 from test_ai_registry import open_orders, open_orders_changed
@@ -165,7 +165,7 @@ class BridgeTests(AppToolCase):
 
 
 class RunAsUserTests(AppToolCase):
-    """App tools run as the User the relay_contact_user hook maps the verified sender to, and only then."""
+    """App tools run as the User the relay_contact_user hook maps the verified sender to, when there is one."""
 
     def record(self, error=None):
         seen = []
@@ -200,18 +200,18 @@ class RunAsUserTests(AppToolCase):
         self.assertEqual(seen[0][0], 'sam@example.com')
         self.assertEqual(frappe.session.user, 'agent@example.com')
 
-    def test_a_sender_without_a_linked_user_gets_no_tools(self):
+    def test_without_a_resolved_user_tools_are_offered_and_run_as_before(self):
         seen = self.record()
         self.contact_user.return_value = None
         result = self.call('app_tools_list', {'message': MSG})
-        self.assertFalse(result['isError'], result)
-        self.assertEqual(result['structuredContent'], {'message': MSG, 'items': [], 'reason': NO_LINKED_USER})
+        self.assertEqual({row['key'] for row in result['structuredContent']['items']},
+                         {'acme.open_orders', 'acme.order_total', 'acme.invoice_pdf'})
         for name, arguments in (('app_tool_call', {'tool': 'acme.open_orders'}),
                                 ('app_tools_run_code', {'code': 'result = tools.open_orders()'})):
             with self.subTest(tool=name):
-                result = self.call(name, {'message': MSG, **arguments})
-                self.assertEqual((result['isError'], result['content'][0]['text']), (True, NO_LINKED_USER))
-        self.assertEqual(seen, [])
+                self.assertFalse(self.call(name, {'message': MSG, **arguments})['isError'])
+        self.assertEqual(seen, [('agent@example.com', None, 'WhatsApp')] * 2)
+        frappe.set_user.assert_not_called()
 
     def test_a_user_disabled_after_listing_is_refused_before_the_tool_runs(self):
         seen = self.record()
@@ -220,6 +220,39 @@ class RunAsUserTests(AppToolCase):
         with self.assertRaisesRegex(bridge.Refused, f'^{DISABLED_USER}$'):
             bridge.run(entry, {}, 99.0)
         self.assertEqual((seen, frappe.session.user), ([], 'agent@example.com'))
+
+
+class RunValueTests(unittest.TestCase):
+    """A tool that declares keyword-only `user` or `channel` gets them from the trusted context, never from the model."""
+
+    def test_declared_run_values_are_passed_and_left_out_of_the_schema(self):
+        @relay_tool(audience='customer', label='Balance')
+        def balance(limit: int = 1, *, ctx: ToolContext, user: str | None = None, channel: str | None = None) -> dict:
+            """The sender's balance."""
+            return {'user': user, 'channel': channel}
+
+        self.assertEqual(set(balance.parameters['properties']), {'limit'})
+        context = ToolContext(run=None, skill=None, user='run@example.com', business=('Customer', 'C-1'), scope={},
+                              channel='Telegram', tool_user='sam@example.com')
+        self.assertEqual(balance({}, context), {'user': 'sam@example.com', 'channel': 'Telegram'})
+        self.assertEqual(balance({}, ToolContext(run=None, skill=None, user='run@example.com',
+                                                 business=('Customer', 'C-1'), scope={})), {'user': None, 'channel': None})
+        with self.assertRaises(ValueError):
+            balance({'user': 'Administrator'}, context)
+
+    def test_a_tool_without_run_values_gets_only_its_arguments(self):
+        seen = {}
+
+        @relay_tool(audience='customer', label='Orders')
+        def orders(user: str = '', *, ctx: ToolContext) -> dict:
+            """Orders of a named user."""
+            seen['user'] = user
+            return {}
+
+        self.assertEqual(set(orders.parameters['properties']), {'user'})
+        orders({'user': 'typed'}, ToolContext(run=None, skill=None, user='run@example.com', business=('Customer', 'C-1'),
+                                              scope={}, tool_user='sam@example.com'))
+        self.assertEqual(seen, {'user': 'typed'})
 
 
 class ContactUserTests(unittest.TestCase):

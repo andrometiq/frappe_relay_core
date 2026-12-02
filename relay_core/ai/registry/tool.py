@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import frappe
 
 from relay_core.ai.registry.context import ToolContext
-from relay_core.ai.registry.schema import build_schema
+from relay_core.ai.registry.schema import build_schema, run_values
 
 AUDIENCES = ('customer', 'staff')
 KINDS = ('read', 'action')
@@ -34,12 +34,14 @@ class RelayTool:
     def __call__(self, arguments: dict, ctx: ToolContext):
         from relay_core.flows.action_contracts import validate
         validate(arguments, self.parameters)
-        return self.function(**arguments, ctx=ctx)
+        values = {'user': ctx.tool_user, 'channel': ctx.channel or None}
+        return self.function(**arguments, ctx=ctx, **{name: values[name] for name in run_values(self.function)})
 
 
 def relay_tool(*, audience: str, label: str, kind: str = 'read', business_doctype: str | None = None,
                name: str | None = None) -> Callable[[Callable], RelayTool]:
-    """Declare a tool. The docstring is the model description; `ctx` must be keyword-only."""
+    """Declare a tool. The docstring is the model description; `ctx` must be keyword-only. A tool that declares the
+    keyword-only `user` or `channel` gets the sender's resolved User (or None) and channel type."""
     if audience not in AUDIENCES or kind not in KINDS or not isinstance(label, str) or not 1 <= len(label) <= 140:
         raise ValueError('A tool needs a customer or staff audience, a read or action kind and a label')
 

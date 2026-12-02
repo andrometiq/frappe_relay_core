@@ -5,15 +5,24 @@ import types
 from typing import Literal, Union, get_args, get_origin, get_type_hints, is_typeddict
 
 PRIMITIVES = {str: 'string', int: 'integer', float: 'number', bool: 'boolean'}
+RUN_VALUES = ('user', 'channel')
+
+
+def run_values(function) -> list[str]:
+    """The trusted run values a tool asks for as keyword-only parameters next to `ctx`; the model never sets them."""
+    return [name for name, parameter in inspect.signature(function).parameters.items()
+            if name in RUN_VALUES and parameter.kind is parameter.KEYWORD_ONLY]
 
 
 def build_schema(function) -> dict:
-    """A closed object schema of every parameter except the keyword-only `ctx`. Unsupported hints raise."""
+    """A closed object schema of every parameter except the keyword-only `ctx` and run values. Unsupported hints
+    raise."""
     from relay_core.flows.action_contracts import check_schema
     hints = get_type_hints(function, include_extras=True)
     properties, required = {}, []
+    trusted = {'ctx', *run_values(function)}
     for name, parameter in inspect.signature(function).parameters.items():
-        if name == 'ctx':
+        if name in trusted:
             continue
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD) or name not in hints:
             raise TypeError(f'Tool parameter {name} needs a named, typed argument')

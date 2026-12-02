@@ -55,7 +55,7 @@ relay_ai_tools = ['relay_core.ai.knowledge_base.retriever.search_knowledge', 're
                   'relay_core.ai.fact_memory.remember', 'relay_core.ai.ticket_memory.my_tickets']
 # Sender user: an app maps a verified sender to its Frappe User with dotted paths in `relay_contact_user`, each called as
 # fn(contact=<Relay Contact>, channel='WhatsApp'|'Telegram'|'Email', endpoint=<verified endpoint>) -> User name or None.
-# App tools run as that user. Relay Core declares none, so without an app's resolver no app tool runs.
+# App tools run as that user when there is one. Relay Core declares no resolver, so by default there is no user.
 
 # Realtime invalidations contain no record payload; browser reads recheck permissions.
 from relay_core.realtime import RESOURCES as _realtime_resources
