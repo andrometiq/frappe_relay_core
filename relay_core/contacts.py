@@ -1,6 +1,7 @@
 """Staff create contacts and link them to business records. Contact.links stays the source of
 links; Relay Contact keeps only which link is primary."""
 import hashlib
+from contextlib import ExitStack
 
 import frappe
 from relay_core.business_access import document_name
@@ -64,12 +65,11 @@ def create(name, phone, channel, links=None):
     links = business_links(links or [])
     key = hashlib.sha256((channel.name + ':' + number).encode()).hexdigest()
     with locks.lock('relay-enroll:' + key, timeout=30):
-        owner = existing_owner(number)
-        if isinstance(owner, str):
-            return existing(owner)
-        if any(bindings(channel.name, 'WhatsApp', number)):
-            frappe.throw('This number already belongs to a contact', frappe.DuplicateEntryError)
-        person, owner = inserted_or_existing(lambda: new_person(name, number, links))
+        def insert():
+            if any(bindings(channel.name, 'WhatsApp', number)):
+                frappe.throw('This number already belongs to a contact', frappe.DuplicateEntryError)
+            return new_person(name, number, links)
+        person, owner = inserted_or_existing(insert, '+' + number)
         if owner:
             return existing(owner)
         relay = ensure_relay(person)
@@ -85,35 +85,52 @@ def existing(contact):
 MULTIPLE = object()
 
 
+def identity_value(channel_value):
+    """The normalised email address or phone number (E.164 digits), or None."""
+    from relay_core.identity import canonical_endpoint, phone_number
+    return canonical_endpoint('Email', channel_value) if '@' in channel_value else phone_number(channel_value)
+
+
 def existing_owner(channel_value):
     """The one Frappe Contact that already has this phone number or email address, None for no Contact,
     or MULTIPLE when several Contacts have it."""
-    from relay_core.identity import canonical_endpoint, contacts_by_phone, phone_number
-    if '@' in channel_value:
-        email = canonical_endpoint('Email', channel_value)
-        owners = set(frappe.get_all('Contact Email', filters={'email_id': email, 'parenttype': 'Contact'}, pluck='parent')
-                     + frappe.get_all('Contact', filters={'email_id': email}, pluck='name')) if email else set()
+    from relay_core.identity import contacts_by_phone
+    value = identity_value(channel_value)
+    if not value:
+        owners = set()
+    elif '@' in value:
+        owners = set(frappe.get_all('Contact Email', filters={'email_id': value, 'parenttype': 'Contact'}, pluck='parent')
+                     + frappe.get_all('Contact', filters={'email_id': value}, pluck='name'))
     else:
-        number = phone_number(channel_value)
-        owners = set(contacts_by_phone(number).get(number, [])) if number else set()
+        owners = set(contacts_by_phone(value).get(value, []))
     if len(owners) > 1:
         return MULTIPLE
     return next(iter(owners), None)
 
 
-def inserted_or_existing(insert):
-    """(new Contact, None), or (None, Contact name) when a Contact rule refuses the insert because that
-    Contact already has the phone number or email address (the error carries existing_contact)."""
-    frappe.db.savepoint('relay_new_person')
-    try:
-        return insert(), None
-    except Exception as exc:
-        owner = getattr(exc, 'existing_contact', None)
-        if not owner:
-            raise
-        frappe.db.rollback(save_point='relay_new_person')
-        frappe.clear_last_message()
-        return None, owner
+def inserted_or_existing(insert, *channel_values):
+    """(new Contact, None), or (None, Contact name) for the one Contact that already has a phone number or email
+    address in channel_values, or that a Contact rule names when it refuses the insert (the error carries
+    existing_contact). Values with no or several Contacts get a new Contact.
+
+    One lock per identity serializes every Relay path that creates a Contact for that value."""
+    channel_values = [value for value in channel_values if value]
+    with ExitStack() as held:
+        for value in sorted({identity_value(value) for value in channel_values} - {None}):
+            held.enter_context(locks.lock('relay-identity:' + hashlib.sha256(value.encode()).hexdigest(), timeout=30))
+        owners = {existing_owner(value) for value in channel_values} - {None, MULTIPLE}
+        if len(owners) == 1:
+            return None, owners.pop()
+        frappe.db.savepoint('relay_new_person')
+        try:
+            return insert(), None
+        except Exception as exc:
+            owner = getattr(exc, 'existing_contact', None)
+            if not owner:
+                raise
+            frappe.db.rollback(save_point='relay_new_person')
+            frappe.clear_last_message()
+            return None, owner
 
 
 def new_person(name, number, links=(), *, ignore_permissions=False, email=None):

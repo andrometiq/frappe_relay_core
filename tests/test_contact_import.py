@@ -1,4 +1,5 @@
 """Contact sheet planning, permissions and revalidation without a database."""
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -40,7 +41,9 @@ class ContactImportTests(TestCase):
             patch.object(service.contacts, 'display_name', side_effect=lambda value: value),
             patch.object(service.contacts, 'ensure_relay', return_value='relay'),
             patch.object(service.contacts, 'new_person', side_effect=self.create),
-            patch.object(service.contacts, 'add_link', side_effect=self.link)]
+            patch.object(service.contacts, 'add_link', side_effect=self.link),
+            patch.object(service.contacts, 'existing_owner', side_effect=self.owner),
+            patch.object(service.contacts.locks, 'lock', side_effect=lambda *args, **kwargs: nullcontext())]
         for item in self.patchers:
             item.start(); self.addCleanup(item.stop)
 
@@ -49,6 +52,10 @@ class ContactImportTests(TestCase):
             return [Person(name=name, parent=name, email_id=person.email_id)
                     for name, person in self.people.items() if person.email_id in filters['email_id'][1]]
         return []
+
+    def owner(self, value):
+        found = [name for name, person in self.people.items() if value in ('+' + (person.mobile_no or ''), person.email_id)]
+        return found[0] if len(found) == 1 else None
 
     def create(self, label, mobile, email=None):
         name = 'Person ' + str(len(self.people) + 1)
@@ -137,6 +144,14 @@ class ContactImportTests(TestCase):
         self.assertEqual(len(self.people), 1)
         self.assertEqual(person.links[0].link_name, 'LOCAL-1')
         self.fake.db.rollback.assert_called_with(save_point='relay_new_person')
+
+    def test_contact_saved_after_the_scan_gets_the_link_instead_of_a_copy(self):
+        late = Person(name='Late', mobile_no='919876543210', links=[])
+        with patch.object(service.contacts, 'existing_owner', side_effect=lambda value: self.people.setdefault('Late', late).name):
+            result = service.process([(2, self.row())], 'IN', apply=True)
+        self.assertEqual(result['rows'][0]['status'], 'update')
+        self.assertEqual(list(self.people), ['Late'])
+        self.assertEqual(late.links[0].link_name, 'LOCAL-1')
 
     def test_distinct_identities_and_endpoint_owners_are_batched_and_conflicts_preserved(self):
         person = self.create('Local endpoint owner', '', '')

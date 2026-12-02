@@ -1,4 +1,5 @@
 """Contact create, link and primary APIs, and the business type configuration API."""
+import hashlib
 import json
 import unittest
 from types import SimpleNamespace
@@ -7,6 +8,8 @@ from unittest.mock import Mock, patch
 from frappe import _dict
 from relay_core import business_access as access, business_types, contacts, contact_lifecycle, locks
 from test_contact_primary import fake_frappe
+
+from relay_core.identity import phone_number as REAL_PHONE_NUMBER
 
 
 class ContactApiTests(unittest.TestCase):
@@ -99,6 +102,26 @@ class ContactApiTests(unittest.TestCase):
         self.assertEqual(self.inserted, [])
         with patch.object(contacts, 'new_person', side_effect=ValueError('Other rule')), self.assertRaisesRegex(ValueError, 'Other rule'):
             self.create()
+
+    def test_create_reads_a_short_foreign_number_as_international(self):
+        self.enterContext(patch('relay_core.identity.phone_number', REAL_PHONE_NUMBER))
+        self.enterContext(patch('relay_core.identity.default_region', return_value='IN'))
+        self.phones.side_effect = lambda number: {'916591234567': ['Indian']} if number == '916591234567' else {}
+        self.assertEqual(contacts.create('Tan', '+6591234567', 'RELAY-CH-0000000001')['contact'], 'Contact-new')
+        self.phones.assert_called_once_with('6591234567')
+        self.assertEqual(self.inserted[0][0]['phone_nos'], [{'phone': '+6591234567', 'is_primary_mobile_no': 1}])
+        identity_lock = 'relay-lock:relay-identity:' + hashlib.sha256(b'6591234567').hexdigest()
+        self.assertIn(identity_lock, [call.args[0] for call in self.fake.cache.make_key.call_args_list])
+
+    def test_inserted_or_existing_locks_each_identity_and_reuses_its_one_contact(self):
+        self.phones.return_value = {'919876543210': ['Asha']}
+        self.fake.get_all.side_effect = lambda doctype, filters, pluck: []
+        insert = Mock()
+        self.assertEqual(contacts.inserted_or_existing(insert, '+919876543210', ' Asha@Example.invalid ', None), (None, 'Asha'))
+        insert.assert_not_called()
+        keys = [call.args[0] for call in self.fake.cache.make_key.call_args_list]
+        self.assertEqual(keys, ['relay-lock:relay-identity:' + hashlib.sha256(value.encode()).hexdigest()
+                                for value in sorted(['919876543210', 'asha@example.invalid'])])
 
     def test_existing_owner_reads_phones_and_emails(self):
         self.assertIsNone(contacts.existing_owner('+919876543210'))

@@ -140,9 +140,10 @@ REASONS = {'create': 'Create contact', 'link': 'Add link', 'update': 'Add link t
 
 
 def create_person(row, channel):
-    """(Contact, 'create'), or (Contact, 'update') when a Contact rule names the Contact that has this identity."""
-    person, owner = contacts.inserted_or_existing(
-        lambda: contacts.new_person(row['label'], row['mobile'], email=row['email']))
+    """(Contact, 'create'), or (Contact, 'update') when another Contact got the identity after the preview, or a
+    Contact rule names the Contact that has it."""
+    person, owner = contacts.inserted_or_existing(lambda: contacts.new_person(row['label'], row['mobile'], email=row['email']),
+                                                  row['mobile'] and '+' + row['mobile'], row['email'])
     if owner:
         existing_person(owner, write=True)
         return owner, 'update'
