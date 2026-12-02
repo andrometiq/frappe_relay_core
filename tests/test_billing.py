@@ -155,6 +155,46 @@ class BillingTests(unittest.TestCase):
         with self.assertRaises(frappe.PermissionError):
             billing.get_margin()
 
+    def test_category_rates_accept_set_rates_and_keep_blank_ones_unset(self):
+        self.assertEqual(billing.clean_rates(None), {})
+        self.assertEqual(billing.clean_rates('{"MARKETING": "0.8631", "UTILITY": 0, "SERVICE": ""}'),
+                         {'MARKETING': 0.8631, 'UTILITY': 0.0})
+        self.assertEqual(billing.clean_rates({'AUTHENTICATION': 0.115, 'SERVICE': None}), {'AUTHENTICATION': 0.115})
+        for rates, message in (({'MARKETING': -1}, 'between 0 and 100'), ({'MARKETING': 101}, 'between 0 and 100'),
+                               ({'MARKETING': 'NaN'}, 'between 0 and 100'), ({'MARKETING': '0.12345'}, 'at most 4 decimals'),
+                               ({'MARKETING': 'ten'}, 'must be a number'), ({'MARKETING': True}, 'must be a number'),
+                               ({'PROMO': 1}, 'Unknown rate category: PROMO'), ('[1]', 'map a category'), ('{', 'must be JSON')):
+            with self.subTest(rates=rates), self.assertRaisesRegex(frappe.ValidationError, message):
+                billing.clean_rates(rates)
+
+    def test_relay_settings_reject_bad_category_rates(self):
+        self.roles = ['System Manager']
+        values = {'whatsapp_category_rates': '{"MARKETING": 0.86}'}
+        settings = SimpleNamespace(hub_url='', hub_account='', transcription_provider='', whatsapp_margin_percent=30,
+                                   get=values.get, get_doc_before_save=lambda: None)
+        RelaySettings.validate(settings)
+        values['whatsapp_category_rates'] = '{"MARKETING": -0.5}'
+        with self.assertRaisesRegex(frappe.ValidationError, 'between 0 and 100'):
+            RelaySettings.validate(settings)
+
+    def test_only_system_managers_read_and_save_category_rates(self):
+        settings = Mock(whatsapp_category_rates=None)
+        self.frappe.get_single.return_value = settings
+        with self.assertRaises(frappe.PermissionError):
+            billing.get_category_rates()
+        with self.assertRaises(frappe.PermissionError):
+            billing.save_category_rates({'MARKETING': 0.86})
+        settings.save.assert_not_called()
+        self.roles = ['System Manager']
+        self.assertEqual(billing.get_category_rates(), {'categories': ['MARKETING', 'UTILITY', 'AUTHENTICATION', 'SERVICE'], 'rates': {}})
+        self.sql.return_value = [('{"MARKETING": 0.86}',)]
+        self.assertEqual(billing.save_category_rates('{"MARKETING": "0.86", "UTILITY": ""}')['rates'], {'MARKETING': 0.86})
+        self.assertEqual(json.loads(settings.whatsapp_category_rates), {'MARKETING': 0.86})
+        settings.save.assert_called_once()
+        with self.assertRaisesRegex(frappe.ValidationError, 'at most 4 decimals'):
+            billing.save_category_rates({'UTILITY': 0.11111})
+        settings.save.assert_called_once()
+
     def test_non_managers_are_denied_billing(self):
         self.roles = ['Relay Communication User']
         with self.assertRaises(frappe.PermissionError):

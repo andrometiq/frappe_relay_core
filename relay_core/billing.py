@@ -2,6 +2,7 @@
 import hashlib
 import json
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 import frappe
@@ -16,6 +17,8 @@ DIMENSIONS = ['PRICING_CATEGORY', 'PRICING_TYPE']
 CHANNEL_FIELDS = ['name', 'channel', 'account', 'hub_channel', 'label', 'address', 'waba_id']
 SENT = ('Sent', 'Delivered', 'Read')
 PAID_ORDER = ['MARKETING', 'UTILITY', 'AUTHENTICATION']
+RATE_CATEGORIES = [*PAID_ORDER, 'SERVICE']
+MAXIMUM_RATE = 100
 
 
 def site_zone():
@@ -242,6 +245,56 @@ def save_margin(percent):
     settings.whatsapp_margin_percent = percent
     settings.save()
     return {'margin_percent': margin_percent()}
+
+
+def rate_value(category, value):
+    """A rate per message: 0 to 100 with at most 4 decimals."""
+    try:
+        rate = Decimal(str(value).strip())
+    except InvalidOperation:
+        frappe.throw(f'{category} rate must be a number')
+    if not rate.is_finite() or not 0 <= rate <= MAXIMUM_RATE:
+        frappe.throw(f'{category} rate must be between 0 and {MAXIMUM_RATE}')
+    if rate.as_tuple().exponent < -4:
+        frappe.throw(f'{category} rate can have at most 4 decimals')
+    return float(rate)
+
+
+def clean_rates(value):
+    """{category: rate} from a dict or JSON text. A blank rate is not set, which differs from a rate of 0."""
+    if value in (None, ''):
+        return {}
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            frappe.throw('Category rates must be JSON')
+    if not isinstance(value, dict):
+        frappe.throw('Category rates must map a category to a rate')
+    if unknown := sorted(str(category) for category in value if category not in RATE_CATEGORIES):
+        frappe.throw('Unknown rate category: ' + ', '.join(unknown))
+    return {category: rate_value(category, rate) for category, rate in value.items() if rate not in (None, '')}
+
+
+def category_rates():
+    rows = frappe.db.sql("SELECT value FROM `tabSingles` WHERE doctype='Relay Settings' AND field='whatsapp_category_rates'")
+    return clean_rates(rows[0][0] if rows else None)
+
+
+@frappe.whitelist(methods=['GET'])
+def get_category_rates():
+    require_access(configure=True)
+    return {'categories': RATE_CATEGORIES, 'rates': category_rates()}
+
+
+@frappe.whitelist(methods=['POST'])
+def save_category_rates(rates):
+    """System Manager only. Rates bill the messages that Meta sends without a cost; the margin is not added."""
+    require_access(configure=True)
+    settings = frappe.get_single('Relay Settings')
+    settings.whatsapp_category_rates = json.dumps(clean_rates(rates), sort_keys=True)
+    settings.save()
+    return get_category_rates()
 
 
 def bill_category(category, pricing_type):

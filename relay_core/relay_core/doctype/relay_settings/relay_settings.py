@@ -28,6 +28,8 @@ class RelaySettings(Document):
             frappe.throw('Automation test contacts must be Relay Contact names: ' + ', '.join(missing))
         if not 0 <= (self.whatsapp_margin_percent or 0) <= 1000:
             frappe.throw('WhatsApp margin percent must be between 0 and 1000')
+        from relay_core.billing import clean_rates
+        clean_rates(self.get('whatsapp_category_rates'))
         from relay_core.ai.adapter import auth_types
         allowed = auth_types(self.get('allowed_ai_auth_types'))
         if allowed and allowed - set(frappe.get_meta('AI Provider Account').get_field('auth_type').options.split('\n')):

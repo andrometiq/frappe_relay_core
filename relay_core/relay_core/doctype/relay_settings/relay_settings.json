@@ -31,6 +31,7 @@
     "send_ai_disclosure",
     "send_whatsapp_typing",
     "whatsapp_margin_percent",
+    "whatsapp_category_rates",
     "opt_out_section",
     "opt_out_keywords",
     "opt_in_keywords",
@@ -225,6 +226,12 @@
       "description": "Added on top of Meta's WhatsApp charges on the Billing page. Only a System Manager can change it."
     },
     {
+      "fieldname": "whatsapp_category_rates",
+      "label": "WhatsApp rates per category",
+      "fieldtype": "JSON",
+      "description": "Charge per message for each category, such as {\"MARKETING\": 0.86}, used when Meta sends no cost (a WABA billed through a partner). The margin is not added. Only a System Manager can change it."
+    },
+    {
       "fieldname": "opt_out_section",
       "label": "Marketing opt-out",
       "fieldtype": "Section Break"
@@ -290,5 +297,5 @@
       "print": 1
     }
   ],
-  "modified": "2026-11-26 12:30:00.000000"
+  "modified": "2026-12-02 10:00:00.000000"
 }
