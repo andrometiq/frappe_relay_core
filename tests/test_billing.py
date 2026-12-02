@@ -248,7 +248,7 @@ class BillingTests(unittest.TestCase):
         rows = [row(2, 'SERVICE', 'FREE_CUSTOMER_SERVICE', 20, 0), row(2, 'MARKETING', 'REGULAR', 10, 2.5),
                 row(2, 'UTILITY', 'FREE_ENTRY_POINT', 3, 0), row(2, 'UTILITY', 'REGULAR', 4, 0.4),
                 row(3, 'MARKETING', 'REGULAR', 30, 9.0)]
-        months, total = billing.summarise(2026, rows, 30)
+        months, total = billing.summarise(2026, rows, 30, {})
         self.assertEqual(len(months), 12)
         self.assertEqual(months[0], {'period': '2026-01-01', 'lines': [], 'messages': 0, 'amount': 0})
         self.assertEqual(months[1]['lines'], [
@@ -260,6 +260,46 @@ class BillingTests(unittest.TestCase):
         self.assertEqual((total['messages'], total['amount']), (67, 15.47))
         self.assertEqual(total['lines'][0], {'category': 'MARKETING', 'messages': 40, 'amount': 14.95, 'rate': 0.3737})
         self.assertEqual(total['lines'][-1]['category'], 'SERVICE')
+
+    def test_only_points_without_a_cost_key_lack_a_meta_cost(self):
+        self.assertFalse(billing.has_meta_cost('[{"volume": 4}, {"volume": 2}]'))
+        self.assertTrue(billing.has_meta_cost('[{"volume": 4, "cost": 0}]'), 'A real 0 cost from Meta is a cost')
+        self.assertTrue(billing.has_meta_cost('[{"volume": 4}, {"volume": 1, "cost": 0.1}]'))
+        for raw in (None, '', '[]', '{}', 'not json'):
+            self.assertTrue(billing.has_meta_cost(raw), raw)
+
+    def test_partner_billed_messages_bill_at_the_set_rate_without_the_margin(self):
+        row = lambda category, pricing_type, volume, cost=0, has_meta_cost=False: _dict(
+            period=date(2026, 2, 1), category=category, pricing_type=pricing_type, volume=volume, meta_cost=cost,
+            has_meta_cost=has_meta_cost)
+        rows = [row('MARKETING', 'REGULAR', 100), row('UTILITY', 'REGULAR', 40), row('AUTHENTICATION', 'REGULAR', 5),
+                row('SERVICE', 'FREE_CUSTOMER_SERVICE', 30), row('UTILITY', 'FREE_ENTRY_POINT', 2)]
+        months, total = billing.summarise(2026, rows, 30, {'MARKETING': 0.8631, 'UTILITY': 0.115})
+        self.assertEqual(months[1]['lines'], [
+            {'category': 'MARKETING', 'messages': 100, 'rate': 0.8631, 'amount': 86.31, 'rate_source': 'set'},
+            {'category': 'UTILITY', 'messages': 40, 'rate': 0.115, 'amount': 4.6, 'rate_source': 'set'},
+            {'category': 'AUTHENTICATION', 'messages': 5, 'rate': 0.0, 'amount': 0.0, 'rate_source': 'not_set'},
+            {'category': 'SERVICE', 'messages': 32, 'rate': 0.0, 'amount': 0.0}])
+        self.assertEqual(months[1]['amount'], 90.91)
+        self.assertEqual([(line['category'], line.get('rate_source')) for line in total['lines']],
+                         [('MARKETING', 'set'), ('UTILITY', 'set'), ('AUTHENTICATION', 'not_set'), ('SERVICE', None)])
+        service = billing.summarise(2026, rows, 30, {'SERVICE': 0.01})[0][1]['lines'][-1]
+        self.assertEqual(service, {'category': 'SERVICE', 'messages': 32, 'rate': 0.01, 'amount': 0.32, 'rate_source': 'set'})
+
+    def test_meta_cost_keeps_the_margin_and_ignores_set_rates(self):
+        rows = [_dict(period=date(2026, 2, 1), category='MARKETING', pricing_type='REGULAR', volume=10, meta_cost=2.5,
+                      has_meta_cost=True),
+                _dict(period=date(2026, 2, 1), category='SERVICE', pricing_type='FREE_CUSTOMER_SERVICE', volume=3, meta_cost=0,
+                      has_meta_cost=True)]
+        lines = billing.summarise(2026, rows, 30, {'MARKETING': 5, 'SERVICE': 1})[0][1]['lines']
+        self.assertEqual(lines, [{'category': 'MARKETING', 'messages': 10, 'rate': 0.325, 'amount': 3.25},
+                                 {'category': 'SERVICE', 'messages': 3, 'rate': 0.0, 'amount': 0.0}])
+        rows.append(_dict(rows[0], volume=4, meta_cost=0, has_meta_cost=False))
+        mixed = billing.summarise(2026, rows, 30, {'MARKETING': 0.5})
+        self.assertEqual(mixed[0][1]['lines'][0], {'category': 'MARKETING', 'messages': 14, 'rate': 0.375, 'amount': 5.25,
+                                                   'rate_source': 'mixed'})
+        self.assertEqual(billing.year_source({'meta', 'set'}), 'mixed')
+        self.assertEqual(billing.year_source({'set', 'not_set'}), 'not_set')
 
     def test_months_follow_the_site_timezone(self):
         self.assertEqual(billing.period_of({'start': utc(2026, 1, 31, 18, 30), 'end': utc(2026, 2, 28, 18, 30)}), date(2026, 2, 1))
@@ -334,6 +374,22 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(result['months'][2]['lines'], [{'category': 'UTILITY', 'messages': 5, 'rate': 0.26, 'amount': 1.3}])
         self.assertEqual((result['total']['messages'], result['total']['amount']), (5, 1.3))
         self.assertEqual(result['templates'], [{'template': 'order_ready', 'category': 'UTILITY', 'period': '2026-03-01', 'messages': 4}])
+
+    def test_get_billing_bills_a_partner_billed_waba_at_the_set_rates(self):
+        partner_billed = lambda: [_dict(period=date(2026, 3, 1), category='MARKETING', pricing_type='REGULAR', volume=200,
+                                        meta_cost=0, currency='', fetched_at='2026-10-26 10:00:00',
+                                        raw_data='[{"volume": 200, "pricing_category": "MARKETING"}]', relay_channel='CH-WA', unsplit=0)]
+        self.month_rows = partner_billed()
+        self.assertEqual(self.billing_for(['Relay Communication Manager'])['months'][2]['lines'],
+                         [{'category': 'MARKETING', 'messages': 200, 'rate': 0.0, 'amount': 0.0, 'rate_source': 'not_set'}])
+        self.assertNotIn('raw_data', self.month_rows[0])
+        self.month_rows = partner_billed()
+        with patch.object(billing, 'category_rates', return_value={'MARKETING': 0.86}):
+            result = self.billing_for(['Relay Communication Manager'])
+        self.assertEqual(result['months'][2]['lines'],
+                         [{'category': 'MARKETING', 'messages': 200, 'rate': 0.86, 'amount': 172.0, 'rate_source': 'set'}])
+        self.assertEqual(result['numbers'][0]['total']['amount'], 172.0)
+        self.assertEqual(result['currency'], 'INR', 'Set rates are in INR when Meta sends no currency')
 
     def test_the_bill_never_shows_meta_cost_or_the_service_charge_to_managers(self):
         def keys(value):

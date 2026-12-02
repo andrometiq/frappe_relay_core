@@ -313,9 +313,29 @@ def billed_rate(volume, meta_cost, margin):
     return round(meta_cost / volume * (1 + margin / 100), 4)
 
 
-def bill_line(category, volume, meta_cost, margin):
-    rate = billed_rate(volume, meta_cost, margin)
-    return {'category': category, 'messages': int(volume), 'rate': rate, 'amount': round(rate * volume, 2)}
+def has_meta_cost(raw_data):
+    """False only for a partner-billed row: Meta sent data points and none has a cost. A cost of 0 is a real cost."""
+    try:
+        points = json.loads(raw_data or 'null')
+    except ValueError:
+        return True
+    if not isinstance(points, list) or not points:
+        return True
+    return any(isinstance(point, dict) and 'cost' in point for point in points)
+
+
+def bill_line(category, volume, meta_cost, margin, rated=0, rate=None):
+    """Messages with a Meta cost bill at Meta's rate plus the margin. `rated` messages had no Meta cost and bill at the
+    set `rate` without the margin; free ones stay free without a rate. `rate_source` is present only for rated ones."""
+    meta_rate = billed_rate(volume, meta_cost, margin)
+    line = {'category': category, 'messages': int(volume + rated), 'rate': meta_rate, 'amount': round(meta_rate * volume, 2)}
+    if not rated or (rate is None and category == 'SERVICE'):
+        return line
+    if rate is None:
+        return dict(line, rate_source='not_set')
+    amount = round(meta_rate * volume + rate * rated, 2)
+    return dict(line, amount=amount, rate=round(amount / line['messages'], 4) if volume else rate,
+                rate_source='mixed' if volume else 'set')
 
 
 def statement(lines):
@@ -323,34 +343,50 @@ def statement(lines):
     return {'messages': sum(line['messages'] for line in lines), 'amount': round(sum(line['amount'] for line in lines), 2)}
 
 
-def month_bill(period, rows, margin):
+def month_bill(period, rows, margin, rates):
     grouped = {}
     for row in rows:
-        totals = grouped.setdefault(bill_category(row.category, row.pricing_type), [0, 0.0])
-        totals[0] += row.volume or 0
-        totals[1] += row.meta_cost or 0
-    lines = [bill_line(category, volume, cost, margin) for category, (volume, cost) in sorted(grouped.items(), key=lambda item: category_order(item[0]))]
+        totals = grouped.setdefault(bill_category(row.category, row.pricing_type), [0, 0.0, 0])
+        if row.get('has_meta_cost', True):
+            totals[0] += row.volume or 0
+            totals[1] += row.meta_cost or 0
+        else:
+            totals[2] += row.volume or 0
+    lines = [bill_line(category, volume, cost, margin, rated, rates.get(category))
+             for category, (volume, cost, rated) in sorted(grouped.items(), key=lambda item: category_order(item[0]))]
     return {'period': str(period), 'lines': lines, **statement(lines)}
+
+
+def year_source(sources):
+    """One rate source for a year line; None means every month used Meta's cost."""
+    if sources <= {'meta'}:
+        return None
+    if 'not_set' in sources:
+        return 'not_set'
+    return 'set' if sources == {'set'} else 'mixed'
 
 
 def year_lines(months):
     """Year totals per category; the rate is the year's average so that messages x rate matches the amount."""
     grouped = {}
     for line in (line for month in months for line in month['lines']):
-        totals = grouped.setdefault(line['category'], [0, 0.0])
+        totals = grouped.setdefault(line['category'], [0, 0.0, set()])
         totals[0] += line['messages']
         totals[1] += line['amount']
-    return [{'category': category, 'messages': volume, 'amount': round(amount, 2),
-             'rate': round(amount / volume, 4) if volume else 0.0}
-            for category, (volume, amount) in sorted(grouped.items(), key=lambda item: category_order(item[0]))]
+        totals[2].add(line.get('rate_source', 'meta'))
+    lines = []
+    for category, (volume, amount, sources) in sorted(grouped.items(), key=lambda item: category_order(item[0])):
+        line = {'category': category, 'messages': volume, 'amount': round(amount, 2), 'rate': round(amount / volume, 4) if volume else 0.0}
+        lines.append(dict(line, rate_source=source) if (source := year_source(sources)) else line)
+    return lines
 
 
-def summarise(year, rows, margin):
+def summarise(year, rows, margin, rates):
     """Twelve monthly bills and the year bill, with billed figures only."""
     by_month = {month: [] for month in range(1, 13)}
     for row in rows:
         by_month[frappe.utils.getdate(row.period).month].append(row)
-    months = [month_bill(date(year, month, 1), month_rows, margin) for month, month_rows in by_month.items()]
+    months = [month_bill(date(year, month, 1), month_rows, margin, rates) for month, month_rows in by_month.items()]
     lines = year_lines(months)
     return months, {'lines': lines, **statement(lines)}
 
@@ -396,45 +432,51 @@ def template_categories(account, names):
 
 
 def billing_rows(account, year):
-    return frappe.get_all(DOCTYPE, filters={'account': account, 'period': ['between', [date(year, 1, 1), date(year, 12, 31)]]},
+    rows = frappe.get_all(DOCTYPE, filters={'account': account, 'period': ['between', [date(year, 1, 1), date(year, 12, 31)]]},
                           fields=['period', 'category', 'pricing_type', 'volume', 'meta_cost', 'currency', 'fetched_at',
-                                  'relay_channel', 'unsplit'],
+                                  'relay_channel', 'unsplit', 'raw_data'],
                           order_by='period asc, category asc, pricing_type asc', limit_page_length=0)
+    for row in rows:
+        row.has_meta_cost = has_meta_cost(row.pop('raw_data', None))
+    return rows
 
 
 @frappe.whitelist(methods=['GET'])
 def get_billing(account, year):
     """The WhatsApp bill: messages, charge per message and amount per month and category, and template counts.
-    Meta cost and the service charge go only to System Managers, under 'internal'."""
+    Meta cost and the service charge go only to System Managers, under 'internal'. A line billed at a set rate
+    because Meta sent no cost has a `rate_source` of 'set', 'mixed' or 'not_set'."""
     require_access('Relay WhatsApp Billing Month')
     year, channels = valid_year(year), account_channels(account)
-    margin, all_rows = margin_percent(), billing_rows(account, year)
+    margin, rates, all_rows = margin_percent(), category_rates(), billing_rows(account, year)
     rows = [row for row in all_rows if not row.unsplit]
-    months, total = summarise(year, rows, margin)
+    months, total = summarise(year, rows, margin, rates)
     template_rows = template_counts(channels, year)
     category_of = template_categories(account, {row[0] for row in template_rows})
     templates = [{'template': name, 'category': category_of.get(name) or '', 'period': str(date(year, month, 1)),
                   'messages': count} for name, month, count in template_rows]
-    result = {'account': account, 'year': year, 'currency': next((row.currency for row in rows if row.currency), ''),
+    rated = any(not row.get('has_meta_cost', True) for row in rows)
+    currency = next((row.currency for row in rows if row.currency), 'INR' if rated else '')
+    result = {'account': account, 'year': year, 'currency': currency,
               'fetched_at': str(max(row.fetched_at for row in rows)) if rows else None,
-              'months': months, 'total': total, 'numbers': number_bills(channels, year, rows, margin),
+              'months': months, 'total': total, 'numbers': number_bills(channels, year, rows, margin, rates),
               'templates': templates}
     if can_configure():
         unsplit = [row for row in all_rows if row.unsplit]
-        unsplit_months, unsplit_total = summarise(year, unsplit, margin)
+        unsplit_months, unsplit_total = summarise(year, unsplit, margin, rates)
         result['internal'] = dict(internal_figures(rows, months, margin), unsplit={
             'months': unsplit_months, 'total': unsplit_total, 'meta_cost': round(sum(row.meta_cost or 0 for row in unsplit), 4)})
     return result
 
 
-def number_bills(channels, year, rows, margin):
+def number_bills(channels, year, rows, margin, rates):
     """One bill per WhatsApp number (Relay Account) with rows; the site bill is their total."""
     bills = []
     for channel in frappe.get_all('Relay Channel', filters={'name': ['in', channels]}, fields=CHANNEL_FIELDS,
                                   order_by='creation asc'):
         own = [row for row in rows if row.relay_channel == channel.name]
         if own:
-            months, total = summarise(year, own, margin)
+            months, total = summarise(year, own, margin, rates)
             bills.append({'channel': channel.name, 'label': channel.label or channel.name, 'address': channel.address or '',
                           'waba_id': channel.waba_id or '', 'months': months, 'total': total})
     return bills
