@@ -136,6 +136,24 @@ def existing_person(name, *, write=False):
     return person
 
 
+REASONS = {'create': 'Create contact', 'link': 'Add link', 'update': 'Add link to existing contact'}
+
+
+def create_person(row, channel):
+    """(Contact, 'create'), or (Contact, 'update') when a Contact rule names the Contact that has this identity."""
+    person, owner = contacts.inserted_or_existing(
+        lambda: contacts.new_person(row['label'], row['mobile'], email=row['email']))
+    if owner:
+        existing_person(owner, write=True)
+        return owner, 'update'
+    relay = contacts.ensure_relay(person)
+    if channel and row['mobile']:
+        from relay_core.contact_lifecycle import enroll
+        if not enroll(relay, channel, 'WhatsApp', row['mobile']):
+            raise RowProblem('This number has an existing channel binding. Review the contact.')
+    return person.name, 'create'
+
+
 def process(rows, region, *, apply=False, channel=None):
     results, owners, planned_links = [], {}, {}
     counts = dict(created=0, linked=0, skipped=0, errors=0)
@@ -161,21 +179,14 @@ def process(rows, region, *, apply=False, channel=None):
                     existing_person(owner, write=True)
                 elif not owner and not frappe.has_permission('Contact', 'create'):
                     raise PermissionError
-                status = 'link' if owner else 'create'
-                if apply:
-                    if not owner:
-                        person = contacts.new_person(row['label'], row['mobile'], email=row['email'])
-                        owner = person.name
-                        relay = contacts.ensure_relay(person)
-                        if channel and row['mobile']:
-                            from relay_core.contact_lifecycle import enroll
-                            if not enroll(relay, channel, 'WhatsApp', row['mobile']):
-                                raise RowProblem('This number has an existing channel binding. Review the contact.')
-                    if any(row['business']):
-                        contacts.add_link(owner, *row['business'])
+                status = 'link' if owner in planned_links else 'update' if owner else 'create'
+                if apply and not owner:
+                    owner, status = create_person(row, channel)
+                if apply and any(row['business']):
+                    contacts.add_link(owner, *row['business'])
                 owner = owner or -number
                 planned_links.setdefault(owner, set()).add(row['business'])
-                result.update(status=status, reason='Create contact' if status == 'create' else 'Add link')
+                result.update(status=status, reason=REASONS[status])
                 counts['created' if status == 'create' else 'linked'] += 1
             for key in keys:
                 owners[key] = owner

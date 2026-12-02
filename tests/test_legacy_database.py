@@ -106,7 +106,17 @@ class Identity(Case):
         importer.links = {'Shop': {'Other Customer'}, 'Old': {'Bound Customer'}}
         self.assertEqual(importer.phone_contact('919000000001', {'Bound Customer'}), 'Old')
         self.assertEqual(importer.phone_contact('919000000001', set()), 'Chat')
-        self.assertIsNone(importer.phone_contact('919000000009', set()))
+        with patch.object(legacy_database, 'contacts_by_phone', return_value={}) as lookup:
+            self.assertIsNone(importer.phone_contact('919000000009', set()))
+            self.assertIsNone(importer.phone_contact('919000000009', set()))
+        lookup.assert_called_once_with('919000000009')
+
+    def test_number_saved_on_a_contact_after_the_scan_reuses_that_contact(self):
+        importer = Importer()
+        importer.phones = {}
+        with patch.object(legacy_database, 'contacts_by_phone', return_value={'919000000009': ['Live']}):
+            self.assertEqual(importer.phone_contact('919000000009', set()), 'Live')
+        self.assertEqual(importer.phones, {'919000000009': ['Live']})
 
     def test_missing_customer_link_is_added_and_recorded_for_undo(self):
         importer = Importer()

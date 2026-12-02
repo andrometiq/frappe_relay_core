@@ -85,7 +85,7 @@ class ContactImportTests(TestCase):
     def test_existing_contact_gets_link_and_reimport_skips(self):
         person = self.create('Existing', '919876543210')
         rows = [(2, self.row())]
-        self.assertEqual(service.process(rows, 'IN')['rows'][0]['status'], 'link')
+        self.assertEqual(service.process(rows, 'IN')['rows'][0]['status'], 'update')
         self.assertEqual(service.process(rows, 'IN', apply=True)['counts']['linked'], 1)
         self.assertEqual(len(self.people), 1)
         self.assertEqual(person.links[0].link_name, 'LOCAL-1')
@@ -123,6 +123,21 @@ class ContactImportTests(TestCase):
                     self.assertEqual([call.args[0] for call in self.fake.get_all.call_args_list],
                                      ['Contact Email', 'Contact', 'Relay Contact Endpoint'])
 
+    def test_create_refused_for_an_existing_contact_adds_the_link_to_it(self):
+        person = self.create('Existing', '')
+        def refused(label, mobile, email=None):
+            error = ValueError('Already exists on Existing. Edit that contact and add the link.')
+            error.existing_contact = person.name
+            raise error
+        rows = [(2, self.row())]
+        with patch.object(service.contacts, 'new_person', side_effect=refused), patch('frappe.clear_last_message'):
+            result = service.process(rows, 'IN', apply=True)
+        self.assertEqual(result['rows'][0]['status'], 'update')
+        self.assertEqual(result['counts'], dict(created=0, linked=1, skipped=0, errors=0))
+        self.assertEqual(len(self.people), 1)
+        self.assertEqual(person.links[0].link_name, 'LOCAL-1')
+        self.fake.db.rollback.assert_called_with(save_point='relay_new_person')
+
     def test_distinct_identities_and_endpoint_owners_are_batched_and_conflicts_preserved(self):
         person = self.create('Local endpoint owner', '', '')
         def get_all(doctype, **kwargs):
@@ -136,7 +151,7 @@ class ContactImportTests(TestCase):
         rows = [(2, self.row(email='local@example.invalid')),
                 (3, self.row('9123456789', 'other@example.invalid'))]
         result = service.process(rows, 'IN')
-        self.assertEqual([row['status'] for row in result['rows']], ['link', 'create'])
+        self.assertEqual([row['status'] for row in result['rows']], ['update', 'create'])
         self.fake.db.sql.assert_called_once()
         self.assertEqual(len(self.fake.get_all.call_args_list), 4)
         self.assertEqual(self.fake.get_all.call_args_list[0].kwargs['filters']['email_id'],

@@ -408,7 +408,9 @@ class Importer:
     def candidates(self, endpoint):
         if self.phones is None:
             self.phones = contacts_by_phone()
-        return self.phones.get(endpoint, [])
+        if endpoint not in self.phones:  # A Contact that live traffic saved after the scan has the number.
+            self.phones[endpoint] = contacts_by_phone(endpoint).get(endpoint, [])
+        return self.phones[endpoint]
 
     def customer_links(self):
         if self.links is None:
