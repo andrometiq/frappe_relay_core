@@ -53,7 +53,8 @@ def whatsapp_channel(channel):
 
 @frappe.whitelist(methods=['POST'])
 def create(name, phone, channel, links=None):
-    """New Frappe Contact, Relay Contact and verified WhatsApp endpoint for one number."""
+    """New Frappe Contact, Relay Contact and verified WhatsApp endpoint for one number.
+    A number that one Contact already has gives {existing, display_name} instead, so the user opens that Contact."""
     require_access(manage=True)
     name, channel = display_name(name), whatsapp_channel(channel)
     from relay_core.identity import bindings, phone_number
@@ -63,13 +64,56 @@ def create(name, phone, channel, links=None):
     links = business_links(links or [])
     key = hashlib.sha256((channel.name + ':' + number).encode()).hexdigest()
     with locks.lock('relay-enroll:' + key, timeout=30):
+        owner = existing_owner(number)
+        if isinstance(owner, str):
+            return existing(owner)
         if any(bindings(channel.name, 'WhatsApp', number)):
             frappe.throw('This number already belongs to a contact', frappe.DuplicateEntryError)
-        person = new_person(name, number, links)
+        person, owner = inserted_or_existing(lambda: new_person(name, number, links))
+        if owner:
+            return existing(owner)
         relay = ensure_relay(person)
         from relay_core.contact_lifecycle import enroll
         endpoint = enroll(relay, channel.name, 'WhatsApp', number, locked=True)
     return {'contact': person.name, 'relay_contact': relay, 'endpoint': endpoint.name}
+
+
+def existing(contact):
+    return {'existing': contact, 'display_name': frappe.db.get_value('Contact', contact, 'full_name') or contact}
+
+
+MULTIPLE = object()
+
+
+def existing_owner(channel_value):
+    """The one Frappe Contact that already has this phone number or email address, None for no Contact,
+    or MULTIPLE when several Contacts have it."""
+    from relay_core.identity import canonical_endpoint, contacts_by_phone, phone_number
+    if '@' in channel_value:
+        email = canonical_endpoint('Email', channel_value)
+        owners = set(frappe.get_all('Contact Email', filters={'email_id': email, 'parenttype': 'Contact'}, pluck='parent')
+                     + frappe.get_all('Contact', filters={'email_id': email}, pluck='name')) if email else set()
+    else:
+        number = phone_number(channel_value)
+        owners = set(contacts_by_phone(number).get(number, [])) if number else set()
+    if len(owners) > 1:
+        return MULTIPLE
+    return next(iter(owners), None)
+
+
+def inserted_or_existing(insert):
+    """(new Contact, None), or (None, Contact name) when a Contact rule refuses the insert because that
+    Contact already has the phone number or email address (the error carries existing_contact)."""
+    frappe.db.savepoint('relay_new_person')
+    try:
+        return insert(), None
+    except Exception as exc:
+        owner = getattr(exc, 'existing_contact', None)
+        if not owner:
+            raise
+        frappe.db.rollback(save_point='relay_new_person')
+        frappe.clear_last_message()
+        return None, owner
 
 
 def new_person(name, number, links=(), *, ignore_permissions=False, email=None):
@@ -116,6 +160,7 @@ def set_links(contact, links):
     return summary(person.name)
 
 
+@frappe.whitelist(methods=['POST'])
 def add_link(contact, doctype, name):
     """Append through the existing link service, preserving inaccessible links."""
     document_name(contact)

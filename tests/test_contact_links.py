@@ -43,6 +43,7 @@ class ContactApiTests(unittest.TestCase):
         self.channel.channel, self.channel.enabled, self.channel.name = 'WhatsApp', 1, 'RELAY-CH-0000000001'
         self.enterContext(patch('relay_core.identity.bindings', return_value=iter(())))
         self.enterContext(patch('relay_core.identity.phone_number', return_value='919876543210'))
+        self.phones = self.enterContext(patch('relay_core.identity.contacts_by_phone', return_value={}))
 
     def create(self, links=None):
         return contacts.create('Ravi', '98765 43210', 'RELAY-CH-0000000001', links)
@@ -75,6 +76,42 @@ class ContactApiTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.create([{'doctype': 'ToDo', 'name': 'T1'}])
         self.assertEqual(self.inserted, [])
+
+    def test_create_for_a_number_of_one_contact_returns_that_contact(self):
+        self.phones.return_value = {'919876543210': ['Asha']}
+        self.fake.db.get_value.side_effect = lambda doctype, name, field: 'Asha Kumar' if (doctype, name) == ('Contact', 'Asha') else None
+        self.assertEqual(self.create([{'doctype': 'Customer', 'name': 'C1'}]), {'existing': 'Asha', 'display_name': 'Asha Kumar'})
+        self.phones.assert_called_once_with('919876543210')
+        self.assertEqual(self.inserted, [])
+
+    def test_create_for_a_number_of_several_contacts_creates_as_before(self):
+        self.phones.return_value = {'919876543210': ['Asha', 'Asha copy']}
+        self.assertEqual(self.create()['contact'], 'Contact-new')
+        self.assertEqual([row[0]['doctype'] for row in self.inserted], ['Contact', 'Relay Contact', 'Relay Contact Endpoint'])
+
+    def test_create_refused_by_a_contact_rule_returns_the_named_contact(self):
+        error = ValueError('Already exists on Asha. Edit that contact and add the link.')
+        error.existing_contact = 'Asha'
+        with patch.object(contacts, 'new_person', side_effect=error):
+            self.assertEqual(self.create(), {'existing': 'Asha', 'display_name': 'Asha'})
+        self.fake.db.rollback.assert_called_once_with(save_point='relay_new_person')
+        self.fake.clear_last_message.assert_called_once()
+        self.assertEqual(self.inserted, [])
+        with patch.object(contacts, 'new_person', side_effect=ValueError('Other rule')), self.assertRaisesRegex(ValueError, 'Other rule'):
+            self.create()
+
+    def test_existing_owner_reads_phones_and_emails(self):
+        self.assertIsNone(contacts.existing_owner('+919876543210'))
+        self.phones.return_value = {'919876543210': ['Asha'], '919000000000': ['Other']}
+        self.assertEqual(contacts.existing_owner('+919876543210'), 'Asha')
+        self.phones.return_value = {'919876543210': ['Asha', 'Ravi']}
+        self.assertIs(contacts.existing_owner('+919876543210'), contacts.MULTIPLE)
+        rows = {'Contact Email': ['Asha'], 'Contact': ['Asha']}
+        self.fake.get_all.side_effect = lambda doctype, filters, pluck: rows[doctype] if filters['email_id'] == 'asha@example.invalid' else []
+        self.assertEqual(contacts.existing_owner(' Asha@Example.invalid '), 'Asha')
+        rows['Contact'] = ['Ravi']
+        self.assertIs(contacts.existing_owner('asha@example.invalid'), contacts.MULTIPLE)
+        self.assertIsNone(contacts.existing_owner('other@example.invalid'))
 
     def test_set_links_replaces_readable_links_and_keeps_the_rest(self):
         person = self.fake.get_doc('Contact', 'P1')
