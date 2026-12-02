@@ -142,10 +142,46 @@ class EnrollmentTests(BoundaryTests):
         self.assertEqual(self.created[0].first_name, 'mala@example.invalid')
         self.assertEqual(self.created[0].email_ids, [{'email_id': 'mala@example.invalid', 'is_primary': 1}])
 
-    def test_known_mail_address_sibling_owner_or_group_stays_in_new_senders(self):
-        self.frappe.db.exists.side_effect = lambda dt, filters: dt == 'Contact Email'
+    def refuse_as(self, owner):
+        def insert(**kw):
+            error = ValueError('Already exists on ' + owner + '. Edit that contact and add the link.')
+            error.existing_contact = owner
+            raise error
+        self.frappe.clear_last_message = Mock()
+        original = self.get_doc
+        self.frappe.get_doc.side_effect = lambda values, name=None: (
+            Row(values, insert=insert) if isinstance(values, dict) and values['doctype'] == 'Contact' else original(values, name))
+
+    def test_contact_refused_for_a_known_number_reuses_the_named_contact(self):
+        self.identity.contacts_by_phone.return_value = {NUMBER: ['Person', 'Other']}
+        self.refuse_as('Person')
+        self.assertEqual(self.lifecycle.whatsapp_contact('WA', NUMBER, 'Sender'), 'Relay Contact-new')
+        self.assertEqual([(row.doctype, row.contact) for row in self.created], [('Relay Contact', 'Person')])
+        self.frappe.db.rollback.assert_called_once_with(save_point='relay_new_person')
+        self.frappe.clear_last_message.assert_called_once()
+
+    def test_other_contact_errors_still_raise(self):
+        self.frappe.get_doc.side_effect = lambda values, name=None: Row(values, insert=Mock(side_effect=KeyError('broken')))
+        with self.assertRaises(KeyError):
+            self.lifecycle.whatsapp_contact('WA', NUMBER)
+
+    def email_owners(self, *owners):
+        self.frappe.get_all.side_effect = lambda doctype, **kw: list(owners) if doctype == 'Contact Email' else []
+
+    def test_known_mail_address_of_one_contact_reuses_it(self):
+        self.email_owners('Person')
+        self.assertEqual(self.lifecycle.new_sender_contact('MAIL', 'Email', 'Known@Example.invalid'), 'Relay Contact-new')
+        self.assertEqual([(row.doctype, row.contact) for row in self.created], [('Relay Contact', 'Person')])
+        self.assertEqual([(row.endpoint, row.verified) for row in self.rows], [('known@example.invalid', 1)])
+
+    def test_mail_address_refused_for_a_known_contact_reuses_it(self):
+        self.refuse_as('Person')
+        self.lifecycle.new_sender_contact('MAIL', 'Email', 'new@example.invalid')
+        self.assertEqual([(row.doctype, row.contact) for row in self.created], [('Relay Contact', 'Person')])
+
+    def test_mail_address_of_several_contacts_sibling_owner_or_group_stays_in_new_senders(self):
+        self.email_owners('Person', 'Other')
         self.assertIsNone(self.lifecycle.new_sender_contact('MAIL', 'Email', 'known@example.invalid'))
-        self.frappe.db.exists.side_effect = None
         self.frappe.get_all.side_effect = [['TG', 'Other TG'], ['Owner']]
         self.assertIsNone(self.lifecycle.new_sender_contact('TG', 'Telegram', '5550001234'))
         self.frappe.get_all.side_effect = None

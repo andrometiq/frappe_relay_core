@@ -254,6 +254,24 @@ class RecipientTests(unittest.TestCase):
                 messaging_api.recipient('WA', NUMBER, 'Customer', 'Asha Stores')
 
 
+    def test_an_unknown_number_on_one_contact_links_and_enrolls_that_contact(self):
+        self.db.get_value.return_value = None
+        contacts = Mock(create=Mock(return_value={'existing': 'Contact Asha', 'display_name': 'Asha'}),
+                        ensure_relay=Mock(return_value='RELAY-CON-1'))
+        enroll = Mock(return_value=_dict(name='EP-1'))
+        with patch.dict('sys.modules', {'relay_core.contacts': contacts}), \
+                patch('relay_core.contact_lifecycle.enroll', enroll), patch.object(messaging_api.frappe, 'get_doc') as get_doc:
+            self.assertEqual(messaging_api.recipient('WA', NUMBER, 'Customer', 'Asha Stores'),
+                             ('Contact Asha', ('Customer', 'Asha Stores')))
+            get_doc.assert_called_once_with('Contact', 'Contact Asha')
+            contacts.add_link.assert_called_once_with('Contact Asha', 'Customer', 'Asha Stores')
+            enroll.assert_called_once_with('RELAY-CON-1', 'WA', 'WhatsApp', NUMBER)
+            self.db.commit.assert_called_once()
+            enroll.return_value = None
+            with self.assertRaisesRegex(frappe.ValidationError, 'another channel binding'):
+                messaging_api.recipient('WA', NUMBER, 'Customer', 'Asha Stores')
+
+
 class ChannelTests(unittest.TestCase):
     """An API send names its number, or leaves from the number the customer wrote to last."""
     def test_the_customer_number_is_found_across_channels_for_the_choice(self):

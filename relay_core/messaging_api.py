@@ -297,7 +297,14 @@ def new_contact(channel, destination, business_doctype, business_name):
     """A Contact for the number, linked to the business record, with a verified WhatsApp endpoint."""
     if not business_doctype or not business_name:
         frappe.throw('The number has no contact yet. Give business_doctype and business_name to create one')
-    from relay_core.contacts import create
+    from relay_core.contacts import add_link, create, ensure_relay
     person = create('+' + destination, destination, channel, [{'doctype': business_doctype, 'name': business_name}])
+    if 'existing' in person:  # The Contact that has the number gets the link and the endpoint.
+        from relay_core.contact_lifecycle import enroll
+        relay = ensure_relay(frappe.get_doc('Contact', person['existing']))
+        add_link(person['existing'], business_doctype, business_name)
+        if not enroll(relay, channel, 'WhatsApp', destination):
+            frappe.throw('This number has another channel binding. Review its contact')
+        person['contact'] = person['existing']
     frappe.db.commit()  # A parallel send of this number finds the endpoint instead of a second Contact.
     return person['contact']

@@ -67,8 +67,8 @@ def enroll(relay, channel, provider, value, *, locked=False):
 
 def whatsapp_contact(channel, number, profile_name=None, *, locked=False):
     """Enroll an authenticated private number, without overriding revoked or ambiguous bindings."""
-    from relay_core.identity import contacts_by_phone, phone_number
-    from relay_core.contacts import ensure_relay, new_person
+    from relay_core.identity import phone_number
+    from relay_core.contacts import ensure_relay, existing_owner, inserted_or_existing, new_person
     if not number.isdigit() or phone_number('+' + number) != number:
         return None
     # Serialize first messages across channels before finding/creating the Frappe Contact.
@@ -84,22 +84,21 @@ def whatsapp_contact(channel, number, profile_name=None, *, locked=False):
                 filters={'endpoint_key': ['in', keys], 'verified': 1}))
             if owners:  # Siblings must resolve through sibling_contact; ambiguous identities stay in triage.
                 return None
-            matches = contacts_by_phone(number).get(number, [])
-            if len(matches) == 1:
-                person = frappe.get_doc('Contact', matches[0])
-            else:
+            owner = existing_owner('+' + number)
+            if not isinstance(owner, str):  # Several Contacts with the number still get a new unlinked Contact.
                 label = ''.join(c for c in (profile_name or '') if ord(c) >= 32).strip()[:140] or number
-                person = new_person(label, number, ignore_permissions=True)
-            relay = ensure_relay(person)
+                person, owner = inserted_or_existing(lambda: new_person(label, number, ignore_permissions=True))
+            relay = ensure_relay(person if not owner else frappe.get_doc('Contact', owner))
             return relay if enroll(relay, channel, 'WhatsApp', number, locked=True) else None
 
 
 def new_sender_contact(channel, provider, endpoint, name=None):
-    """A new unlinked Contact for a first private Telegram chat or authenticated mail on this channel.
+    """The Contact of a first private Telegram chat or authenticated mail on this channel: the one Frappe Contact
+    that has the address, else a new unlinked Contact.
 
-    An address that a Frappe Contact already has stays in New senders: only a manager binds mail to a known
-    person. Revoked or ambiguous bindings, and identities owned on a sibling channel, are never overwritten."""
-    from relay_core.contacts import ensure_relay, new_person
+    An address that several Contacts have stays in New senders. Revoked or ambiguous bindings, and identities
+    owned on a sibling channel, are never overwritten."""
+    from relay_core.contacts import MULTIPLE, ensure_relay, existing_owner, inserted_or_existing, new_person
     try:
         value = normalize(provider, endpoint)
     except ValueError:
@@ -115,12 +114,14 @@ def new_sender_contact(channel, provider, endpoint, name=None):
         if frappe.get_all('Relay Contact Endpoint', limit_page_length=1, filters={
                 'endpoint_key': ['in', [endpoint_key(name, value) for name in siblings]], 'verified': 1}):
             return None
-        if provider == 'Email' and (frappe.db.exists('Contact Email', {'email_id': value})
-                                    or frappe.db.exists('Contact', {'email_id': value})):
+        owner = existing_owner(value) if provider == 'Email' else None
+        if owner is MULTIPLE:
             return None
-        label = ''.join(c for c in (name or '') if ord(c) >= 32).strip()[:140] or value
-        person = new_person(label, None, ignore_permissions=True, email=value if provider == 'Email' else None)
-        relay = ensure_relay(person)
+        if not owner:
+            label = ''.join(c for c in (name or '') if ord(c) >= 32).strip()[:140] or value
+            person, owner = inserted_or_existing(lambda: new_person(
+                label, None, ignore_permissions=True, email=value if provider == 'Email' else None))
+        relay = ensure_relay(person if not owner else frappe.get_doc('Contact', owner))
         return relay if enroll(relay, channel, provider, value, locked=True) else None
 
 

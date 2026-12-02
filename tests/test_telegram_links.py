@@ -132,5 +132,37 @@ class TelegramLinkTests(unittest.TestCase):
         self.assertEqual(self.cache.values, {})
 
 
+
+class OwnContactTests(unittest.TestCase):
+    """The signed-in user's Contact: the one with their user, else the one with their email, else a new one."""
+    def setUp(self):
+        from relay_core import contacts
+        self.fake = Mock(session=SimpleNamespace(user='alex@example.com'), cache=FakeCache())
+        self.fake.utils.get_fullname.return_value = 'Alex'
+        self.fake.get_doc.side_effect = lambda value, name=None: _dict(name=name) if name else Mock(insert=Mock(return_value=_dict(name='Contact-new')))
+        self.user_contact, self.owners = None, []
+        self.fake.db.get_value.side_effect = lambda doctype, filters, field, **kw: (
+            'alex@example.com' if doctype == 'User' else self.user_contact)
+        self.fake.get_all.side_effect = lambda doctype, filters, pluck: self.owners if doctype == 'Contact Email' else []
+        for module in (links, locks, contacts):
+            self.enterContext(patch.object(module, 'frappe', self.fake))
+        self.relay = self.enterContext(patch.object(contacts, 'ensure_relay', side_effect=lambda person: 'relay of ' + person.name))
+
+    def test_contact_of_the_user_then_of_the_email_then_a_new_one(self):
+        self.assertEqual(links.own_contact(), 'relay of Contact-new')
+        self.owners = ['Alex Contact']
+        self.assertEqual(links.own_contact(), 'relay of Alex Contact')
+        self.user_contact = 'User Contact'
+        self.assertEqual(links.own_contact(), 'relay of User Contact')
+
+    def test_email_of_several_contacts_creates_as_before_and_a_refusal_reuses_the_named_contact(self):
+        self.owners = ['A', 'B']
+        self.assertEqual(links.own_contact(), 'relay of Contact-new')
+        error = ValueError('Already exists on A. Edit that contact and add the link.')
+        error.existing_contact = 'A'
+        self.fake.get_doc.side_effect = lambda value, name=None: _dict(name=name) if name else Mock(insert=Mock(side_effect=error))
+        self.assertEqual(links.own_contact(), 'relay of A')
+        self.fake.db.rollback.assert_called_once_with(save_point='relay_new_person')
+
 if __name__ == '__main__':
     unittest.main()
