@@ -166,6 +166,15 @@ def candidates(contact):
     return sorted({(r.link_doctype,r.link_name) for r in rows if r.link_doctype in enabled and frappe.db.exists(r.link_doctype, r.link_name)})
 
 
+def has_business_links(contact):
+    """The Contact has a link of an enabled business type, or more than MAX_LINKS links of any type."""
+    person=frappe.db.get_value('Relay Contact',contact,'contact')
+    if not person:return False
+    enabled=set(frappe.get_all('Relay Contact Type',filters={'enabled':1},pluck='business_doctype'))
+    rows=frappe.get_all('Dynamic Link',filters={'parent':person,'parenttype':'Contact','parentfield':'links'},pluck='link_doctype',limit_page_length=MAX_LINKS+1)
+    return len(rows)>MAX_LINKS or any(row in enabled for row in rows)
+
+
 def primary(contact, links=None):
     """The marked link, or the only link. A primary whose Contact link is gone does not count."""
     if links is None: links = candidates(contact)

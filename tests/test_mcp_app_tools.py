@@ -143,6 +143,13 @@ class BridgeTests(AppToolCase):
         self.assertEqual(self.candidates.call_args.kwargs, {'without_business': True})
         self.assertEqual(self.context.call_args.kwargs, {'automation': False, 'user_without_business': True})
 
+    def test_a_context_without_a_business_or_linked_user_offers_no_tools(self):
+        user, _, scope = self.context.return_value
+        self.context.return_value = (user, (), dict(scope, business=[]))
+        self.contact_user.return_value = None
+        with self.assertRaisesRegex(bridge.Refused, '^Business identity is missing or ambiguous$'):
+            bridge.message_tools(MSG)
+
     def test_run_rechecks_approval_and_code_hash_and_passes_the_deadline(self):
         entry = bridge.message_tools(MSG)['acme.open_orders']
         self.assertEqual(bridge.run(entry, {'limit': 2}, 99.0)['limit'], 2)

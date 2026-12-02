@@ -146,7 +146,9 @@ class ToolRun:
     'avoid_when': 'the message is outgoing, or you look for another contact; app tools read only the sender\'s own data.',
     'returns': '{message, items: [{key, name, label, description, parameters (JSON schema)}]}; empty items when no skill '
                'offers an approved read tool. A tool runs as the User the site maps the sender to (linked_user of '
-               'messages_read_one), with its roles and User Permissions, or as before when there is none.',
+               'messages_read_one), with its roles and User Permissions, or as before when there is none. A sender with a linked '
+               'User but no business link also gets the tools; its context then has no business, so business reads '
+               'fail.',
     'errors': '"No enabled AI skill serves this message"; "Business identity is missing or ambiguous" and other sender '
               'scope problems; "Not found" or "Not permitted" for a message outside your chats.'})
 def app_tools_list(message):

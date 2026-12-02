@@ -29,6 +29,16 @@ class ActionPermissionTests(unittest.TestCase):
         self.assertFalse(access.action_permission(self.action))
         self.assertFalse(access.action_permission(self.action, user='other'))
 
+    def test_business_links_count_enabled_types_and_too_many_links(self):
+        self.fake.db.get_value = Mock(return_value='PERSON-1')
+        self.fake.get_all = Mock(side_effect=lambda doctype, **kw: ['Customer'] if doctype == 'Relay Contact Type' else self.links)
+        for links, expected in (([], False), (['Address'], False), (['Address', 'Customer'], True),
+                                (['Address'] * (access.MAX_LINKS + 1), True)):
+            self.links = links
+            self.assertEqual(access.has_business_links('CON-1'), expected, links)
+        self.fake.db.get_value.return_value = None
+        self.assertFalse(access.has_business_links('CON-1'))
+
     def test_ticket_access_uses_its_business_without_a_contact(self):
         ticket = _dict(doctype='Relay Ticket', business_doctype='Customer', business_name='C1')
         with patch.object(access, 'candidates', side_effect=AssertionError('a ticket has no contact')):

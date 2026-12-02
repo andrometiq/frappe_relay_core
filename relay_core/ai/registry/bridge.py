@@ -40,8 +40,12 @@ def message_tools(name: str) -> dict[str, OfferedTool]:
         except (ValueError, frappe.PermissionError, frappe.DoesNotExistError) as error:
             problems.append(str(error))
             continue
+        tool_user = linked_user(scope)
+        if not business and not tool_user:
+            problems.append('Business identity is missing or ambiguous')
+            continue
         context_of_skill = ToolContext(run=None, skill=skill, user=user, business=tuple(business), scope=scope,
-                                       channel=scope.get('provider', ''), tool_user=linked_user(scope))
+                                       channel=scope.get('provider', ''), tool_user=tool_user)
         for key, tool in offered(skill):
             if tool.kind == 'read' and not is_builtin(tool):
                 found.setdefault(key, OfferedTool(key, tool, context_of_skill))

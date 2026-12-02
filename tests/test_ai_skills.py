@@ -1191,6 +1191,7 @@ class ConversationIdentityTests(unittest.TestCase):
 
     def test_a_sender_without_a_business_is_accepted_only_with_a_linked_user_when_asked(self):
         self.access.reference = lambda doc: None
+        self.access.has_business_links = lambda contact: False
         with patch('relay_core.identity.contact_user', return_value='partner') as linked:
             with self.assertRaisesRegex(ValueError, 'Business identity'):
                 self.service.context(self.skill, self.message, automation=False)
@@ -1199,6 +1200,23 @@ class ConversationIdentityTests(unittest.TestCase):
         self.assertEqual((user, business, scope['business']), ('partner', (), []))
         linked.assert_called_once_with('CONTACT-1', 'WhatsApp', '15550000001')
         with patch('relay_core.identity.contact_user', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'Business identity'):
+                self.service.context(self.skill, self.message, automation=False, user_without_business=True)
+
+    def test_an_ambiguous_or_legacy_sender_is_refused_even_with_a_linked_user(self):
+        self.access.reference = lambda doc: None
+        self.access.has_business_links = lambda contact: True
+        with patch('relay_core.identity.contact_user', return_value='partner'):
+            with self.assertRaisesRegex(ValueError, 'Business identity'):
+                self.service.context(self.skill, self.message, automation=False, user_without_business=True)
+            self.access.has_business_links = lambda contact: False
+            with self.assertRaisesRegex(ValueError, 'Business identity'):
+                self.service.context(self.skill, Doc(self.message, legacy_triage=1), automation=False,
+                                     user_without_business=True)
+
+    def test_a_business_of_another_type_is_refused_even_when_a_user_without_business_is_allowed(self):
+        self.skill.business_doctype = 'Customer'
+        with patch('relay_core.identity.contact_user', return_value='partner'):
             with self.assertRaisesRegex(ValueError, 'Business identity'):
                 self.service.context(self.skill, self.message, automation=False, user_without_business=True)
 

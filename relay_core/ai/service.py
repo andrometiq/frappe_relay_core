@@ -40,15 +40,18 @@ def capability_hashes(skill):
 def context(skill, message, capabilities=None, *, automation=True, user_without_business=False):
     """(user, business, scope) of the authenticated sender of `message` for `skill`. automation=False leaves out the
     channel automation switch, for an agent that answers the chat itself; the scope then says so, so its rechecks
-    do the same. user_without_business=True accepts a sender without a business whose verified contact maps to a
-    linked User; business is then ()."""
+    do the same. user_without_business=True accepts a sender whose contact has no business link at all and whose
+    verified contact maps to a linked User; business is then (). An ambiguous business is still refused."""
     from relay_core.business_access import reference, candidates
     from relay_core.ai.skills import is_default
     business = reference(message) or ()
-    if business or not user_without_business:
-        if (not business or business not in candidates(message.relay_contact)
-                or business[0] != skill.business_doctype and not is_default(skill)):
-            raise ValueError('Business identity is missing or ambiguous')
+    no_business = False
+    if user_without_business and not business and not message.get('legacy_triage') and not message.get('business_doctype'):
+        from relay_core.business_access import has_business_links
+        no_business = not has_business_links(message.relay_contact)
+    if not no_business and (not business or business not in candidates(message.relay_contact)
+                            or business[0] != skill.business_doctype and not is_default(skill)):
+        raise ValueError('Business identity is missing or ambiguous')
     contact = frappe.get_doc('Relay Contact', message.relay_contact)
     person = frappe.get_doc('Contact', contact.contact)
     channel = frappe.get_doc('Relay Channel', message.channel)
@@ -62,7 +65,7 @@ def context(skill, message, capabilities=None, *, automation=True, user_without_
     from relay_core.identity import authenticated_sender, contact_user
     from relay_core.automation.provenance import context_of, conversation_key
     sender = authenticated_sender(message, channel)
-    if not business and not contact_user(message.relay_contact, sender['provider'], sender['endpoint']):
+    if no_business and not contact_user(message.relay_contact, sender['provider'], sender['endpoint']):
         raise ValueError('Business identity is missing or ambiguous')
     conversation = conversation_key(message.channel, message.sender_endpoint, context_of(message))
     if message.get('conversation_key') != conversation or not channel.get('company') and is_company_scoped(skill):

@@ -181,7 +181,7 @@ List the site's app tools you may call for the sender of one incoming message: t
 
 - **Use when:** a customer asks about their own business data (orders, balance, stock) and you answer that chat.
 - **Do not use when:** the message is outgoing, or you look for another contact; app tools read only the sender's own data.
-- **Returns:** {message, items: [{key, name, label, description, parameters (JSON schema)}]}; empty items when no skill offers an approved read tool. A tool runs as the User the site maps the sender to (linked_user of messages_read_one), with its roles and User Permissions, or as before when there is none.
+- **Returns:** {message, items: [{key, name, label, description, parameters (JSON schema)}]}; empty items when no skill offers an approved read tool. A tool runs as the User the site maps the sender to (linked_user of messages_read_one), with its roles and User Permissions, or as before when there is none. A sender with a linked User but no business link also gets the tools; its context then has no business, so business reads fail.
 - **Common errors:** "No enabled AI skill serves this message"; "Business identity is missing or ambiguous" and other sender scope problems; "Not found" or "Not permitted" for a message outside your chats.
 - **Arguments:** `message`
 
