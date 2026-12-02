@@ -212,6 +212,19 @@ class OfferedToolTests(unittest.TestCase):
         self.rows['acme.open_orders'] = dict(self.rows['acme.open_orders'], kind='tool')
         self.assertEqual(tools.contracts(self.skill), [self.rows['erpnext.customer_ledger']])
 
+    def test_a_skill_selects_at_most_24_tools(self):
+        from relay_core.ai import tools
+        for count, outcome in ((24, None), (25, 'at most 24')):
+            self.skill.allowed_tools = json.dumps([{'capability': f'pack.read_{index}'} for index in range(count)])
+            with self.subTest(count=count):
+                if outcome:
+                    with self.assertRaisesRegex(ValueError, outcome):
+                        tools.contracts(self.skill)
+                else:
+                    self.rows.update({f'pack.read_{index}': dict(kind='tool') for index in range(count)})
+                    self.approved.update(self.rows)
+                    self.assertEqual(tools.contracts(self.skill), [])
+
     def test_a_read_pack_of_staff_notes_stops_the_skill(self):
         from relay_core.ai import tools
         self.rows['erpnext.customer_ledger'] = dict(kind='read', business_doctype='Customer', doctype='Relay Internal Comment')

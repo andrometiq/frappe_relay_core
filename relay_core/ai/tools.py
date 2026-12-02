@@ -8,6 +8,8 @@ import frappe
 STAFF_ONLY = frozenset({'Relay Internal Comment', 'Comment', 'Communication', 'ToDo', 'Version', 'Relay Ticket',
                         'Relay Ticket Message', 'Relay Automation Run', 'Relay Flow Action'})
 
+MAX_ALLOWED_TOOLS = 24
+
 
 def check_customer_doctype(doctype: str) -> None:
     """Refuse a customer read of a staff-only DocType."""
@@ -30,8 +32,8 @@ def as_user(user):
 def contracts(skill):
     """The skill's approved read manifests for its business type; selected code tools are skipped here."""
     rows = json.loads(skill.allowed_tools or '[]')
-    if not isinstance(rows, list) or len(rows) > 12:
-        raise ValueError('Choose at most 12 read capabilities')
+    if not isinstance(rows, list) or len(rows) > MAX_ALLOWED_TOOLS:
+        raise ValueError(f'Choose at most {MAX_ALLOWED_TOOLS} read capabilities')
     if any(not isinstance(row, dict) or set(row) != {'capability'} or not isinstance(row['capability'], str)
            for row in rows):
         raise ValueError('Each read reference names one capability')

@@ -6,6 +6,7 @@ Skills need the switch, as their screen does. Writes need write access to the re
 import json
 from functools import wraps
 
+from relay_core.ai.tools import MAX_ALLOWED_TOOLS
 from relay_core.mcp_tools.registry import CONFIRM, CURSOR, FLAG, NAME_FIELD, READ, WRITE, ToolError, obj, tool
 from relay_core.permissions import permitted_document, require_access
 
@@ -39,7 +40,7 @@ SKILL_VALUES = obj({
     'execution_policy': {'type': 'string', 'enum': ['Ticket only', 'Execute']},
     'max_tool_calls': {'type': 'integer', 'minimum': 1, 'maximum': 6, 'description': 'Tool calls per reply; 4 by default.'},
     'memory_enabled': FLAG,
-    'allowed_tools': {'type': 'array', 'maxItems': 12, 'items': obj({'capability': NAME_FIELD}, ('capability',)),
+    'allowed_tools': {'type': 'array', 'maxItems': MAX_ALLOWED_TOOLS, 'items': obj({'capability': NAME_FIELD}, ('capability',)),
                       'description': 'Read capabilities from skills_options kind report.'},
     'allowed_actions': {'type': 'array', 'maxItems': 4, 'items': obj({'action': NAME_FIELD, 'doctype': NAME_FIELD,
                                                                       'fields': {'type': 'array', 'items': NAME_FIELD, 'maxItems': 20}},

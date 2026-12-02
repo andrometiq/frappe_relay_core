@@ -29,7 +29,7 @@ Enabled AI skills handle incoming text on WhatsApp, Telegram and email. Each ski
 | Control | Behavior |
 | --- | --- |
 | Tools | Only configured `get_doc` and `get_list` read contracts are allowed. The server fixes business filters and readable fields. Model arguments can only narrow that scope. |
-| Limits | At most 12 read tools, 20 selected fields per tool and 20 returned rows per list read. |
+| Limits | At most 24 read tools, 20 selected fields per tool and 20 returned rows per list read. |
 | Delivery | Replies use the durable action journal. Core rechecks permissions and read evidence before delivery. |
 | Handoff | An explicit request for a person or a decision/authorization failure creates or reuses one assigned ticket for the conversation, business and automation generation. |
 | Pause | Handoff pauses contact automation. Paused messages do not create another AI reply or ticket. |
