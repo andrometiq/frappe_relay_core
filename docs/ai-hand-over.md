@@ -12,9 +12,9 @@ Relay finds the skill the same way Relay AI does: the enabled skills of the mess
 
 ## Request
 
-- One background job per message (job id `relay-ai-hand-over:<message_id>`) calls frappe_tools `hand_over(<skill AI Model>, "relay", body)`. frappe_tools posts to `<Base URL>/relay` with `Content-Type: application/json`.
+- One background job per message on the `short` queue (job id `relay-ai-hand-over:<message_id>`), queued right after the message commits, calls frappe_tools `hand_over(<skill AI Model>, "relay", body)`. frappe_tools posts to `<Base URL>/relay` with `Content-Type: application/json`.
 - `X-Hub-Signature-256: sha256=<hex HMAC-SHA256(secret, raw body)>` (same scheme as GitHub webhooks). The secret is the account's shared secret in frappe_tools.
-- `X-Relay-Delivery: <message_id>`. The agent dedupes on it, because a replay of the inbound drain can post a message again.
+- `X-Relay-Delivery: <message_id>`. Relay posts a message at most once: the job that takes the message keeps a claim for 2 days, and a retried or second job of that message does not post. The inbound drain queues the job again only when no job took the message. The agent can still dedupe on this header.
 - Timeout 10 s. 2xx = accepted; redirects are not followed. On a timeout, connection error or non-2xx answer Relay writes one Error Log (`Relay AI hand-over failed`) and does not try again. Retries and chats left unanswered are the agent's job.
 - The job checks the message again before it posts: a chat staff took over in the meantime is not sent.
 
@@ -37,7 +37,12 @@ Relay finds the skill the same way Relay AI does: the enabled skills of the mess
   "business": {"doctype": "Customer", "doctype_label": "Customer", "name": "CUST-0001"},
   "timestamp": "2026-11-25T10:50:52Z",
   "selection_id": "size-m",
-  "selection_type": "button_reply | list_reply | template_button"
+  "selection_type": "button_reply | list_reply | template_button",
+  "relay_channel": "RELAY-CH-0001",
+  "media": {"id": "provider media id", "mime_type": "image/jpeg", "filename": "photo.jpg", "file_size": 12345},
+  "caption": "caption of a picture, video or document, or empty",
+  "sender_endpoint": "919876543210",
+  "linked_user": {"name": "user@example.com", "full_name": "User Name"}
 }
 ```
 
@@ -46,7 +51,8 @@ Relay finds the skill the same way Relay AI does: the enabled skills of the mess
 - Relay does not send group chats (WhatsApp group, Telegram group, supergroup or channel), outgoing messages, imported history, system events, opt-out or opt-in keyword messages (STOP, START), or automatic email (auto-submitted or unauthenticated). Reactions and status updates are not new messages, so they are never sent. When Automation test contacts (`automation_test_contacts`) is set, Relay sends only the messages of those contacts.
 - A voice note goes at once; Relay never waits for its own transcript. When Relay already has one, `transcript` holds it (and `text` too); else `transcript` is empty and the agent transcribes the audio itself.
 - `contact_name` is empty when the display name is a phone number or contains an email address.
-- No phone numbers, emails or secrets in the body. Media bytes are not sent. The agent sees a picture through the Relay MCP `messages_media_read` with the default format (an MCP image block), and reads a voice note's audio with `format: base64` (at most 3.75 MB).
+- The body carries what the agent would otherwise read with `messages_read_one` before it acts, so the agent does not need that read. `relay_channel` is the Relay Channel id. `media` is the media details Relay recorded (ids, `mime_type`, `filename`, `file_size`, `width`, `height`, `duration`, `voice`), or null when the message has no media. `sender_endpoint` is the sender as Relay recorded it (the same value as `messages_read_one` `sender_endpoint`: a WhatsApp number, a Telegram user id or an email address). `linked_user` is the User the site maps the verified sender to (the same value as `messages_read_one` `linked_user`), or null. Older agents ignore these fields; the other fields do not change.
+- No secrets in the body. Media bytes are not sent. The agent sees a picture through the Relay MCP `messages_media_read` with the default format (an MCP image block), and reads a voice note's audio with `format: base64` (at most 3.75 MB).
 - `selection_id` and `selection_type` are present only when the customer tapped a reply button, a list row or a template quick reply button. `selection_id` is the `id` the choice had in `chat_send_choices` (or the template button payload), and `text` is the choice title. Older messages without a stored type send `interactive`.
 - The agent reads a document's text with the Relay MCP `messages_document_read`, which also returns the fields of a location or contact card message.
 - `business` is the business record linked to this message (Relay links it on receipt), or null when the message has none.

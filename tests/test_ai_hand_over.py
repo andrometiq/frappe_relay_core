@@ -9,6 +9,7 @@ from relay_core.ai import hand_over
 from relay_core.automation import queue, service
 
 HAS_STAFF_REPLY = hand_over.has_staff_reply
+NEW_FIELDS = ('relay_channel', 'media', 'caption', 'sender_endpoint', 'linked_user')
 AGENT = _dict(name='Agent skill', mode='Automatic', ai_model='Agent Model', run_as_user='agent@relay.test')
 
 
@@ -18,10 +19,27 @@ def message(**values):
                   'creation': datetime(2026, 11, 25, 16, 20, 52), **values})
 
 
+class FakeCache(dict):
+    """The Redis calls of the hand-over claim, kept in a dict; make_key adds the site prefix as Frappe does."""
+
+    def make_key(self, key):
+        return 'site|' + key
+
+    def exists(self, key):
+        return int(self.make_key(key) in self)
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self:
+            return None
+        self[key] = value
+        return True
+
+
 def fake_frappe():
     fake = Mock()
     fake.db.get_value.side_effect = lambda doctype, name, field=None, **kwargs: (0, 3) if doctype == 'Relay Contact' else None
-    fake.cache.hget.return_value = None
+    fake.cache = FakeCache()
+    fake.cache.hget = Mock(return_value=None)
     fake.get_all.return_value = []
     fake.local.site = 'relay.test'
     return fake
@@ -39,6 +57,8 @@ class HandOverTests(unittest.TestCase):
         self.skills = self.enterContext(patch('relay_core.ai.matching.candidates', return_value=[AGENT]))
         self.agents = self.enterContext(patch.object(conversation, 'is_conversation_agent',
                                                      side_effect=lambda model: model == 'Agent Model'))
+        self.sender = self.enterContext(patch('relay_core.identity.sender_user',
+                                              return_value={'channel': 'WhatsApp', 'linked_user': None}))
 
     def test_payload_has_the_contract_shape_and_no_contact_details(self):
         values = {('Relay Contact', 'display_name'): '+91 98765 43210', ('Relay Channel', 'channel'): 'WhatsApp'}
@@ -48,7 +68,7 @@ class HandOverTests(unittest.TestCase):
         with patch.object(hand_over, 'get_system_timezone', return_value='Asia/Kolkata'), \
              patch('relay_core.business_types.type_label', return_value='Retailer'):
             body = hand_over.payload(doc)
-        self.assertEqual(body, {'version': 1, 'site': 'relay.test', 'message_id': doc.name, 'chat': doc.relay_contact,
+        self.assertEqual({key: body[key] for key in body if key not in NEW_FIELDS}, {'version': 1, 'site': 'relay.test', 'message_id': doc.name, 'chat': doc.relay_contact,
                                 'contact': doc.relay_contact, 'contact_name': '', 'channel': 'WhatsApp',
                                 'text': 'Where is my order?', 'transcript': '', 'transcript_status': '',
                                 'message_type': 'image', 'has_media': True,
@@ -120,16 +140,57 @@ class HandOverTests(unittest.TestCase):
         self.assertIs(hand_over.agent_skill(message()), AGENT)
         self.frappe.get_all.assert_not_called()  # Relay AI's candidates win when the message has a business record.
 
-    def test_hook_enqueues_one_deduplicated_job_after_commit(self):
+    def test_payload_carries_what_the_agent_read_with_messages_read_one(self):
+        values = {('Relay Contact', 'display_name'): 'Asha', ('Relay Channel', 'channel'): 'WhatsApp'}
+        self.frappe.db.get_value.side_effect = lambda doctype, name, field: values[(doctype, field)]
+        self.sender.return_value = {'channel': 'WhatsApp', 'linked_user': {'name': 'asha@relay.test', 'full_name': 'Asha'}}
+        media = {'id': 'm1', 'mime_type': 'image/jpeg', 'filename': 'bill.jpg', 'file_size': 2048}
+        doc = message(message_type='image', sender_endpoint='919876543210',
+                      message_data=json.dumps({'kind': 'image', 'media': media, 'caption': 'My bill'}))
+        with patch.object(hand_over, 'get_system_timezone', return_value='UTC'):
+            body = hand_over.payload(doc)
+        self.assertEqual({key: body[key] for key in NEW_FIELDS},
+                         {'relay_channel': 'RELAY-CH-1', 'media': media, 'caption': 'My bill', 'sender_endpoint': '919876543210',
+                          'linked_user': {'name': 'asha@relay.test', 'full_name': 'Asha'}})
+        self.sender.assert_called_once_with(doc.name)
+        self.sender.return_value = {'channel': 'WhatsApp', 'linked_user': None}
+        with patch.object(hand_over, 'get_system_timezone', return_value='UTC'):
+            body = hand_over.payload(message())
+        self.assertEqual((body['media'], body['caption'], body['sender_endpoint'], body['linked_user']), (None, '', '', None))
+
+    def test_insert_queues_one_short_job_only_after_commit(self):
+        self.frappe.db.after_commit = Mock()
+        hand_over.on_message(message(), 'after_insert')
+        self.frappe.enqueue.assert_not_called()  # No Redis or policy read while the message inserts.
+        self.frappe.db.after_commit.add.assert_called_once()
+        self.frappe.db.after_commit.add.call_args.args[0]()
+        self.frappe.enqueue.assert_called_once_with(
+            'relay_core.ai.hand_over.deliver', message='RELAY-MSG-0000000001', queue='short', timeout=30,
+            job_id='relay-ai-hand-over:RELAY-MSG-0000000001', deduplicate=True)
+        self.frappe.db.after_commit.reset_mock()
+        for doc in (message(direction='Outgoing'), message(legacy_source='old'), message(message_type='reaction')):
+            hand_over.on_message(doc, 'after_insert')
+        self.frappe.db.after_commit.add.assert_not_called()
+
+    def test_a_message_goes_in_one_job_not_two(self):
+        self.frappe.db.after_commit = Mock()
+        hand_over.on_message(message(), 'after_insert')
+        self.frappe.db.after_commit.add.call_args.args[0]()
+        sent = self.deliver()
+        hand_over.on_message(message())  # The inbound drain reaches the message after its job ran.
+        self.frappe.enqueue.assert_called_once()
+        sent.assert_called_once()
+
+    def test_the_drain_queues_the_job_when_the_commit_time_enqueue_was_lost(self):
         hand_over.on_message(message())
         self.frappe.enqueue.assert_called_once_with(
-            'relay_core.ai.hand_over.deliver', message='RELAY-MSG-0000000001', queue='default', timeout=30,
-            job_id='relay-ai-hand-over:RELAY-MSG-0000000001', deduplicate=True, enqueue_after_commit=True)
-        self.frappe.enqueue.reset_mock()
-        hand_over.on_message(message(direction='Outgoing'))
-        self.skills.return_value = []
-        hand_over.on_message(message())
-        self.frappe.enqueue.assert_not_called()
+            'relay_core.ai.hand_over.deliver', message='RELAY-MSG-0000000001', queue='short', timeout=30,
+            job_id='relay-ai-hand-over:RELAY-MSG-0000000001', deduplicate=True)
+
+    def test_a_retried_or_second_job_never_posts_the_message_twice(self):
+        self.deliver().assert_called_once()
+        self.deliver().assert_not_called()
+        self.assertEqual(list(self.frappe.cache), ['site|relay-ai-hand-over-claim:RELAY-MSG-0000000001'])
 
     def test_hook_logs_instead_of_raising_into_inbound_work(self):
         self.frappe.enqueue.side_effect = ConnectionError
@@ -140,8 +201,6 @@ class HandOverTests(unittest.TestCase):
         contact = {'paused': 1, 'generation': 4}
         self.frappe.db.get_value.side_effect = lambda doctype, name, field=None, **kwargs: (contact['paused'], contact['generation'])
         self.assertFalse(hand_over.handles(message()))
-        hand_over.on_message(message())
-        self.frappe.enqueue.assert_not_called()
         # A pause made by an active MCP claim (the agent's own claim during its turn) is not a takeover.
         claim = {'user': 'agent@relay.test', 'until': 2e9, 'paused_generation': 4}
         self.frappe.cache.hget.return_value = json.dumps(claim)

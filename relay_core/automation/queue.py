@@ -25,7 +25,7 @@ HANDLERS = (
     'relay_core.voice_transcripts.on_message',
     'relay_core.automation.service.on_message',
     'relay_core.email_preferences.on_message',
-    # Last, so a voice note's transcript state is committed before the hand-over reads it.
+    # Queues the agent hand-over only when its after-commit job never ran.
     'relay_core.ai.hand_over.on_message',
 )
 

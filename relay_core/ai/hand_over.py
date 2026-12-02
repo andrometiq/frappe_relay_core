@@ -1,22 +1,26 @@
 """Relay AI hand-over: a new customer message goes to the Live Relay AI skill whose AI Model is a conversation agent.
 
 frappe_tools holds the agent's endpoint, secret and model (AI Provider Account and AI Model). The agent answers the
-whole chat through the Relay MCP as its own Relay AI Agent user. Relay hands each message over once, in a background job;
-retries and unanswered chats are the agent's job. A voice note goes at once, with Relay's transcript when it has one."""
+whole chat through the Relay MCP as its own Relay AI Agent user. Relay hands each message over at most once, in one short
+job queued right after the message commits; retries and unanswered chats are the agent's job. A voice note goes at once,
+with Relay's transcript when it has one."""
 import json
 import re
 import time
 from datetime import UTC
+from functools import partial
 from zoneinfo import ZoneInfo
 
 import frappe
 from frappe.utils import add_to_date, get_datetime, get_system_timezone, now_datetime
 
 from relay_core import ai_features, features
-from relay_core.automation.queue import QUEUE, after_message_commit
 
 ROUTE = 'relay'
+QUEUE = 'short'
 TIMEOUT = 10
+CLAIM = 'relay-ai-hand-over-claim:'  # Set by the job that hands the message over.
+CLAIM_SECONDS = 2 * 24 * 60 * 60
 SKIPPED_KINDS = ('system', 'reaction')
 GROUP_CHAT_TYPES = ('group', 'supergroup', 'channel')
 CONTACT_DETAIL = re.compile(r'@|^[\d\s()+.-]+$')
@@ -47,9 +51,14 @@ def default_skills(doc):
     return [frappe.get_doc('Relay AI Skill', name) for name in names]
 
 
+def is_customer_turn(doc) -> bool:
+    """A new customer message an agent may answer; it reads only the document."""
+    return not doc.get('legacy_source') and doc.direction == 'Incoming' and doc.get('message_type') not in SKIPPED_KINDS
+
+
 def agent_skill(doc):
     """The skill whose agent, not the Relay automation, answers this message; None leaves it to Relay."""
-    if doc.get('legacy_source') or doc.direction != 'Incoming' or doc.get('message_type') in SKIPPED_KINDS:
+    if not is_customer_turn(doc):
         return None
     if not ai_features.is_enabled() or not features.is_automation_allowed(doc.relay_contact):
         return None  # While automation is limited to test contacts, only those contacts go to an agent.
@@ -142,15 +151,24 @@ def job_id(message: str) -> str:
     return 'relay-ai-hand-over:' + message
 
 
-@after_message_commit
 def on_message(doc, method=None):
-    """Runs in the inbound drain. A hand-over problem must never stop the other inbound work."""
+    """after_insert queues the hand-over job right after the message commits, with no read during the insert. In the
+    inbound drain it queues the job again only when no job took the message, such as when Redis failed at commit."""
+    if method == 'after_insert':
+        if is_customer_turn(doc):
+            frappe.db.after_commit.add(partial(enqueue, doc.name))
+        return
+    if not frappe.cache.exists(CLAIM + doc.name):
+        enqueue(doc.name)
+
+
+def enqueue(message: str) -> None:
+    """Queue the message's one hand-over job. A hand-over problem must never stop the other inbound work."""
     try:
-        if handles(doc):
-            frappe.enqueue('relay_core.ai.hand_over.deliver', message=doc.name, queue=QUEUE, timeout=TIMEOUT + 20,
-                           job_id=job_id(doc.name), deduplicate=True, enqueue_after_commit=True)
+        frappe.enqueue('relay_core.ai.hand_over.deliver', message=message, queue=QUEUE, timeout=TIMEOUT + 20,
+                       job_id=job_id(message), deduplicate=True)
     except Exception:
-        frappe.log_error(title='Relay AI hand-over enqueue failed', message=f'Message {doc.name} was not handed over.')
+        frappe.log_error(title='Relay AI hand-over enqueue failed', message=f'Message {message} was not handed over.')
 
 
 def utc_stamp(value) -> str:
@@ -179,7 +197,10 @@ def business(doc) -> dict | None:
 
 
 def payload(doc) -> dict:
-    """The contract body. It carries no phone number, email address or secret."""
+    """The contract body, signed for the agent. It carries no secret. Beside the version 1 fields it carries what the
+    agent would read with messages_read_one: the media details, the caption, the Relay channel, the sender endpoint
+    Relay recorded and the User the site maps the verified sender to."""
+    from relay_core.identity import sender_user
     name = frappe.db.get_value('Relay Contact', doc.relay_contact, 'display_name') or ''
     data = message_data(doc)
     return {'version': 1, 'site': frappe.local.site, 'message_id': doc.name, 'chat': doc.relay_contact,
@@ -188,12 +209,16 @@ def payload(doc) -> dict:
             'text': doc.get('transcript') or doc.get('content') or '', 'transcript': doc.get('transcript') or '',
             'transcript_status': doc.get('transcript_status') or '', 'message_type': doc.get('message_type') or 'text',
             'has_media': bool(data.get('media')), 'business': business(doc),
-            'timestamp': utc_stamp(doc.get('sent_at') or doc.creation), **selection(data)}
+            'timestamp': utc_stamp(doc.get('sent_at') or doc.creation), **selection(data),
+            'relay_channel': doc.channel, 'media': data.get('media'), 'caption': data.get('caption') or '',
+            'sender_endpoint': doc.get('sender_endpoint') or '', 'linked_user': sender_user(doc.name)['linked_user']}
 
 
 def deliver(message: str) -> None:
-    """The background job: hand the message to its skill's agent once. A refusal is logged, never retried."""
+    """The background job: hand the message to its skill's agent at most once. A refusal is logged, never retried."""
     from frappe_tools.ai.conversation import HandOverError, hand_over
+    if not frappe.cache.set(frappe.cache.make_key(CLAIM + message), '1', nx=True, ex=CLAIM_SECONDS):
+        return  # Another job of this message ran: a retried or second job never posts it twice.
     doc = frappe.get_doc('Relay Message', message)
     skill = agent_skill(doc)
     if not skill:
