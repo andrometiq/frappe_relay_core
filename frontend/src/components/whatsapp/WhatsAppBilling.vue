@@ -4,7 +4,7 @@ import { Button, Dropdown, ErrorMessage, FeatherIcon } from '@relay/ui'
 import { coreApi } from '../../services/coreApi'
 import { useTask } from '../../composables/useTask'
 import {
-  categoryColor, chartBars, formatCount, formatFetched, formatMoney, formatRate, monthName, monthOptions, numberBills, statementLines, summaryCards,
+  categoryColor, chartBars, formatCount, formatFetched, formatMoney, formatRate, hasMissingRate, monthName, monthOptions, numberBills, statementLines, summaryCards,
   templateRows, yearOptions, yearRows,
 } from '../../services/billing'
 import LoadingRows from '../LoadingRows.vue'
@@ -40,6 +40,8 @@ const yearly = computed(() => yearRows(data.value?.months))
 const bars = computed(() => chartBars(yearly.value))
 const templates = computed(() => templateRows(data.value?.templates, view.value === 'month' ? month.value : ''))
 const updated = computed(() => formatFetched(data.value?.fetched_at))
+const rateMissing = computed(() => hasMissingRate(statement.value))
+const rateText = line => line.free ? 'Free' : line.rateMissing ? 'Rate not set' : formatRate(line.rate, currency.value)
 
 async function load() {
   if (!props.account) return
@@ -72,6 +74,8 @@ onMounted(() => run(load))
     <p v-if="!account" class="billing-empty">Set the Hub account in Settings to see WhatsApp billing.</p>
     <LoadingRows v-else-if="!loaded && busy" label="Loading billing…" :count="4" />
     <template v-else-if="loaded">
+      <p v-if="rateMissing" role="alert" class="billing-warning">Meta sends no cost for some messages and no rate is set for their category, so they are not in the amount.
+        <a v-if="capabilities.configure" href="#/settings?tab=billing">Set the rates in Settings.</a><template v-else>Ask a System Manager to set the rates in Settings.</template></p>
       <p v-if="bills.length > 1" class="billing-sub">{{ bills.length }} WhatsApp numbers · {{ periodLabel }}</p>
       <div class="billing-cards">
         <div v-for="card in cards" :key="card.label" class="workflow-card billing-stat" :class="{ 'is-accent': card.accent }">
@@ -94,7 +98,7 @@ onMounted(() => run(load))
               <tr v-for="line in bill.lines" :key="line.category">
                 <th scope="row"><span class="billing-category"><i :style="{ background: categoryColor(line.category) }" />{{ line.label }}</span></th>
                 <td class="num">{{ formatCount(line.messages) }}</td>
-                <td class="num" :class="{ 'is-free': line.free }">{{ line.free ? 'Free' : formatRate(line.rate, currency) }}</td><td class="num">{{ money(line.amount) }}</td>
+                <td class="num" :class="{ 'is-free': line.free, 'is-missing': line.rateMissing }">{{ rateText(line) }}<small v-if="line.setRate" class="billing-rate-source">Set rate</small></td><td class="num">{{ money(line.amount) }}</td>
               </tr>
             </tbody>
             <tfoot><tr><th scope="row">Total</th><td class="num">{{ formatCount(bill.statement.messages) }}</td><td class="num" /><td class="num">{{ money(bill.statement.amount) }}</td></tr></tfoot>
@@ -111,7 +115,7 @@ onMounted(() => run(load))
             <tbody>
               <tr v-for="line in lines" :key="line.category">
                 <th scope="row">{{ line.label }}</th><td class="num">{{ formatCount(line.messages) }}</td>
-                <td class="num">{{ line.free ? 'Free' : formatRate(line.rate, currency) }}</td><td class="num">{{ money(line.amount) }}</td>
+                <td class="num" :class="{ 'is-missing': line.rateMissing }">{{ rateText(line) }}<small v-if="line.setRate" class="billing-rate-source">Set rate</small></td><td class="num">{{ money(line.amount) }}</td>
               </tr>
             </tbody>
             <tfoot><tr><th scope="row">Total</th><td class="num">{{ formatCount(statement.messages) }}</td><td class="num" /><td class="num">{{ money(statement.amount) }}</td></tr></tfoot>
@@ -198,6 +202,10 @@ onMounted(() => run(load))
 .billing-category { display:inline-flex; align-items:center; gap:8px; }
 .billing-category i { display:inline-block; width:8px; height:8px; border-radius:2px; }
 .billing-table .is-free { color:var(--relay-green); font-weight:600; }
+.billing-table .is-missing { color:var(--relay-warning-ink); font-weight:600; }
+.billing-rate-source { display:block; font-size:11px; color:var(--relay-ink-3); }
+.billing-warning { padding:10px 12px; border-radius:8px; font-size:13px; color:var(--relay-warning-ink); background:var(--relay-warning-bg); }
+.billing-warning a { text-decoration:underline; }
 .billing-panel { gap:12px !important; padding:16px !important; min-width:0; }
 .billing-panel h3 { font-size:14px; }
 .billing-chart { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); align-items:end; gap:8px; height:160px; }

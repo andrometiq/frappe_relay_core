@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  categoryColor, categoryLabel, chartBars, formatCount, numberBills, formatFetched, formatMoney, formatRate, monthName, monthOptions, statementLines, summaryCards, templateRows,
+  categoryColor, categoryLabel, chartBars, formatCount, hasMissingRate, numberBills, formatFetched, formatMoney, formatRate, monthName, monthOptions, statementLines, summaryCards, templateRows,
   yearOptions, yearRows,
 } from '../src/services/billing.js'
 
@@ -44,6 +44,19 @@ test('statement lines name categories and mark free messages', () => {
   assert.deepEqual(lines.map(line => [line.label, line.free]), [['Utility', false], ['Authentication', false], ['Service replies', true]])
   assert.equal(categoryLabel('MARKETING_LITE'), 'Marketing lite')
   assert.deepEqual(statementLines(undefined), [])
+})
+
+test('lines billed at a set rate are marked and a missing rate is flagged', () => {
+  const partner = { lines: [{ category: 'MARKETING', messages: 100, rate: 0.86, amount: 86, rate_source: 'set' },
+    { category: 'UTILITY', messages: 40, rate: 0, amount: 0, rate_source: 'not_set' },
+    { category: 'SERVICE', messages: 10, rate: 0.01, amount: 0.1, rate_source: 'set' }] }
+  assert.deepEqual(statementLines(partner.lines).map(line => [line.setRate, line.rateMissing, line.free]),
+    [[true, false, false], [false, true, false], [true, false, false]])
+  assert.deepEqual(statementLines(march.lines).map(line => line.setRate), [false, false, false])
+  assert.equal(hasMissingRate(partner), true)
+  assert.equal(hasMissingRate(march), false)
+  assert.equal(hasMissingRate(undefined), false)
+  assert.equal(summaryCards(partner, 'March 2026', 1, 'INR')[1].value, '0', 'Service replies with a rate are not free')
 })
 
 test('summary cards read like a phone bill and never show Meta cost or the service charge', () => {

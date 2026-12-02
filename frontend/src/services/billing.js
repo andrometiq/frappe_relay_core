@@ -55,8 +55,17 @@ export function yearOptions(today = new Date()) {
   return [0, 1, 2, 3].map(offset => String(year - offset))
 }
 
+// Service replies are free unless a rate is set for them.
+const isFree = line => line.category === 'SERVICE' && !Number(line.rate)
+
+// rate_source marks a line billed at the rate set in Settings because Meta sent no cost; without it the rate is Meta's.
 export function statementLines(lines) {
-  return (lines || []).map(line => ({ ...line, label: categoryLabel(line.category), free: line.category === 'SERVICE' }))
+  return (lines || []).map(line => ({ ...line, label: categoryLabel(line.category), free: isFree(line),
+    rateMissing: line.rate_source === 'not_set', setRate: ['set', 'mixed'].includes(line.rate_source) }))
+}
+
+export function hasMissingRate(statement) {
+  return (statement?.lines || []).some(line => line.rate_source === 'not_set')
 }
 
 const CATEGORY_COLORS = { MARKETING: '#8a5cf6', UTILITY: '#0f6cbd', AUTHENTICATION: '#c2410c', SERVICE: 'var(--relay-green)' }
@@ -68,7 +77,7 @@ export function categoryColor(category) {
 // The bill summary like a phone bill: messages, free replies, paid messages and the amount to pay.
 export function summaryCards(statement, periodLabel, numberCount, currency) {
   const lines = statement?.lines || []
-  const free = lines.filter(line => line.category === 'SERVICE').reduce((sum, line) => sum + line.messages, 0)
+  const free = lines.filter(isFree).reduce((sum, line) => sum + line.messages, 0)
   const messages = statement?.messages || 0
   return [
     { label: 'Messages', value: formatCount(messages), note: numberCount > 1 ? `All ${numberCount} numbers` : 'All WhatsApp messages' },

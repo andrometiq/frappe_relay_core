@@ -16,6 +16,7 @@ import { channelEnabled } from '../services/enabledChannels'
 import { settingsSections, settingsTab } from '../services/settingsSections'
 import { setupRoute } from '../services/onboarding'
 import { whatsappRoute } from '../services/navigation'
+import { categoryLabel } from '../services/billing'
 import { routeTab } from '../useViewRoute'
 import TelegramAccounts from './telegram/TelegramAccounts.vue'
 import EmailAccounts from './email/EmailAccounts.vue'
@@ -26,6 +27,7 @@ const config = ref({}), channel = ref(null), types = ref([]), loaded = ref(false
 const token = ref(''), callbackSecret = ref(''), setupCode = ref(''), askCode = ref(false)
 const disconnecting = ref(false)
 const margin = ref(''), marginError = ref(''), marginNotice = ref('')
+const rateCategories = ref([]), rates = ref({}), ratesNotice = ref('')
 const { busy, error, notice, run } = useTask()
 const requested = ref(routeTab(location.hash, 'overview'))
 const tab = computed(() => settingsTab(settingsSections(capabilities.value), requested.value))
@@ -41,10 +43,16 @@ async function save() {
   await coreApi('settings.save_connection', { url: config.value.url, account: config.value.account, token: token.value, callback_secret: callbackSecret.value }, true)
   identity.value = null; await refreshIdentity(); token.value = ''; callbackSecret.value = ''; notice.value = 'Connection saved and checked.'; toast('Saved'); await load()
 }
+const showRates = result => { rateCategories.value = result.categories; rates.value = Object.fromEntries(result.categories.map(category => [category, category in result.rates ? String(result.rates[category]) : ''])) }
 async function loadMargin() {
   marginError.value = ''
-  try { margin.value = String((await coreApi('billing.get_margin')).margin_percent) }
+  try { const [saved, savedRates] = await Promise.all([coreApi('billing.get_margin'), coreApi('billing.get_category_rates')]); margin.value = String(saved.margin_percent); showRates(savedRates) }
   catch (e) { marginError.value = e.message }
+}
+async function saveRates() {
+  ratesNotice.value = ''
+  showRates(await coreApi('billing.save_category_rates', { rates: JSON.stringify(rates.value) }, true))
+  ratesNotice.value = 'Rates saved.'; toast('Saved')
 }
 async function saveMargin() {
   marginNotice.value = ''
@@ -154,6 +162,14 @@ watch(() => capabilities.value?.configure, configure => { if (configure) loadMar
               <div class="settings-fields-grid"><FormControl label="Service charge (%)" type="number" min="0" max="1000" step="0.01" v-model="margin" :disabled="busy" /></div>
               <div><Button type="submit" label="Save service charge" variant="solid" :disabled="busy || margin === ''" /></div>
               <p v-if="marginNotice" role="status" class="workspace-success">{{ marginNotice }}</p>
+            </div>
+          </form>
+          <form v-if="rateCategories.length" class="settings-card" @submit.prevent="run(saveRates)">
+            <header><div><h3>Rates per category</h3><p>Charge per message when Meta sends no cost, as for a number billed through a partner. The service charge is not added. Leave a rate blank to show "Rate not set" on the Billing page; service replies stay free without a rate.</p></div></header>
+            <div class="settings-card-body">
+              <div class="settings-fields-grid"><FormControl v-for="category in rateCategories" :key="category" :label="categoryLabel(category) + ' (₹ per message)'" type="number" min="0" max="100" step="0.0001" v-model="rates[category]" :disabled="busy" /></div>
+              <div><Button type="submit" label="Save rates" variant="solid" :disabled="busy" /></div>
+              <p v-if="ratesNotice" role="status" class="workspace-success">{{ ratesNotice }}</p>
             </div>
           </form>
           <section class="settings-card"><a class="settings-row" :href="whatsappRoute('billing')"><span class="settings-row-text"><b>Billing and usage</b><small>Messages sent, rates and monthly totals</small></span><FeatherIcon name="chevron-right" :size="16" /></a></section>
