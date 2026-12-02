@@ -247,7 +247,7 @@ class RecipientTests(unittest.TestCase):
         with patch.dict('sys.modules', {'relay_core.contacts': Mock(create=create)}):
             self.assertEqual(messaging_api.recipient('WA', NUMBER, 'Customer', 'Asha Stores'),
                              ('Contact New', ('Customer', 'Asha Stores')))
-            create.assert_called_once_with('+' + NUMBER, NUMBER, 'WA', [{'doctype': 'Customer', 'name': 'Asha Stores'}])
+            create.assert_called_once_with('+' + NUMBER, '+' + NUMBER, 'WA', [{'doctype': 'Customer', 'name': 'Asha Stores'}])
             self.db.commit.assert_called_once()
             create.side_effect = frappe.PermissionError('Not permitted')
             with self.assertRaises(frappe.PermissionError):  # Only managers create contacts.
@@ -255,7 +255,9 @@ class RecipientTests(unittest.TestCase):
 
 
     def test_an_unknown_number_on_one_contact_links_and_enrolls_that_contact(self):
-        self.db.get_value.return_value = None
+        mobile = {'mobile_no': '+' + NUMBER}
+        self.db.get_value.side_effect = lambda doctype, filters, fields=None, as_dict=False: (
+            _dict(mobile_no=mobile['mobile_no'], phone='') if doctype == 'Contact' else None)
         contacts = Mock(create=Mock(return_value={'existing': 'Contact Asha', 'display_name': 'Asha'}),
                         ensure_relay=Mock(return_value='RELAY-CON-1'))
         enroll = Mock(return_value=_dict(name='EP-1'))
@@ -267,9 +269,19 @@ class RecipientTests(unittest.TestCase):
             contacts.add_link.assert_called_once_with('Contact Asha', 'Customer', 'Asha Stores')
             enroll.assert_called_once_with('RELAY-CON-1', 'WA', 'WhatsApp', NUMBER)
             self.db.commit.assert_called_once()
+
+            contacts.add_link.reset_mock()
             enroll.return_value = None
             with self.assertRaisesRegex(frappe.ValidationError, 'another channel binding'):
                 messaging_api.recipient('WA', NUMBER, 'Customer', 'Asha Stores')
+            contacts.add_link.assert_not_called()  # A refused enrollment leaves no business link.
+
+            enroll.reset_mock()
+            mobile['mobile_no'] = '+919000000000'  # The number is only a secondary phone row.
+            with self.assertRaisesRegex(frappe.ValidationError, 'not the main mobile number'):
+                messaging_api.recipient('WA', NUMBER, 'Customer', 'Asha Stores')
+            enroll.assert_not_called()
+            contacts.add_link.assert_not_called()
 
 
 class ChannelTests(unittest.TestCase):
