@@ -35,19 +35,25 @@ def link_contact(contact, channel=None):
 
 def own_contact():
     """The Relay Contact of the Frappe Contact that belongs to the session user, else of the one Contact with the
-    user's email address, made on first use."""
-    from relay_core.contacts import ensure_relay, existing_owner, inserted_or_existing
+    user's email address that belongs to no other user, made on first use."""
+    from relay_core.contacts import ensure_relay, inserted_or_existing
     user = frappe.session.user
     with locks.lock('relay-own-contact:' + user, timeout=30):
-        email = frappe.db.get_value('User', user, 'email')
         name = frappe.db.get_value('Contact', {'user': user}, 'name', order_by='creation asc')
-        owner = name or (existing_owner(email) if email else None)
-        if isinstance(owner, str):
-            return ensure_relay(frappe.get_doc('Contact', owner))
-        person, owner = inserted_or_existing(lambda: frappe.get_doc({'doctype': 'Contact',
-            'first_name': frappe.utils.get_fullname(user), 'user': user,
-            'email_ids': [{'email_id': email, 'is_primary': 1}] if email else []}).insert(ignore_permissions=True))
-        return ensure_relay(person or frappe.get_doc('Contact', owner))
+        if name:
+            return ensure_relay(frappe.get_doc('Contact', name))
+        email = frappe.db.get_value('User', user, 'email')
+
+        def new(email):
+            return frappe.get_doc({'doctype': 'Contact', 'first_name': frappe.utils.get_fullname(user), 'user': user,
+                'email_ids': [{'email_id': email, 'is_primary': 1}] if email else []}).insert(ignore_permissions=True)
+        person, owner = inserted_or_existing(lambda: new(email), email)
+        if owner and frappe.db.get_value('Contact', owner, 'user') not in (None, '', user):
+            person = new(None)  # Another user's Contact has the address: never bind this user to it.
+        elif owner:
+            frappe.db.set_value('Contact', owner, 'user', user)
+            person = frappe.get_doc('Contact', owner)
+        return ensure_relay(person)
 
 
 def new_link(contact, channel=None):

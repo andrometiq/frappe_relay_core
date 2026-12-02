@@ -140,9 +140,9 @@ class OwnContactTests(unittest.TestCase):
         self.fake = Mock(session=SimpleNamespace(user='alex@example.com'), cache=FakeCache())
         self.fake.utils.get_fullname.return_value = 'Alex'
         self.fake.get_doc.side_effect = lambda value, name=None: _dict(name=name) if name else Mock(insert=Mock(return_value=_dict(name='Contact-new')))
-        self.user_contact, self.owners = None, []
+        self.user_contact, self.owners, self.owner_user = None, [], None
         self.fake.db.get_value.side_effect = lambda doctype, filters, field, **kw: (
-            'alex@example.com' if doctype == 'User' else self.user_contact)
+            'alex@example.com' if doctype == 'User' else self.owner_user if field == 'user' else self.user_contact)
         self.fake.get_all.side_effect = lambda doctype, filters, pluck: self.owners if doctype == 'Contact Email' else []
         for module in (links, locks, contacts):
             self.enterContext(patch.object(module, 'frappe', self.fake))
@@ -152,6 +152,7 @@ class OwnContactTests(unittest.TestCase):
         self.assertEqual(links.own_contact(), 'relay of Contact-new')
         self.owners = ['Alex Contact']
         self.assertEqual(links.own_contact(), 'relay of Alex Contact')
+        self.fake.db.set_value.assert_called_once_with('Contact', 'Alex Contact', 'user', 'alex@example.com')
         self.user_contact = 'User Contact'
         self.assertEqual(links.own_contact(), 'relay of User Contact')
 
@@ -163,6 +164,15 @@ class OwnContactTests(unittest.TestCase):
         self.fake.get_doc.side_effect = lambda value, name=None: _dict(name=name) if name else Mock(insert=Mock(side_effect=error))
         self.assertEqual(links.own_contact(), 'relay of A')
         self.fake.db.rollback.assert_called_once_with(save_point='relay_new_person')
+
+    def test_email_on_another_users_contact_gives_a_new_contact_without_the_email(self):
+        self.owners, self.owner_user = ['Bob Contact'], 'bob@example.com'
+        new = []
+        self.fake.get_doc.side_effect = lambda value, name=None: _dict(name=name) if name else Mock(
+            insert=Mock(side_effect=lambda **kw: new.append(value) or _dict(name='Contact-new')))
+        self.assertEqual(links.own_contact(), 'relay of Contact-new')
+        self.assertEqual([(doc['user'], doc['email_ids']) for doc in new], [('alex@example.com', [])])
+        self.fake.db.set_value.assert_not_called()
 
 if __name__ == '__main__':
     unittest.main()
