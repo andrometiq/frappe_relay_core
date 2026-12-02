@@ -284,6 +284,8 @@ Who: Manager and System Manager.
 
 Pick Month or Year and a period. The cards show all messages, free replies (inside 24 hours), paid messages and the amount to pay. The amount includes the service charge that a System Manager sets in Settings. Each number has a statement, and "By template" shows the cost per template.
 
+Meta sends no cost for a WhatsApp account that a partner bills (a BSP). For those messages, Relay uses the rate per category that a System Manager sets in Settings > Billing. The amount is the rate × the number of messages. Relay does not add the service charge to a set rate. The statement shows "Set rate" under these rates. If a category has no rate, the line shows "Rate not set", the amount leaves out those messages, and a warning shows above the bill. Service replies stay free until you set a rate for them. Messages with a cost from Meta, also a cost of 0, use Meta's cost and the service charge as before.
+
 #### Account
 
 Shows each WhatsApp number of this site: its connection state, whether Meta sends its messages to Relay, the last message from Meta, the verified name, the quality rating and the messaging limit. The page updates by itself when a number changes. A System Manager also sets up each number here. See [5.12 Set up WhatsApp from Relay Core](#512-set-up-whatsapp-from-relay-core). Managers see the same page without the controls.
@@ -391,6 +393,7 @@ Hub connection:
 | --- | --- |
 | Enable AI features | Shows or hides the AI skills, summaries, translations and AI controls. Off by default. The knowledge base and AI events stay. |
 | WhatsApp billing: Service charge (%) | Added to Meta's price on the Billing page. |
+| WhatsApp billing: Rates per category | Charge per message in ₹ for Marketing, Utility, Authentication and Service replies. Used only when Meta sends no cost. Use 0 to 100 with at most 4 decimals; leave blank for "Rate not set". Only a System Manager can change it. API: `relay_core.billing.get_category_rates` and `save_category_rates`. |
 | Channel readiness | The numbers the Hub gave to this site and whether each is enabled. |
 | Disconnect from Relay Hub | Ends this site's link to the Hub after you confirm. See [5.12](#512-set-up-whatsapp-from-relay-core). |
 | WhatsApp numbers | Opens WhatsApp > Account, where a System Manager sets up each number. |
