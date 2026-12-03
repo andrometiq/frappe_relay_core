@@ -12,6 +12,8 @@ READ, WRITE, SEND = 'R', 'W', 'S'
 SAFETY = {READ: 'read', WRITE: 'internal write', SEND: 'customer send or live change'}
 DOC_PARTS = (('use_when', 'Use when'), ('avoid_when', 'Do not use when'), ('returns', 'Returns'), ('errors', 'Common errors'))
 NAME = re.compile(r'^[a-z]+(_[a-z]+)+$')
+# A Relay Template Manager calls these without a Relay writer role.
+TEMPLATE_TOOLS = frozenset({'templates_create', 'templates_update', 'templates_delete', 'templates_media_upload'})
 GENERIC_ERROR = 'Relay could not complete this request. For a send, retry with the same request_key; it never sends twice.'
 
 STRING = {'type': 'string', 'maxLength': 4096}
@@ -105,12 +107,14 @@ def listed() -> list[Tool]:
 
 
 def callable_tools() -> list[Tool]:
-    """The listed tools the session user may call: a user without a Relay writer role sees only read tools, and a
-    scoped agent only its scope's tools."""
+    """The listed tools the session user may call: a user without a Relay writer role sees only read tools and,
+    as a Relay Template Manager, the template tools; a scoped agent sees only its scope's tools."""
     from relay_core.mcp_tools.scope import is_tool_allowed
-    from relay_core.permissions import can_write
+    from relay_core.permissions import can_write, is_template_manager
     writer = can_write()
-    return [entry for entry in listed() if (writer or entry.safety == READ) and is_tool_allowed(entry.name)]
+    template_tools = TEMPLATE_TOOLS if not writer and is_template_manager() else frozenset()
+    return [entry for entry in listed() if is_tool_allowed(entry.name) and (
+        writer or entry.safety == READ or entry.name in template_tools)]
 
 
 def find(name) -> Tool | None:
@@ -202,8 +206,8 @@ def call(name, arguments) -> dict:
         require(entry.name, arguments)
         if entry.safety == READ:
             return result(entry.handler(**arguments))
-        from relay_core.permissions import can_write
-        if not can_write():
+        from relay_core.permissions import can_write, is_template_manager
+        if not can_write() and not (entry.name in TEMPLATE_TOOLS and is_template_manager()):
             raise FrappePermissionError('Your Relay role can only read')
         from relay_core.mcp_tools.coordination import run
         return result(run(entry, arguments))

@@ -4,7 +4,10 @@ import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from relay_core.permissions import AI_ADMIN, AI_AGENT, MANAGER, TEAM_USER, USER, HUB_SERVICE, READ_ONLY, SCOPED_AGENT
+
+from relay_core import whatsapp
+from relay_core.permissions import (AI_ADMIN, AI_AGENT, MANAGER, TEAM_USER, TEMPLATE_MANAGER, USER, HUB_SERVICE, READ_ONLY,
+                                    SCOPED_AGENT)
 
 DOCTYPES = Path('relay_core/relay_core/doctype')
 LETTERS = {'read': 'r', 'write': 'w', 'create': 'c', 'delete': 'd'}
@@ -150,7 +153,7 @@ class AccessTests(unittest.TestCase):
         with patch.dict(sys.modules, frappe=fake):
             permissions.install_roles()
         self.assertEqual([(row['role_name'], row['desk_access']) for row in created],
-                         [(USER, 1), (TEAM_USER, 1), (HUB_SERVICE, 0), (AI_AGENT, 1), (AI_ADMIN, 1), (READ_ONLY, 0),
+                         [(USER, 1), (TEAM_USER, 1), (HUB_SERVICE, 0), (AI_AGENT, 1), (AI_ADMIN, 1), (TEMPLATE_MANAGER, 1), (READ_ONLY, 0),
                           (SCOPED_AGENT, 0)])
 
     def test_the_ai_admin_role_adds_only_the_ai_admin_right(self):
@@ -167,6 +170,35 @@ class AccessTests(unittest.TestCase):
         for roles, allowed in (([USER, AI_AGENT], False), ([USER], False), ([MANAGER], True), (['System Manager'], True)):
             with patch.dict(sys.modules, frappe=fake_frappe(roles)):
                 self.assertEqual(permissions.can_admin_ai(), allowed, roles)
+
+
+class TemplateManagerTests(unittest.TestCase):
+    """Relay Template Manager adds template create, update, delete and media upload, and nothing else."""
+
+    def prepare(self, roles, operation):
+        fake = fake_frappe(roles)
+        with patch.dict(sys.modules, frappe=fake), patch.object(whatsapp, 'frappe', fake):
+            return whatsapp.prepare(operation, {'name': 'order_ready', 'components': []})
+
+    def test_it_changes_templates_where_a_relay_user_cannot(self):
+        for operation in whatsapp.MANAGE:
+            for roles in ([USER, TEMPLATE_MANAGER], [READ_ONLY, TEMPLATE_MANAGER], [MANAGER], [USER, AI_AGENT]):
+                self.assertEqual(self.prepare(roles, operation)['operation'], operation)
+            for roles in ([USER], [READ_ONLY]):
+                with self.assertRaises(PermissionError, msg=(roles, operation)):
+                    self.prepare(roles, operation)
+
+    def test_it_grants_no_other_right(self):
+        from relay_core import permissions
+        self.assertFalse({TEMPLATE_MANAGER} & (permissions.ALL_RECORDS_ROLES | permissions.ALL_TEAMS_ROLES
+                                               | permissions.WRITE_ROLES))
+        self.assertTrue(all(TEMPLATE_MANAGER not in rights for rights in PERMS.values()))
+        with patch.dict(sys.modules, frappe=fake_frappe([READ_ONLY, TEMPLATE_MANAGER])):
+            self.assertEqual((permissions.can_write(), permissions.can_manage(), permissions.can_admin_ai()),
+                             (False, False, False))
+            for args, kwargs in ((('Relay Campaign', 'write'), {}), ((), {'manage': True}), ((), {'configure': True})):
+                with self.assertRaises(PermissionError, msg=(args, kwargs)):
+                    permissions.require_access(*args, **kwargs)
 
 
 def read_everything(roles, **extra):
@@ -212,10 +244,10 @@ class ReadOnlyTests(unittest.TestCase):
             with patch.dict(sys.modules, frappe=read_everything(roles)), self.assertRaises(PermissionError, msg=roles):
                 permissions.require_access('Relay Campaign')
 
-    def gate(self, roles, method, http='POST', user='bot@example.com', user_type='Website User'):
+    def gate(self, roles, method, http='POST', user='bot@example.com', user_type='Website User', form=None):
         from relay_core import permissions
         fake = fake_frappe(roles, user=user, request=types.SimpleNamespace(method=http),
-                           get_cached_value=lambda doctype, name, field: user_type)
+                           get_cached_value=lambda doctype, name, field: user_type, form_dict=dict(form or {}))
         import frappe.auth
         with patch.dict(sys.modules, {'frappe': fake, 'frappe.auth': frappe.auth}), \
                 patch.object(permissions, 'called_method', return_value=method):
@@ -239,6 +271,19 @@ class ReadOnlyTests(unittest.TestCase):
         self.gate([READ_ONLY], '')
         self.gate([], 'relay_core.inbound.receive', user='Guest')
         self.gate([USER], 'relay_core.messaging_api.send_text')
+
+    def test_a_template_manager_passes_the_gate_only_for_template_changes(self):
+        for operation in ('templates.create', 'templates.update', 'templates.delete', 'templates.media_upload'):
+            self.gate([READ_ONLY, TEMPLATE_MANAGER], 'relay_core.whatsapp.execute', form={'operation': operation})
+            with self.assertRaises(PermissionError, msg=operation):
+                self.gate([READ_ONLY], 'relay_core.whatsapp.execute', form={'operation': operation})
+        self.gate([READ_ONLY, TEMPLATE_MANAGER], 'relay_core.template_media.upload')
+        for method, form in (('relay_core.whatsapp.execute', {'operation': 'templates.send'}),
+                             ('relay_core.whatsapp.execute', {'operation': 'messages.send'}),
+                             ('relay_core.whatsapp.execute', {}), ('relay_core.messaging.send', {}),
+                             ('relay_core.settings.save_connection', {}), ('relay_core.campaigns.create', {})):
+            with self.assertRaises(PermissionError, msg=(method, form)):
+                self.gate([READ_ONLY, TEMPLATE_MANAGER], method, form=form)
 
     def test_called_method_follows_frappe_api_routes(self):
         from werkzeug.test import EnvironBuilder

@@ -4,7 +4,7 @@ import frappe
 from relay_core.business_access import document_name, business_document
 from relay_core.settings import is_same_site, value as connection_value
 from relay_core.hub import HubClient, HubError
-from relay_core.permissions import require_access, require_business_assignment, can_manage
+from relay_core.permissions import can_manage, is_template_manager, require_access, require_business_assignment
 
 READ = {'account.profile','account.metadata','capabilities','templates.list'}
 MANAGE = {'templates.media_upload','templates.delete','templates.create','templates.update'}
@@ -61,7 +61,8 @@ def international_phone_buttons(components):
 def prepare(operation, arguments=None, contact=None, business_doctype=None, business_name=None):
     if not isinstance(operation,str) or operation not in READ | MANAGE | SEND | UPLOAD:frappe.throw('Unsupported WhatsApp operation')
     if operation in MANAGE:
-        require_access('Relay WhatsApp Template', 'write')
+        if not is_template_manager():
+            require_access('Relay WhatsApp Template', 'write')
     elif operation in UPLOAD:
         require_access('Relay Campaign', 'write')
     else:

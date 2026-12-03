@@ -20,7 +20,7 @@ class WhatsAppTests(unittest.TestCase):
         with patch.dict(sys.modules,frappe=self.f):spec.loader.exec_module(self.api)
         self.api.business_document=lambda dt,name: self.f.get_doc(dt,name)
         self.f.get_all=self.f.get_list
-        self.api.require_business_assignment=Mock();self.api.connection_value=lambda key:'';self.api.require_access=Mock();self.api.can_manage=lambda:'Relay Communication Manager' in self.f.get_roles();self.hub=Mock();self.hub.execute.return_value={'site':'http://relay.test:8002'};self.api.client=lambda:self.hub
+        self.api.require_business_assignment=Mock();self.api.connection_value=lambda key:'';self.api.require_access=Mock();self.api.can_manage=lambda:'Relay Communication Manager' in self.f.get_roles();self.api.is_template_manager=lambda:'Relay Template Manager' in self.f.get_roles();self.hub=Mock();self.hub.execute.return_value={'site':'http://relay.test:8002'};self.api.client=lambda:self.hub
         self.audit=patch.multiple('relay_core.whatsapp_templates',record_request=Mock(),apply_request=Mock(),overlay=Mock(side_effect=lambda page:page))
         self.audit.start();self.addCleanup(self.audit.stop)
         self.channels=patch.multiple('relay_core.hub_channels',hub_arguments=Mock(side_effect=lambda channel,args:args),

@@ -186,6 +186,7 @@ def run_case(name, arguments, targets):
 def setUpModule():
     """Every user in these tests holds a Relay writer role and is not a scoped agent."""
     for role in (patch('relay_core.permissions.can_write', return_value=True),
+                 patch('relay_core.permissions.is_template_manager', return_value=False),
                  patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False)):
         role.start()
         unittest.addModuleCleanup(role.stop)
@@ -449,6 +450,46 @@ class ReadOnlyCallTests(unittest.TestCase):
         messages.assert_called_once()
         self.assertTrue(tools and all(entry.safety == READ for entry in tools))
         self.assertGreater(len(registry.listed()), len(tools))
+
+
+
+class TemplateManagerCallTests(unittest.TestCase):
+    """A Relay Template Manager without a Relay writer role calls the template tools and no other change tool."""
+
+    def call(self, name, arguments, template_manager=True):
+        with patch('relay_core.permissions.can_write', return_value=False), \
+                patch('relay_core.permissions.is_template_manager', return_value=template_manager), \
+                patch.object(coordination, 'audit'), patch('relay_core.ai_features.is_enabled', return_value=True), \
+                patch('relay_core.whatsapp.execute', return_value={'id': '1'}) as execute, \
+                patch('relay_core.bulk_campaigns.create_with_rows', return_value={}) as campaign, \
+                patch('relay_core.ai.configuration.save', return_value={}) as skill, \
+                patch('relay_core.messaging.send', return_value={}) as send:
+            return registry.call(name, arguments), execute, campaign, skill, send
+
+    def test_it_creates_updates_and_deletes_templates(self):
+        for name, operation in (('templates_create', 'templates.create'), ('templates_update', 'templates.update'),
+                                ('templates_delete', 'templates.delete')):
+            result, execute, *_ = self.call(name, CASES[name][0])
+            self.assertFalse(result['isError'], (name, result))
+            self.assertEqual(execute.call_args.args[0], operation)
+
+    def test_it_is_refused_other_change_tools(self):
+        for name in ('skills_save', 'campaigns_create', 'chat_send_text'):
+            result, *targets = self.call(name, CASES[name][0])
+            self.assertEqual(result['content'][0]['text'], 'Not permitted: Your Relay role can only read', name)
+            for target in targets:
+                target.assert_not_called()
+
+    def test_a_reader_without_the_role_cannot_create_a_template(self):
+        result, execute, *_ = self.call('templates_create', CASES['templates_create'][0], template_manager=False)
+        self.assertTrue(result['isError'])
+        execute.assert_not_called()
+
+    def test_it_lists_read_tools_and_the_template_tools_only(self):
+        with patch('relay_core.permissions.can_write', return_value=False), \
+                patch('relay_core.permissions.is_template_manager', return_value=True):
+            changes = {entry.name for entry in registry.callable_tools() if entry.safety != READ}
+        self.assertEqual(changes, registry.TEMPLATE_TOOLS)
 
 
 class AISetupTests(unittest.TestCase):

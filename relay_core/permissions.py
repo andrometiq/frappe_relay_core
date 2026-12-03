@@ -7,6 +7,8 @@ HUB_SERVICE = 'Relay Hub Service'
 AI_AGENT = 'Relay AI Agent'
 # Adds to a Relay user: writes management instructions and reads AI memory, without any other manager right.
 AI_ADMIN = 'Relay AI Admin'
+# Adds to a Relay user: creates, changes and deletes WhatsApp templates and uploads their media, and nothing else.
+TEMPLATE_MANAGER = 'Relay Template Manager'
 # An API reader of every conversation: it never sends or changes anything.
 READ_ONLY = 'Relay Read Only'
 # Marks an MCP user that answers one customer turn: its tools act only inside that turn's chat (mcp_tools.scope).
@@ -95,9 +97,25 @@ def block_unpermitted_writes():
     if frappe.request.method in SAFE_HTTP_METHODS or frappe.session.user == 'Guest' or can_write():
         return
     method = called_method(frappe.request) or ''
-    if not method.startswith('relay_core.') or method == MCP_METHOD:
+    if not method.startswith('relay_core.') or method == MCP_METHOD or is_template_request(method):
         return
     frappe.throw('Your Relay role can only read', frappe.PermissionError)
+
+
+def is_template_manager(user=None):
+    import frappe
+    user = user or frappe.session.user
+    return TEMPLATE_MANAGER in frappe.get_roles(user)
+
+
+def is_template_request(method):
+    """A Relay Template Manager's template change through whatsapp.execute, or its template media upload."""
+    import frappe
+    if not is_template_manager():
+        return False
+    from relay_core.whatsapp import MANAGE
+    return method == 'relay_core.template_media.upload' or (
+        method == 'relay_core.whatsapp.execute' and frappe.form_dict.get('operation') in MANAGE)
 
 
 def can_manage(user=None):
@@ -138,7 +156,8 @@ def install_roles():
     """Run through the app installer, never from a public endpoint."""
     import frappe
     # Without desk access a Website User with the read-only role stays a Website User.
-    for name in (USER, TEAM_USER, MANAGER, HUB_SERVICE, AI_AGENT, AI_ADMIN, READ_ONLY, SCOPED_AGENT):
+    for name in (USER, TEAM_USER, MANAGER, HUB_SERVICE, AI_AGENT, AI_ADMIN, TEMPLATE_MANAGER, READ_ONLY,
+                 SCOPED_AGENT):
         if not frappe.db.exists('Role', name):
             frappe.get_doc({'doctype': 'Role', 'role_name': name,
                             'desk_access': int(name not in (HUB_SERVICE, READ_ONLY, SCOPED_AGENT))}).insert()
