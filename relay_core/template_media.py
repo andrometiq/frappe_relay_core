@@ -75,7 +75,7 @@ def upload(channel, media_type, filename, content_base64):
     try:
         media_id = hub_upload(sender, filename, raw, media_type, mime_type)
     except (HubError, ValueError) as error:
-        frappe.throw(failure_message(error))
+        frappe.throw(failure_message(error, 'templates.media_upload'))
     from relay_core.attachments import private_file
     from relay_core.bulk_campaigns import MEDIA_DAYS
     file = private_file(filename, raw)

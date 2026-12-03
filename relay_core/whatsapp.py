@@ -146,10 +146,11 @@ def deliveries(after='',cancel_id=None):
 FAILURE = 'Hub could not complete this operation. Check account configuration, capability and provider status before retrying.'
 
 
-def failure_message(error):
-    """Managers see the Hub's redacted rejection text; others see a generic notice."""
+def failure_message(error, operation=None):
+    """Managers, and template editors for their own template operation, see the Hub's redacted rejection text;
+    others see a generic notice."""
     detail = getattr(error, 'detail', '')
-    if detail and can_manage():
+    if detail and (can_manage() or operation in MANAGE):
         return 'Hub rejected this operation: ' + detail
     return FAILURE
 
@@ -169,7 +170,7 @@ def execute(operation, arguments=None, contact=None, business_doctype=None, busi
         from relay_core.hub_channels import choose, hub_arguments
         result=capabilities if operation=='capabilities' else hub.execute(hub_arguments(choose('WhatsApp',requested=channel),payload))
     except (HubError, ValueError) as error:
-        message=failure_message(error)
+        message=failure_message(error, operation)
         if operation in MANAGE:
             whatsapp_templates.record_request(operation,requested,error=getattr(error,'detail','') or message)
             frappe.db.commit()  # The audit row must survive the rejected request.
