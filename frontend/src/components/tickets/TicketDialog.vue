@@ -4,6 +4,7 @@ import { Badge, Button, Dialog, ErrorMessage, FormControl } from '@relay/ui'
 import UserAvatar from '../UserAvatar.vue'
 import ChoiceField from '../fields/ChoiceField.vue'
 import TicketDiscussion from '../TicketDiscussion.vue'
+import TicketResponseDialog from './TicketResponseDialog.vue'
 import { coreApi } from '../../services/coreApi'
 import { linkedTitle } from '../../services/linkedTitle'
 import { recordTitle } from '../../services/recordTitle'
@@ -13,7 +14,7 @@ import { dateTime } from '../relativeTime'
 
 const props = defineProps({ ticket: Object, settings: Object, busy: Boolean, aiEnabled: Boolean, error: String })
 const emit = defineEmits(['update', 'close'])
-const records = ref([])
+const records = ref([]), responding = ref(false)
 const open = computed({ get: () => true, set: value => { if (!value) emit('close') } })
 const title = computed(() => recordTitle(props.ticket, 'Ticket'))
 const statusOptions = computed(() => pickerOptions(props.settings.statuses))
@@ -99,9 +100,11 @@ watch(() => props.ticket.contact_person, async person => {
         </a>
       </section>
       <TicketDiscussion v-if="ticket.messages" :ticket="ticket" />
+      <TicketResponseDialog v-if="responding" v-model="responding" :ticket="ticket" />
     </div>
     <template #actions>
       <Button label="Done" variant="ghost" @click="emit('close')" />
+      <Button v-if="ticket.can_edit && ticket.messages?.length" label="Give response" variant="outline" icon-left="reply" :disabled="busy" @click="responding = true" />
       <Button v-if="ticket.can_edit && !closed" label="Close ticket" variant="solid" icon-left="check" :disabled="busy" @click="emit('update', 'close_and_release')" />
     </template>
   </Dialog>
