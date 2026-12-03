@@ -132,7 +132,7 @@
       "label": "AI memory model",
       "fieldtype": "Link",
       "options": "AI Model",
-      "description": "Summarizes each record's conversations every night into day, week, month and year memory for the AI. Empty turns the memory job off.",
+      "description": "Summarizes each record's conversations every night into day, week, month and year memory for the AI, and keeps each contact's rolling summary and mood for replies. Empty turns both jobs off.",
       "depends_on": "enable_ai_features"
     },
     {

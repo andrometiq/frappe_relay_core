@@ -14,18 +14,30 @@ NO_SUMMARY_TYPES = frozenset({'Table', 'Table MultiSelect', 'Password', 'Code', 
 
 
 def read(contact: str, limit: int = 20) -> dict:
-    """The contact, its business record, persona, active events, knowledge, recent messages and the reply window."""
+    """The contact, its business record, persona, active events, knowledge, the contact's summary and mood, recent
+    messages and the reply window."""
     from relay_core import api
     profile = api.contact_profile(contact)
     page = api.messages(contact, limit=limit)
     newest = page['items'][-1] if page['items'] else None
     company = frappe.db.get_value('Relay Channel', newest['channel'], 'company') if newest else None
     business = business_of(newest, profile)
+    summary, mood = summary_of(contact)
     return {'contact': profile, 'company': company, 'business_record': record_summary(*business) if business else None,
             'persona': readable(PERSONA, lambda: persona_of(company, business)),
             'events': readable(EVENT, lambda: events_of(business, company)),
             'knowledge': readable(PLAYBOOK, lambda: knowledge_of(business, company)),
-            'messages': page, 'reply_window': reply_window(page['items'])}
+            'summary': summary, 'mood': mood, 'messages': page, 'reply_window': reply_window(page['items'])}
+
+
+def summary_of(contact) -> tuple[dict | None, dict | None]:
+    """The contact summary and mood, or None for both when they fail to load: the reply then works as before."""
+    from relay_core.ai.contact_summary import context
+    try:
+        return context(contact)
+    except Exception:
+        frappe.logger('relay_core').exception(f'Contact summary of {contact} could not be read')
+        return None, None
 
 
 def readable(doctype, load):

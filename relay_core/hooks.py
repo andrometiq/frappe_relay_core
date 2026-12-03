@@ -21,8 +21,10 @@ scheduler_events = {
             "recover_messages", "recover_learning", "recover_summaries", "recover_campaigns",
             "recover_translations", "recover_voice_transcripts", "recover_feedback_transcripts",
             "recover_business_events")],
-        "*/10 * * * *": ["relay_core.scheduled_jobs.sync_whatsapp_templates"],
+        "*/10 * * * *": ["relay_core.scheduled_jobs.sync_whatsapp_templates",
+                         "relay_core.scheduled_jobs.summarise_busy_contacts"],
         "30 1 * * *": ["relay_core.scheduled_jobs.build_ai_memory"],
+        "0 2 * * *": ["relay_core.scheduled_jobs.summarise_contacts_daily"],
     },
     "hourly": ["relay_core.scheduled_jobs.expire_approvals", "relay_core.scheduled_jobs.recover_received_media"],
     "daily": ["relay_core.scheduled_jobs.refresh_whatsapp_billing", "relay_core.scheduled_jobs.sync_channels",
@@ -117,7 +119,8 @@ doc_events.setdefault('User', {})['on_trash'] = 'relay_core.user_profiles.on_use
 for _doctype in ('Relay AI Skill', 'Relay AI Knowledge',
                  'Relay Memory', 'Relay AI Provider', 'Relay Learned Procedure', 'Relay Automation Policy',
                  'Relay Conversation Summary', 'Relay Message Translation',
-                 'Relay AI Knowledge Base', 'Relay AI Knowledge Source', 'Relay AI Knowledge Chunk', 'Relay AI Memory'):
+                 'Relay AI Knowledge Base', 'Relay AI Knowledge Source', 'Relay AI Knowledge Chunk', 'Relay AI Memory',
+                 'Relay Contact Summary'):
     has_permission[_doctype] = 'relay_core.ai_features.document_permission'
     permission_query_conditions[_doctype] = 'relay_core.ai_features.query_condition'
     doc_events.setdefault(_doctype, {})['validate'] = 'relay_core.ai_features.validate_document'

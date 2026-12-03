@@ -1,0 +1,134 @@
+{
+  "doctype": "DocType",
+  "name": "Relay Contact Summary",
+  "module": "Relay Core",
+  "engine": "InnoDB",
+  "autoname": "field:relay_contact",
+  "naming_rule": "By fieldname",
+  "in_create": 1,
+  "read_only": 1,
+  "description": "A rolling AI summary of one Relay Contact and the mood of its latest messages. Relay jobs keep it current; replies read it through reply_context.",
+  "field_order": [
+    "relay_contact",
+    "mood",
+    "mood_reason",
+    "week_start",
+    "this_week",
+    "last_week",
+    "earlier",
+    "facts",
+    "open_requests",
+    "last_message",
+    "message_count",
+    "summarised_at",
+    "status",
+    "error"
+  ],
+  "fields": [
+    {
+      "fieldname": "relay_contact",
+      "label": "Relay Contact",
+      "fieldtype": "Link",
+      "options": "Relay Contact",
+      "reqd": 1,
+      "unique": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "mood",
+      "label": "Mood",
+      "fieldtype": "Select",
+      "options": "\nPositive\nNeutral\nAnnoyed\nAngry",
+      "in_list_view": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "mood_reason",
+      "label": "Mood reason",
+      "fieldtype": "Data",
+      "length": 200,
+      "read_only": 1
+    },
+    {
+      "fieldname": "week_start",
+      "label": "Week start",
+      "fieldtype": "Date",
+      "read_only": 1,
+      "description": "The Monday of the this-week section. A later week moves the sections back when they are read."
+    },
+    {
+      "fieldname": "this_week",
+      "label": "This week",
+      "fieldtype": "Small Text",
+      "read_only": 1
+    },
+    {
+      "fieldname": "last_week",
+      "label": "Last week",
+      "fieldtype": "Small Text",
+      "read_only": 1
+    },
+    {
+      "fieldname": "earlier",
+      "label": "Earlier",
+      "fieldtype": "Small Text",
+      "read_only": 1
+    },
+    {
+      "fieldname": "facts",
+      "label": "Key facts and preferences",
+      "fieldtype": "Small Text",
+      "read_only": 1,
+      "description": "One per line."
+    },
+    {
+      "fieldname": "open_requests",
+      "label": "Open requests",
+      "fieldtype": "Small Text",
+      "read_only": 1,
+      "description": "One per line."
+    },
+    {
+      "fieldname": "last_message",
+      "label": "Last summarised message",
+      "fieldtype": "Link",
+      "options": "Relay Message",
+      "read_only": 1
+    },
+    {
+      "fieldname": "message_count",
+      "label": "Message count",
+      "fieldtype": "Int",
+      "read_only": 1
+    },
+    {
+      "fieldname": "summarised_at",
+      "label": "Summarised at",
+      "fieldtype": "Datetime",
+      "in_list_view": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "status",
+      "label": "Status",
+      "fieldtype": "Select",
+      "options": "Ready\nFailed",
+      "in_list_view": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "error",
+      "label": "Error",
+      "fieldtype": "Small Text",
+      "read_only": 1,
+      "description": "Why the last model call failed. The summary keeps its last good value."
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1,
+      "report": 1
+    }
+  ]
+}

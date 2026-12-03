@@ -170,13 +170,16 @@ def document_text(message, max_characters):
 
 @tool('reply_context', READ, obj({'contact': CONTACT, 'limit': limit(50, 20)}, ('contact',)), {
     'summary': 'Everything you need before you reply in one chat: the persona to reply as, the contact, the business '
-               'record you may read, the active events and knowledge rules that apply to it, the recent messages and the '
-               'reply window. Works while AI features are off.',
+               'record you may read, the active events and knowledge rules that apply to it, the chat summary and mood, '
+               'the recent messages and the reply window. Works while AI features are off (summary and mood are then null).',
     'use_when': 'always, right before you write a reply or a template to this chat.',
     'avoid_when': 'you only browse chats; use inbox_list or messages_list.',
     'returns': '{contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: '
                '{persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, '
-               'available_to}], knowledge: [{title, instructions}], messages: [oldest first], reply_window: {open, ...}, '
+               'available_to}], knowledge: [{title, instructions}], summary: {as_of, this_week, last_week, earlier, facts, '
+               'open_requests} or null (a rolling summary of the whole chat, for continuity), mood: {mood (positive, '
+               'neutral, annoyed or angry), reason, as_of} or null (the customer\'s mood in their latest summarised '
+               'messages), messages: [oldest first], reply_window: {open, ...}, '
                'taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest '
                'incoming message as messages_read_one gives them}. '
                'A section your user may not read is null; facts not in events or knowledge are unknown.',

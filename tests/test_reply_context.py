@@ -27,6 +27,7 @@ class ReadTests(unittest.TestCase):
                 patch.object(reply_context, 'persona_of', return_value={'persona_name': 'Mira'}) as persona, \
                 patch.object(reply_context, 'events_of', return_value=[{'title': 'Fair'}]) as events, \
                 patch.object(reply_context, 'knowledge_of', return_value=[{'title': 'Returns'}]) as knowledge, \
+                patch.object(reply_context, 'summary_of', return_value=({'this_week': 'Asked for rates'}, {'mood': 'neutral'})), \
                 patch('relay_core.messaging.reply_window', return_value={'open': True}) as window:
             result = reply_context.read(CON, 5)
         messages.assert_called_once_with(CON, limit=5)
@@ -40,6 +41,7 @@ class ReadTests(unittest.TestCase):
         self.assertEqual((result['persona'], result['events'], result['knowledge']),
                          ({'persona_name': 'Mira'}, [{'title': 'Fair'}], [{'title': 'Returns'}]))
         calls['events'].assert_called_once_with(('Customer', 'CUST-0001'), 'Example Co')
+        self.assertEqual((result['summary'], result['mood']), ({'this_week': 'Asked for rates'}, {'mood': 'neutral'}))
         calls['window'].assert_called_once_with('RELAY-MSG-0000000001')
         self.assertEqual(result['reply_window'], {'open': True})
 
