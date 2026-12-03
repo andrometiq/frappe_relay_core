@@ -56,7 +56,7 @@ def framework():
         whitelist=lambda **kw: lambda fn: fn, db=Mock(), get_doc=Mock(), get_all=Mock(), get_list=Mock(),
         get_meta=Mock(), get_roles=Mock(return_value=['System Manager']),
         enqueue=Mock(), log_error=Mock(), get_hooks=Mock(return_value=[]), PermissionError=PermissionError,
-        QueryDeadlockError=QueryDeadlockError)
+        QueryDeadlockError=QueryDeadlockError, utils=types.SimpleNamespace(cint=lambda value: int(value or 0)))
     f.set_user = lambda user: setattr(f.session, 'user', user)
     f.db.get_value.return_value = 1
     return f

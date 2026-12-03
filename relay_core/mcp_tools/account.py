@@ -51,11 +51,11 @@ def records_types():
     'summary': 'Search business records of one type that have Relay chats. ' + PAGING,
     'use_when': 'finding the record (for example a customer) whose chats you want.',
     'avoid_when': 'you search for a person; use contacts_search.',
-    'returns': '{items: [{name}], next: cursor for after or null}.',
+    'returns': '{items: [{name}], next: cursor for after or null, total: records that match on all pages}.',
     'errors': '"Not permitted" for a type that is not enabled for the user.'})
 def records_list(doctype, query='', after=None, limit=30):
     from relay_core.business_inbox import records
-    return records(doctype, query, after, limit=limit)
+    return records(doctype, query, after, limit=limit, with_total=1)
 
 
 @tool('records_messages', READ, obj({'doctype': NAME_FIELD, 'name': NAME_FIELD, 'before': CURSOR, 'channel': CURSOR,

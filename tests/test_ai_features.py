@@ -65,6 +65,27 @@ class AiFeatureSwitchTests(unittest.TestCase):
             self.assertEqual(events.directory(), {'items': [], 'next': None})
             self.assertEqual(knowledge.directory(), {'items': [], 'next': None})
 
+    def test_events_knowledge_skills_and_flows_count_every_readable_row_only_when_asked(self):
+        from relay_core.ai import events, knowledge
+        from relay_core.flows import service as flows
+        cases = ((events, 'Relay AI Event', {}), (knowledge, 'Relay AI Playbook', knowledge.STANDING),
+                 (configuration, 'Relay AI Skill', {}), (flows, 'Relay Flow', {}))
+        with patch.object(frappe, 'db', settings_db(1)), patch.object(events, 'require_access'), \
+             patch.object(knowledge, 'require_access'), patch.object(configuration, 'require_access'), \
+             patch.object(flows, 'require_access'), patch.object(flows.features, 'require'), patch.object(flows, 'can_manage'):
+            for module, doctype, filters in cases:
+                with self.subTest(doctype=doctype), patch.object(frappe, 'get_list', side_effect=[[frappe._dict(rows=42)], []]) as get_list:
+                    self.assertEqual(module.directory(after='X-1', limit=120, with_total=1)['total'], 42)
+                    counted, listed = get_list.call_args_list
+                    self.assertEqual((counted.args[0], counted.kwargs['filters']), (doctype, filters))
+                    self.assertEqual(counted.kwargs['fields'], [{'COUNT': 'name', 'as': 'rows'}])
+                    self.assertEqual((listed.kwargs['filters']['name'], listed.kwargs['page_length']), (['>', 'X-1'], 121))
+                    if module is flows:
+                        self.assertEqual(counted.kwargs['or_filters'], listed.kwargs['or_filters'])
+                with patch.object(frappe, 'get_list', return_value=[]) as get_list:
+                    self.assertNotIn('total', module.directory())
+                    get_list.assert_called_once()
+
     def test_content_pickers_work_while_off_and_skill_pickers_do_not(self):
         with patch.object(frappe, 'db', settings_db(0)), patch.object(configuration, 'require_access') as access, \
              patch.object(frappe, 'get_list', return_value=[frappe._dict(name='Example Co')]):

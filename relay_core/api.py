@@ -26,6 +26,12 @@ def page_size(limit, maximum=PAGE_MAX):
     return int(limit)
 
 
+def list_count(doctype, filters, or_filters=None):
+    """The rows a `frappe.get_list` with these filters reads under the user's permissions, in one COUNT query."""
+    return frappe.get_list(doctype, filters=filters, or_filters=or_filters, fields=[{'COUNT': 'name', 'as': 'rows'}],
+                           order_by='')[0].rows
+
+
 @frappe.whitelist(methods=["GET", "POST"])
 def channel_settings(name):
     require_access()
@@ -322,19 +328,22 @@ def channel_options():
 
 
 @frappe.whitelist(methods=['GET'])
-def contact_directory(query='', after=None, business_type=None, business_name=None, unlinked=0, limit=30):
-    """Contacts by name, `limit` per page; `business_type` keeps the contacts linked to a record of that type."""
+def contact_directory(query='', after=None, business_type=None, business_name=None, unlinked=0, limit=30, with_total=0):
+    """Contacts by name, `limit` per page; `business_type` keeps the contacts linked to a record of that type.
+    `with_total` adds `total`, the contacts that match on every page."""
     require_access()
     limit = page_size(limit)
     if after is not None and (not isinstance(after, str) or len(after) > 140):
         frappe.throw('Invalid contact search')
     filters, or_filters = contact_filters(query, business_type, business_name, unlinked)
-    if after:
-        filters.insert(0, ['Contact', 'name', '>', after])
     from relay_core.business_access import people_query
-    rows = people_query(filters=filters, or_filters=or_filters, fields=['name', 'full_name', 'mobile_no'],
-        order_by='name asc', limit=limit + 1, distinct=True).run(as_dict=True)
-    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None}
+    page = {}
+    if frappe.utils.cint(with_total):
+        from relay_core.queue_counts import count
+        page['total'] = count(people_query(filters=filters, or_filters=or_filters, fields=['name'], order_by='', distinct=True))
+    rows = people_query(filters=[['Contact', 'name', '>', after], *filters] if after else filters, or_filters=or_filters,
+        fields=['name', 'full_name', 'mobile_no'], order_by='name asc', limit=limit + 1, distinct=True).run(as_dict=True)
+    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None, **page}
 
 
 def contact_filters(query='', business_type=None, business_name=None, unlinked=0):

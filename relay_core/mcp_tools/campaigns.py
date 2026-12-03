@@ -18,11 +18,12 @@ COUNTED = ('start', 'schedule')
     'summary': 'List campaigns with status and counts. Communication managers only. ' + PAGING,
     'use_when': 'finding a campaign by title or status.',
     'avoid_when': 'you know the campaign name; use campaigns_read.',
-    'returns': '{items: [{name, title, status, template_name, total_count, sent_count, replied_count}], next}.',
+    'returns': '{items: [{name, title, status, template_name, total_count, sent_count, replied_count}], next, '
+               'total: campaigns that match on all pages}.',
     'errors': '"Not permitted" for users without the manager role.'})
 def campaigns_list(query='', after=None, status=None, limit=30):
     from relay_core.campaigns import directory
-    return directory(after=after, query=query, status=status, limit=limit)
+    return directory(after=after, query=query, status=status, limit=limit, with_total=1)
 
 
 @tool('campaigns_read', READ, obj({'name': NAME_FIELD, 'after': {'type': 'integer', 'minimum': 0}, 'status': RECIPIENT_STATUS}, ('name',)), {

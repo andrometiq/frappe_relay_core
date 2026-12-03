@@ -29,13 +29,15 @@ def is_management(row) -> bool:
 
 
 @frappe.whitelist(methods=['GET'])
-def directory(after=None, limit=30):
+def directory(after=None, limit=30, with_total=0):
+    """Standing knowledge by name, `limit` per page; `with_total` adds `total`, the readable entries on every page."""
     require_access(DOCTYPE)
-    from relay_core.api import page_size
+    from relay_core.api import list_count, page_size
     limit = page_size(limit)
+    page = {'total': list_count(DOCTYPE, dict(STANDING))} if frappe.utils.cint(with_total) else {}
     filters = dict(STANDING, **({'name': ['>', after]} if after else {}))
     rows = frappe.get_list(DOCTYPE, filters=filters, fields=['name', *FIELDS], order_by='name asc', page_length=limit + 1)
-    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None}
+    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None, **page}
 
 
 @frappe.whitelist(methods=['POST'])

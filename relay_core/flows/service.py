@@ -185,20 +185,21 @@ def clear_keywords(doc=None,method=None):
 
 
 @frappe.whitelist(methods=['GET'])
-def directory(after=None,query='',limit=30):
+def directory(after=None,query='',limit=30,with_total=0):
+    """Flows by name, `limit` per page; `with_total` adds `total`, the flows that match `query` on every page."""
     require_access(manage=True)
     features.require('flows')
-    from relay_core.api import page_size
+    from relay_core.api import list_count, page_size
     limit=page_size(limit)
     if not isinstance(query,str) or len(query)>80:
         frappe.throw('Invalid flow search')
-    filters={'name':['>',after]} if after else {}
     needle='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
-    rows=frappe.get_list('Relay Flow',filters=filters,
-        or_filters=[['title','like',needle],['command','like',needle],['keywords','like',needle],['legacy_key','like',needle]],
+    or_filters=[['title','like',needle],['command','like',needle],['keywords','like',needle],['legacy_key','like',needle]]
+    page={'total':list_count('Relay Flow',{},or_filters)} if frappe.utils.cint(with_total) else {}
+    rows=frappe.get_list('Relay Flow',filters={'name':['>',after]} if after else {},or_filters=or_filters,
         fields=['name','title','command','keywords','template_button','channel','enabled','published_version','legacy_key','modified'],order_by='name asc',page_length=limit+1)
     return {'items':rows[:limit],'next':rows[limit-1].name if len(rows)>limit else None,
-            'can_configure':can_manage()}
+            'can_configure':can_manage(),**page}
 
 
 @frappe.whitelist(methods=['GET'])
@@ -672,7 +673,9 @@ def readable_run(run):
 
 
 @frappe.whitelist(methods=['GET'])
-def runs(flow,after=None):
+def runs(flow,after=None,with_total=0):
+    """Runs of the flow by name, 30 per page, without the runs the user cannot read. `with_total` adds `total`, every run
+    of the flow: an upper bound, because the chat and record checks run per row."""
     require_access(manage=True)
     read(flow)
     rows=frappe.get_all('Relay Flow Run',filters={'flow':flow,**({'name':['>',after]} if after else {})},
@@ -683,7 +686,9 @@ def runs(flow,after=None):
         except frappe.PermissionError:continue
         row['display_name']=frappe.db.get_value('Relay Contact',row.relay_contact,'display_name')
         items.append(row)
-    return {'items':items,'next':rows[29].name if len(rows)>30 else None}
+    page={'items':items,'next':rows[29].name if len(rows)>30 else None}
+    if frappe.utils.cint(with_total):page['total']=frappe.db.count('Relay Flow Run',{'flow':flow})
+    return page
 
 
 @frappe.whitelist(methods=['POST'])

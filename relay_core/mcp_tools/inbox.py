@@ -39,13 +39,14 @@ def inbox_list(mode='all', query='', channel=None, team=None, starred=0, folder=
     'use_when': 'the user asks what is new, unanswered or waiting for a reply.',
     'avoid_when': 'you want a full chat history; use messages_list.',
     'returns': '{chats: [{contact, display_name, unread, channel, business, messages: [{name, content, message_type, '
-               'creation}]}], next: {after} or null}. At most limit chats, 10 messages per chat and limit messages in '
-               'total; chats whose newest unread are not incoming are left out.',
+               'creation}]}], next: {after} or null, total: chats with unread messages on all pages}. At most limit chats, '
+               '10 messages per chat and limit messages in all; chats whose newest unread are not incoming are left out, '
+               'so total is an upper bound of the chats listed.',
     'errors': '"Not permitted" without a Relay role.'})
 def messages_list_unread(channel=None, limit=20, after=None):
     from relay_core import api
     from relay_core.inbox import directory
-    page = directory(mode='unread', channel=channel, after=after)
+    page = directory(mode='unread', channel=channel, after=after, with_total=1)
     chats, left = [], limit
     for row in page['items'][:limit]:
         count = min(row.get('unread') or 0, UNREAD_PER_CHAT, left)
@@ -56,7 +57,7 @@ def messages_list_unread(channel=None, limit=20, after=None):
             chats.append({'contact': row['name'], **brief(row, ('display_name', 'unread', 'channel', 'business')), 'messages': incoming})
         if left <= 0:
             break
-    return {'chats': chats, 'next': page['next']}
+    return {'chats': chats, 'next': page['next'], 'total': page['total']}
 
 
 @tool('messages_list', READ, obj({'contact': CONTACT, 'before': MESSAGE, 'channel': CURSOR, 'query': {'type': 'string', 'maxLength': 200},

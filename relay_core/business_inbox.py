@@ -192,7 +192,8 @@ def context(doctype,name):
 
 
 @frappe.whitelist(methods=['GET'])
-def records(doctype, query='', after=None, limit=30):
+def records(doctype, query='', after=None, limit=30, with_total=0):
+    """Records of `doctype` the user reaches whose name matches `query`; `with_total` adds `total` on every page."""
     check_type(doctype)
     limit=page_size(limit)
     if not isinstance(query,str) or len(query)>80 or any(ord(c)<32 for c in query):
@@ -200,13 +201,17 @@ def records(doctype, query='', after=None, limit=30):
     if after is not None and (not isinstance(after,str) or len(after)>140):
         frappe.throw('Invalid business record cursor')
     pattern='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
-    filters=[['name','like',pattern]]
-    if after:filters.append(['name','>',after])
     from pypika.terms import LiteralValue
     from relay_core.business_access import record_query
-    rows=frappe.qb.get_query(doctype,filters=filters,fields=['name'],order_by='name asc',limit=limit+1).where(
-        LiteralValue(f'`tab{doctype}`.name IN ({record_query(doctype)})')).run(as_dict=True)
-    return {'items':rows[:limit], 'next':rows[limit-1].name if len(rows)>limit else None}
+    reached=LiteralValue(f'`tab{doctype}`.name IN ({record_query(doctype)})')
+    page={}
+    if frappe.utils.cint(with_total):
+        from relay_core.queue_counts import count
+        page['total']=count(frappe.qb.get_query(doctype,filters=[['name','like',pattern]],fields=['name'],order_by='').where(reached))
+    filters=[['name','like',pattern]]
+    if after:filters.append(['name','>',after])
+    rows=frappe.qb.get_query(doctype,filters=filters,fields=['name'],order_by='name asc',limit=limit+1).where(reached).run(as_dict=True)
+    return {'items':rows[:limit], 'next':rows[limit-1].name if len(rows)>limit else None, **page}
 
 
 def timeline_scope(doctype, name):

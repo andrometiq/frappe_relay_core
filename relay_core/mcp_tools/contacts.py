@@ -11,11 +11,13 @@ LINKS = {'type': 'array', 'maxItems': 50, 'items': obj({'doctype': NAME_FIELD, '
     'summary': 'Find Frappe Contacts by name, mobile or email; optionally only those linked to a business record. ' + PAGING,
     'use_when': 'you need a person to start a chat with, or their Frappe Contact name.',
     'avoid_when': 'you look for an existing chat; use inbox_list with query.',
-    'returns': '{items: [{name (Frappe Contact), full_name, mobile_no}], next: cursor for after or null}.',
+    'returns': '{items: [{name (Frappe Contact), full_name, mobile_no}], next: cursor for after or null, '
+               'total: contacts that match on all pages}.',
     'errors': '"Business type is not accessible"; "Choose a business type first" when only business_name is given.'})
 def contacts_search(query='', business_type=None, business_name=None, after=None, limit=30):
     from relay_core.api import contact_directory
-    return contact_directory(query, after=after, business_type=business_type, business_name=business_name, limit=limit)
+    return contact_directory(query, after=after, business_type=business_type, business_name=business_name, limit=limit,
+                             with_total=1)
 
 
 @tool('contacts_read', READ, obj({'contact': CONTACT}, ('contact',)), {

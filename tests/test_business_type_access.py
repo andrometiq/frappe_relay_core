@@ -526,3 +526,77 @@ class BusinessTypeAccessTests(unittest.TestCase):
                 condition = inbox_records.search_filters('Local test')[0]
                 query = self.fake.qb.from_(chat).select(chat.name).where(condition).get_sql()
                 self.assertEqual(self.sql(query), [] if permlevel else [('CHAT1',)])
+
+    @contextmanager
+    def sql_lists(self):
+        """frappe.qb.get_query over the local tables: name/link filters, OR search, DISTINCT, order and LIMIT."""
+        from frappe.query_builder.utils import get_query_builder
+        from pypika import Criterion, Order, Table
+        from pypika.queries import QueryBuilder
+        from relay_core import queue_counts
+
+        def get_query(doctype, filters=(), or_filters=(), fields=('name',), order_by='', limit=None, distinct=False, **kwargs):
+            table = Table('tab' + doctype)
+            def term(row):
+                field, operator, value = row[-3:]
+                return {'like': table[field].like(value), '>': table[field] > value, '=': table[field] == value}[operator]
+            query = builder.from_(table).select(*(table[field] for field in fields))
+            for row in filters.items() if isinstance(filters, dict) else filters or ():
+                query = query.where(term((row[0], '=', row[1])) if isinstance(filters, dict) else term(row))
+            if or_filters:
+                query = query.where(Criterion.any([term(row) for row in or_filters]))
+            if order_by:
+                query = query.orderby(table[order_by.split()[0]], order=Order.asc)
+            return (query.distinct() if distinct else query).limit(limit) if limit else (query.distinct() if distinct else query)
+
+        def run(query, as_dict=False, **kwargs):
+            cursor = self.db.execute(query.get_sql())
+            names = [column[0] for column in cursor.description]
+            return [_dict(zip(names, row)) if as_dict else row for row in cursor.fetchall()]
+
+        builder = get_query_builder('mariadb')
+        self.fake.qb = SimpleNamespace(get_query=get_query, from_=builder.from_, DocType=builder.DocType)
+        self.fake.utils = frappe.utils
+        with patch.object(queue_counts, 'frappe', self.fake), patch.object(QueryBuilder, 'run', run, create=True):
+            yield
+
+    def test_contact_and_record_totals_count_the_reachable_matches_on_every_page(self):
+        self.db.executescript('''
+            ALTER TABLE `tabContact` ADD COLUMN full_name TEXT; ALTER TABLE `tabContact` ADD COLUMN mobile_no TEXT;
+            ALTER TABLE `tabContact` ADD COLUMN phone TEXT; ALTER TABLE `tabContact` ADD COLUMN email_id TEXT;
+            INSERT INTO `tabCustomer` VALUES ('LOCAL-C2', 'Second'), ('LOCAL-C3', 'Third'), ('OTHER-C4', 'Fourth');
+        ''')
+        with self.sql_lists(), patch.object(api, 'require_access'):
+            # listed reads customer, shared and unlinked; supplier and disabled are outside its business types.
+            page = api.contact_directory('', after='customer', limit=1, with_total=1)
+            self.assertEqual(([row.name for row in page['items']], page['next'], page['total']), (['shared'], 'shared', 3))
+            self.assertEqual(api.contact_directory('u', with_total=1)['total'], 2)
+            self.assertNotIn('total', api.contact_directory(''))
+            self.fake.session.user = 'manager'
+            self.assertEqual(api.contact_directory('', with_total=1)['total'], 4)
+
+            page = business_inbox.records('Customer', 'LOCAL', after='LOCAL-C1', limit=1, with_total=1)
+            self.assertEqual(([row.name for row in page['items']], page['next'], page['total']), (['LOCAL-C2'], 'LOCAL-C2', 3))
+            with patch('relay_core.team_access.covered_query', return_value="SELECT name FROM `tabCustomer` WHERE name<>'LOCAL-C3'"):
+                page = business_inbox.records('Customer', 'LOCAL', limit=5, with_total=1)
+            self.assertEqual(([row.name for row in page['items']], page['next'], page['total']), (['LOCAL-C1', 'LOCAL-C2'], None, 2))
+            self.assertNotIn('total', business_inbox.records('Customer'))
+
+    def test_campaign_total_counts_only_campaigns_on_readable_channels_and_reachable_records(self):
+        from relay_core import campaigns
+        self.db.executescript('''
+            CREATE TABLE `tabRelay Campaign` (name TEXT, title TEXT, status TEXT, channel TEXT, business_doctype TEXT, business_name TEXT);
+            INSERT INTO `tabRelay Campaign` VALUES
+                ('CA1', 'Diwali', 'Draft', 'CH1', NULL, NULL), ('CA2', 'Diwali C1', 'Draft', 'CH1', 'Customer', 'LOCAL-C1'),
+                ('CA3', 'Diwali S1', 'Draft', 'CH1', 'Supplier', 'LOCAL-S1'), ('CA4', 'Diwali', 'Draft', 'CH2', '', ''),
+                ('CA5', 'Diwali', 'Completed', 'CH1', '', ''), ('CA6', 'Pongal', 'Draft', 'CH1', '', '');
+        ''')
+        self.fake.get_list = Mock(return_value=['CH1'])
+        search = [['Relay Campaign', 'name', 'like', '%Diwali%'], ['Relay Campaign', 'title', 'like', '%Diwali%']]
+        with self.sql_lists(), patch.object(campaigns, 'frappe', self.fake):
+            for user, expected in (('listed', 2), ('manager', 3)):
+                self.fake.session.user = user
+                with self.subTest(user=user):
+                    self.assertEqual(campaigns.readable_count({'status': 'Draft'}, search), expected)
+            self.fake.get_list.return_value = []
+            self.assertEqual(campaigns.readable_count({}), 0)

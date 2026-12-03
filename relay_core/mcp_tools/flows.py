@@ -8,11 +8,11 @@ ACTIONS = ('publish', 'enable', 'disable')
     'summary': 'List saved conversation flows. ' + PAGING,
     'use_when': 'finding a flow to read, change or publish.',
     'avoid_when': 'the flows feature is off (settings_read).',
-    'returns': '{items: flows, next}.',
+    'returns': '{items: flows, next, total: flows that match on all pages}.',
     'errors': '"Not permitted" for non-managers; flows feature off.'})
 def flows_list(query='', after=None, limit=30):
     from relay_core.flows import service
-    return service.directory(after=after, query=query, limit=limit)
+    return service.directory(after=after, query=query, limit=limit, with_total=1)
 
 
 @tool('flows_read', READ, obj({'name': NAME_FIELD}, ('name',)), {
@@ -30,11 +30,12 @@ def flows_read(name):
     'summary': 'Read pages of runs of one flow.',
     'use_when': 'checking whether a flow works for customers.',
     'avoid_when': 'you need the definition; use flows_read.',
-    'returns': '{items: runs, next}.',
+    'returns': '{items: runs, next, total: every run of the flow}. total is an upper bound: it also counts runs whose '
+               'chat or business record you cannot read, which items leave out.',
     'errors': '"Not found"; "Not permitted".'})
 def flows_runs(flow, after=None):
     from relay_core.flows import service
-    return service.runs(flow, after=after)
+    return service.runs(flow, after=after, with_total=1)
 
 
 @tool('flows_validate', READ, obj({'values': {'type': 'object'}, 'name': NAME_FIELD}, ('values',)), {

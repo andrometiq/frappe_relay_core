@@ -288,6 +288,19 @@ class ChannelUITests(unittest.TestCase):
             self.api.require_access.side_effect = None
             with self.assertRaises(ValueError): self.api.contact_directory(value)
 
+    def test_contact_directory_counts_every_match_without_the_cursor_only_when_asked(self):
+        self.f.get_list.return_value = [types.SimpleNamespace(name=str(i)) for i in range(3)]
+        with patch('relay_core.queue_counts.count', return_value=345) as count:
+            self.assertNotIn('total', self.api.contact_directory('ra', 'before'))
+            count.assert_not_called()
+            result = self.api.contact_directory('ra', 'before', limit=120, with_total=1)
+        counted, listed = (call.kwargs for call in self.people_query.call_args_list[-2:])
+        self.assertEqual(result['total'], 345)
+        self.assertIs(count.call_args.args[0], self.f.qb.get_query.return_value)
+        self.assertEqual((counted['filters'], counted['fields'], counted['distinct']), ([], ['name'], True))
+        self.assertEqual(counted['or_filters'], listed['or_filters'])
+        self.assertEqual((listed['filters'], listed['limit']), ([['Contact', 'name', '>', 'before']], 121))
+
     def test_profile_returns_only_safe_identity_and_rechecks_access(self):
         person = types.SimpleNamespace(name='person', mobile_no='', phone=' +91 98765 43210 ', email_id='')
         self.api.readable_contact.return_value = (types.SimpleNamespace(name='relay', display_name='Local', contact='person', secret='hidden'), person)

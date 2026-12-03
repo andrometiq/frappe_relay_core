@@ -41,7 +41,8 @@ def channels():
 
 
 @frappe.whitelist(methods=['GET'])
-def directory(after=None,query='',status=None,limit=30):
+def directory(after=None,query='',status=None,limit=30,with_total=0):
+    """Campaigns by name, `limit` per page; `with_total` adds `total`, the readable campaigns that match on every page."""
     require_access('Relay Campaign')
     from relay_core.api import page_size
     limit=page_size(limit)
@@ -49,18 +50,34 @@ def directory(after=None,query='',status=None,limit=30):
     if len(query)>140:frappe.throw('Campaign search is too long')
     allowed_statuses=('Draft','Scheduled','Running','Paused','Cancelling','Completed','Cancelled')
     if status and status not in allowed_statuses:frappe.throw('Invalid campaign status')
-    filters={'name':['>',after]} if after else {}
-    if status:filters['status']=status
+    filters={'status':status} if status else {}
     pattern=f'%{query}%'
-    rows=frappe.get_list('Relay Campaign',filters=filters,
-        or_filters=[['Relay Campaign','name','like',pattern],['Relay Campaign','title','like',pattern]] if query else None,
+    or_filters=[['Relay Campaign','name','like',pattern],['Relay Campaign','title','like',pattern]] if query else None
+    page={'total':readable_count(filters,or_filters)} if frappe.utils.cint(with_total) else {}
+    if after:filters['name']=['>',after]
+    rows=frappe.get_list('Relay Campaign',filters=filters,or_filters=or_filters,
         fields=['name','title','status','creation','operation','template_name','total_count','sent_count','replied_count'],order_by='name asc',page_length=limit+1)
     items=[]
     for row in rows[:limit]:
         try:campaign(row.name)
         except frappe.PermissionError:continue
         items.append(row)
-    return {'items':items,'next':rows[limit-1].name if len(rows)>limit else None}
+    return {'items':items,'next':rows[limit-1].name if len(rows)>limit else None,**page}
+
+
+def readable_count(filters,or_filters=None):
+    """The campaigns under these filters that `campaign` lets the user read, in one COUNT query: a readable channel and,
+    when the campaign names a business record, a record the user reaches."""
+    from pypika import Criterion
+    from pypika.terms import LiteralValue
+    from relay_core.business_access import allowed_types,record_query
+    from relay_core.queue_counts import count
+    table=frappe.qb.DocType('Relay Campaign')
+    records=[(table.business_doctype==doctype)&LiteralValue(f'`tabRelay Campaign`.business_name IN ({record_query(doctype)})')
+             for doctype in sorted(allowed_types())]
+    search=frappe.qb.get_query('Relay Campaign',filters=filters,or_filters=or_filters,fields=['name'],order_by='',ignore_permissions=False)
+    return count(search.where(table.channel.isin(frappe.get_list('Relay Channel',pluck='name') or ['']))
+                 .where(Criterion.any([table.business_doctype.isnull(),table.business_doctype=='',*records])))
 
 
 @frappe.whitelist(methods=['GET'])

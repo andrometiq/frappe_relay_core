@@ -89,11 +89,11 @@ def skill_values(values):
     'use_when': 'the user talks about an event, offer or campaign; check whether it exists before events_save.',
     'avoid_when': 'you know the event name; use events_read.',
     'returns': '{items: [{name, title, enabled, company, description, event_starts_on, event_ends_on, available_from, '
-               'available_to, memory_status, audience: [business type]}], next}.',
+               'available_to, memory_status, audience: [business type]}], next, total: events on all pages}.',
     'errors': '"Not permitted" without read access to events.'})
 def events_list(after=None, limit=30):
     from relay_core.ai import events
-    return events.directory(after, limit=limit)
+    return events.directory(after, limit=limit, with_total=1)
 
 
 @tool('events_read', READ, NAMED, {
@@ -167,11 +167,12 @@ def events_status(name):
                + PAGING,
     'use_when': 'before knowledge_save, to change an existing entry instead of adding a duplicate.',
     'avoid_when': 'you look for events; use events_list.',
-    'returns': '{items: [{name, title, enabled, company, business_doctype, instructions}], next}.',
+    'returns': '{items: [{name, title, enabled, company, business_doctype, instructions}], next, '
+               'total: entries on all pages}.',
     'errors': '"Not permitted" without read access to knowledge.'})
 def knowledge_list(after=None, limit=30):
     from relay_core.ai import knowledge
-    return knowledge.directory(after, limit=limit)
+    return knowledge.directory(after, limit=limit, with_total=1)
 
 
 @tool('knowledge_read', READ, NAMED, {
@@ -238,11 +239,11 @@ def persona_save(values, name=None, request_key=None):
     'use_when': 'before skills_save, to change an existing skill instead of adding a duplicate.',
     'avoid_when': 'you know the skill name; use skills_read.',
     'returns': '{items: [{name, sample_key, title, enabled, mode, channel, business_doctype, ..., allowed_tools, '
-               'allowed_actions}], next}. Mode Automatic is Live in the UI.',
+               'allowed_actions}], next, total: skills on all pages}. Mode Automatic is Live in the UI.',
     'errors': 'AI features off; "Not permitted".'})
 def skills_list(after=None, limit=30):
     from relay_core.ai import configuration
-    page = configuration.directory(after, limit=limit)
+    page = configuration.directory(after, limit=limit, with_total=1)
     return {**page, 'items': [skill_row(row) for row in page['items']]}
 
 
