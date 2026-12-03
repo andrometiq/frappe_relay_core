@@ -7,24 +7,23 @@
   "naming_rule": "Random",
   "in_create": 1,
   "read_only": 1,
-  "description": "A rolling AI summary of one chat of a Relay Contact (the contact with one business record, as in Relay Chat) and the mood of its latest messages. Relay jobs keep it current; replies read it through reply_context.",
+  "description": "The head summary of one chat of a Relay Contact (the contact with one business record, as in Relay Chat): lasting facts, open requests and the mood of its latest messages. Its Week, Month and Year summaries are Relay Memory rows. Relay jobs keep them current; replies read them through reply_context.",
   "field_order": [
     "relay_contact",
     "business_doctype",
     "business_name",
     "mood",
     "mood_reason",
-    "week_start",
-    "this_week",
-    "last_week",
-    "earlier",
     "facts",
     "open_requests",
     "last_message",
     "message_count",
     "summarised_at",
     "status",
-    "error"
+    "error",
+    "backfilled_until",
+    "backfill_status",
+    "backfill_error"
   ],
   "fields": [
     {
@@ -70,31 +69,6 @@
       "read_only": 1
     },
     {
-      "fieldname": "week_start",
-      "label": "Week start",
-      "fieldtype": "Date",
-      "read_only": 1,
-      "description": "The Monday of the this-week section. A later week moves the sections back when they are read."
-    },
-    {
-      "fieldname": "this_week",
-      "label": "This week",
-      "fieldtype": "Small Text",
-      "read_only": 1
-    },
-    {
-      "fieldname": "last_week",
-      "label": "Last week",
-      "fieldtype": "Small Text",
-      "read_only": 1
-    },
-    {
-      "fieldname": "earlier",
-      "label": "Earlier",
-      "fieldtype": "Small Text",
-      "read_only": 1
-    },
-    {
       "fieldname": "facts",
       "label": "Key facts and preferences",
       "fieldtype": "Small Text",
@@ -113,7 +87,8 @@
       "label": "Last summarised message",
       "fieldtype": "Link",
       "options": "Relay Message",
-      "read_only": 1
+      "read_only": 1,
+      "description": "The newest message that the facts, open requests and mood cover."
     },
     {
       "fieldname": "message_count",
@@ -142,6 +117,27 @@
       "fieldtype": "Small Text",
       "read_only": 1,
       "description": "Why the last model call failed. The summary keeps its last good value."
+    },
+    {
+      "fieldname": "backfilled_until",
+      "label": "Backfilled until",
+      "fieldtype": "Link",
+      "options": "Relay Message",
+      "read_only": 1,
+      "description": "The newest message of the chat when its last backfill finished. A backfill skips the chat until a newer message arrives."
+    },
+    {
+      "fieldname": "backfill_status",
+      "label": "Backfill status",
+      "fieldtype": "Select",
+      "options": "\nQueued\nDone\nPartial\nFailed",
+      "read_only": 1
+    },
+    {
+      "fieldname": "backfill_error",
+      "label": "Backfill error",
+      "fieldtype": "Small Text",
+      "read_only": 1
     }
   ],
   "permissions": [

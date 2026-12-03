@@ -327,30 +327,5 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(hashes, {'acme.order_status': order_status.code_hash})
 
 
-class EpisodeFoldTests(unittest.TestCase):
-    def test_long_episodes_queue_one_fold(self):
-        from relay_core.ai import memory
-        record = memory.Memory.__new__(memory.Memory)
-        record.key = {'business_doctype': 'Customer', 'business_name': 'Kestrel Traders', 'address': '919999999999',
-                      'company': 'Acme Textiles', 'provider': 'WhatsApp'}
-        record.get_cursor = Mock(return_value='MSG-1')
-        with patch.object(memory, 'memory_model', return_value='Memory Model'), \
-                patch.object(memory, 'window_start', return_value='2026-11-01'), \
-                patch.object(memory, 'queue') as queue:
-            for count, queued in ((40, False), (41, True)):
-                record.messages = Mock(return_value=[{}] * count)
-                memory.fold_long_episode(record)
-                self.assertEqual(queue.called, queued)
-            queue.assert_called_once_with('fold', ('Customer', 'Kestrel Traders', '919999999999', 'Acme Textiles',
-                                                   'WhatsApp'))
-            self.assertEqual(record.messages.call_args.kwargs, {'after': 'MSG-1', 'limit': 41})
-
-    def test_no_memory_model_queues_nothing(self):
-        from relay_core.ai import memory
-        with patch.object(memory, 'memory_model', return_value=None), patch.object(memory, 'queue') as queue:
-            memory.fold_long_episode(Mock())
-        queue.assert_not_called()
-
-
 if __name__ == '__main__':
     unittest.main()

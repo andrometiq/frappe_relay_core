@@ -14,7 +14,8 @@ GUIDE = """# Relay guide
 - **Channel** (`RELAY-CH-##########`): one WhatsApp number, Telegram bot or mailbox. `channels_list` gives them.
 - **Message** (`RELAY-MSG-##########`): one incoming or outgoing message in a chat.
 - **Chat**: all messages of one Contact. `inbox_list` lists chats; `messages_list` reads one.
-- **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles; `memory_read` gives its saved AI memory.
+- **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles.
+- **Chat summary**: `reply_context` gives a chat's summary of this week, last week and this month, its lasting facts, open requests and mood, and the latest messages raw. `memory_read` pages older month and year summaries of one chat or of every chat of a business record.
 - **Business lookup**: a business type the business lets you search, such as distributors by city. `business_lookup_types` lists them; `business_lookup` returns only the fields the business chose to share.
 - **Ticket** (`TKT-#####`): a support case made from messages.
 - **Template**: a WhatsApp message approved by Meta. Only templates can start a chat or reach a person after 24 hours.

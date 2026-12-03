@@ -167,6 +167,12 @@ class ScopedAgentTests(unittest.TestCase):
                 handler.assert_called_once()
                 self.assert_refused(name, outside)
 
+    def test_memory_read_of_one_chat_needs_the_scope_chat(self):
+        self.assertFalse(self.call('memory_read', {'contact': CHAT})[0]['isError'])
+        self.assert_refused('memory_read', {'contact': OTHER_CHAT})
+        self.assert_refused('memory_read', {'contact': OTHER_CHAT, 'record_doctype': OWN_RECORD[0],
+                                            'record_name': OWN_RECORD[1]})
+
     def test_a_send_after_a_message_of_another_chat_is_refused(self):
         self.assert_refused('chat_send_text', send(after_message=FOREIGN))
 

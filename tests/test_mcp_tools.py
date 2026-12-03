@@ -25,8 +25,9 @@ CASES = {
                      (('Customer', 'ac', None), {'limit': 120, 'with_total': 1})),
     'records_messages': ({'doctype': 'Customer', 'name': 'C1', 'limit': 5}, [('relay_core.business_inbox', 'messages', {'items': []})],
                          (('Customer', 'C1'), {'before': None, 'channel': None, 'limit': 5})),
-    'memory_read': ({'record_doctype': 'Customer', 'record_name': 'C1', 'level': 'month', 'limit': 6},
-                    [('relay_core.ai.memory', 'record_rows', [])], (('Customer', 'C1', 'Month', 6), {})),
+    'memory_read': ({'record_doctype': 'Customer', 'record_name': 'C1', 'level': 'year', 'limit': 6},
+                    [('relay_core.ai.contact_summary', 'period_rows', {'items': [], 'next': None, 'total': 0})],
+                    ((None, 'Customer', 'C1', 'year', None, 6), {})),
     'business_lookup_types': ({}, [('relay_core.business_lookup', 'types', {'items': []})], ((), {})),
     'business_lookup': ({'business_type': 'Customer', 'filters': {'city': 'Madurai'}, 'limit': 3},
                         [('relay_core.business_lookup', 'search', {'items': []})], (('Customer', {'city': 'Madurai'}, '', 3), {})),
@@ -255,22 +256,26 @@ class SchemaTests(unittest.TestCase):
         self.assertIn('must be integer', check(schema, {'starred': True}))
         self.assertIn('invalid format', check(registry.TOOLS['messages_list'].schema, {'contact': 'frappe.db.sql'}))
 
-    def test_memory_read_takes_a_known_level_and_at_most_twelve_rows(self):
+    def test_memory_read_takes_a_chat_or_a_record_a_known_level_and_at_most_twelve_rows(self):
         schema = registry.TOOLS['memory_read'].schema
         record = {'record_doctype': 'Customer', 'record_name': 'C1'}
-        self.assertIsNone(check(schema, record))
+        for arguments in (record, {'contact': CON}, {'contact': CON, 'level': 'day', 'before': '2026-11-01'}):
+            self.assertIsNone(check(schema, arguments))
         self.assertIn('must be one of', check(schema, {**record, 'level': 'hour'}))
         self.assertIn('12', check(schema, {**record, 'limit': 13}))
-        self.assertIn('record_name is required', check(schema, {'record_doctype': 'Customer'}))
+        self.assertIn('invalid format', check(schema, {'contact': 'frappe.db.sql'}))
+        self.assertIn('invalid format', check(schema, {'contact': CON, 'before': 'last month'}))
         self.assertEqual(registry.TOOLS['memory_read'].safety, READ)
 
-    def test_memory_read_defaults_to_four_week_rows_and_denies_an_unreadable_record(self):
+    def test_memory_read_defaults_to_six_month_rows_and_denies_an_unreadable_chat(self):
         import frappe
-        with patch('relay_core.ai.memory.record_rows', return_value=[]) as rows:
-            self.assertEqual(registry.TOOLS['memory_read'].handler(record_doctype='Customer', record_name='C1'), {'items': []})
-        rows.assert_called_once_with('Customer', 'C1', 'Week', 4)
-        with patch('relay_core.ai.memory.record_rows', side_effect=frappe.PermissionError), patch.object(frappe, 'log_error'):
-            result = registry.call('memory_read', {'record_doctype': 'Customer', 'record_name': 'C1'})
+        page = {'items': [], 'next': None, 'total': 0}
+        with patch('relay_core.ai.contact_summary.period_rows', return_value=page) as rows:
+            self.assertEqual(registry.TOOLS['memory_read'].handler(contact=CON), page)
+        rows.assert_called_once_with(CON, None, None, 'month', None, 6)
+        with patch('relay_core.ai.contact_summary.period_rows', side_effect=frappe.PermissionError), \
+                patch.object(frappe, 'log_error'):
+            result = registry.call('memory_read', {'contact': CON})
         self.assertTrue(result['isError'])
         self.assertTrue(result['content'][0]['text'].startswith('Not permitted'))
 

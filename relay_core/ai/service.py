@@ -109,10 +109,9 @@ def decide(skill, message, run_id=None, *, deadline=None):
         return decide_text(skill, text, user, business, scope, [], run_id=run_id, deadline=deadline)
     history = conversation_history(skill, message, user, business, scope)
     from relay_core.ai.event_memory import ReplyContext
-    # The authenticated sender's own memory of this record on this company and provider, plus events published to
-    # its business type.
-    reference = ReplyContext(business, scope['company'], scope['provider'],
-                             message.sender_endpoint or message.relay_contact, user)
+    # The summary of the sender's own chat when every summarised message is on this company's channels, plus events
+    # published to its business type.
+    reference = ReplyContext(business, scope['company'], message, user)
     reference.recall(skill, text)
     if message.message_type in ('photo', 'image'):
         from relay_core.automation.multimodal import context as media_context

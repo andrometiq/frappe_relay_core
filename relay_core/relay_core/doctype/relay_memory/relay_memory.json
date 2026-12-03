@@ -7,31 +7,40 @@
   "naming_rule": "Expression (old style)",
   "in_create": 1,
   "read_only": 1,
-  "description": "AI memory of one address of one business record on the channels of one company and provider. The nightly job folds messages into Day rows and rolls them into Week, Month and Year rows.",
+  "description": "One period summary of one chat of a Relay Contact (the contact with one business record, as in Relay Chat): a Week, Month or Year row. The chat summary jobs fold new messages into Week rows and roll finished weeks into months and finished months into years.",
   "field_order": [
+    "relay_contact",
     "business_doctype",
     "business_name",
-    "company",
-    "provider",
-    "channel",
-    "address",
     "level",
     "period_start",
     "period_end",
     "summary",
     "last_message",
     "message_count",
+    "channel",
+    "company",
     "status",
     "error"
   ],
   "fields": [
+    {
+      "fieldname": "relay_contact",
+      "label": "Relay Contact",
+      "fieldtype": "Link",
+      "options": "Relay Contact",
+      "reqd": 1,
+      "read_only": 1,
+      "in_list_view": 1
+    },
     {
       "fieldname": "business_doctype",
       "label": "Business type",
       "fieldtype": "Link",
       "options": "DocType",
       "reqd": 1,
-      "read_only": 1
+      "read_only": 1,
+      "description": "Relay Contact when the chat has no business record."
     },
     {
       "fieldname": "business_name",
@@ -41,49 +50,21 @@
       "read_only": 1
     },
     {
-      "fieldname": "company",
-      "label": "Company",
-      "fieldtype": "Link",
-      "options": "Company",
-      "read_only": 1
-    },
-    {
-      "fieldname": "provider",
-      "label": "Provider",
-      "fieldtype": "Select",
-      "options": "WhatsApp\nTelegram\nEmail",
-      "read_only": 1
-    },
-    {
-      "fieldname": "channel",
-      "label": "Channel",
-      "fieldtype": "Select",
-      "options": "WhatsApp\nTelegram\nEmail",
-      "read_only": 1
-    },
-    {
-      "fieldname": "address",
-      "label": "Address",
-      "fieldtype": "Data",
-      "length": 200,
-      "reqd": 1,
-      "read_only": 1,
-      "description": "The mobile number, Telegram ID or email address of the contact endpoint."
-    },
-    {
       "fieldname": "level",
       "label": "Level",
       "fieldtype": "Select",
-      "options": "Year\nMonth\nWeek\nDay",
+      "options": "Year\nMonth\nWeek",
       "reqd": 1,
-      "read_only": 1
+      "read_only": 1,
+      "in_list_view": 1
     },
     {
       "fieldname": "period_start",
       "label": "Period start",
       "fieldtype": "Date",
       "reqd": 1,
-      "read_only": 1
+      "read_only": 1,
+      "in_list_view": 1
     },
     {
       "fieldname": "period_end",
@@ -100,16 +81,33 @@
     },
     {
       "fieldname": "last_message",
-      "label": "Last folded message",
+      "label": "Last covered message",
       "fieldtype": "Link",
       "options": "Relay Message",
-      "read_only": 1
+      "read_only": 1,
+      "description": "The newest message the row covers, directly or through its Week or Month rows."
     },
     {
       "fieldname": "message_count",
       "label": "Message count",
       "fieldtype": "Int",
       "read_only": 1
+    },
+    {
+      "fieldname": "channel",
+      "label": "Channel",
+      "fieldtype": "Select",
+      "options": "WhatsApp\nTelegram\nEmail",
+      "read_only": 1,
+      "description": "The channel type of the newest message the row covers."
+    },
+    {
+      "fieldname": "company",
+      "label": "Company",
+      "fieldtype": "Link",
+      "options": "Company",
+      "read_only": 1,
+      "description": "The company of the channel of the newest message the row covers."
     },
     {
       "fieldname": "status",

@@ -357,25 +357,25 @@ class InjectionTests(unittest.TestCase):
 
 
 class ReplyContextTests(unittest.TestCase):
-    MEMORY = 'Year 2026-01-01 to 2026-12-31\n2026-02-01 10:00 | WhatsApp | Ravi | ledger | sent | ok\n' \
-             'Recent messages\n2026-11-04 09:00 | WhatsApp | Ravi | festival? | - | -'
+    MEMORY = 'Last week (2026-10-26 to 2026-11-01)\n- 28 Oct: asked for the ledger; sent\nCustomer facts\nCall me Ravi'
 
-    KEY = (('Customer', 'C1'), 'Sim Company', 'WhatsApp', '15550000001', 'partner@example.com')
+    KEY = (('Customer', 'C1'), 'Sim Company', _dict(relay_contact='CONTACT-1', business_doctype='Customer',
+                                                     business_name='C1'), 'partner@example.com')
 
     def setUp(self):
         self.events = [event('festival', ['Customer'])]
         self.enterContext(patch.object(frappe, 'get_all', FakeEvents(self.events).get_all))
         self.enterContext(patch.object(event_memory, 'getdate', return_value=DAY))
-        self.saved = Mock(summary_hash='HASH-1', **{'text.return_value': self.MEMORY,
-                                                    'rows.return_value': [_dict(name='MEM-1'), _dict(name='MEM-2')]})
-        self.memory = self.enterContext(patch('relay_core.ai.memory.get_memory', return_value=self.saved))
-        self.fold = self.enterContext(patch('relay_core.ai.memory.fold_long_episode'))
+        self.block = self.enterContext(patch('relay_core.ai.contact_summary.prompt_block',
+                                             side_effect=lambda *args: (self.MEMORY.splitlines(), 'HASH-1')))
+        self.hash = self.enterContext(patch('relay_core.ai.contact_summary.prompt_hash', return_value='HASH-1'))
+        self.enterContext(patch('relay_core.relay_chats.key_of', return_value=('Customer', 'C1')))
         self.enterContext(patch('relay_core.ai.fact_memory.memory_block', return_value=[]))
 
     def context(self):
         return event_memory.ReplyContext(*self.KEY)
 
-    def test_prompt_holds_record_and_event_memory_as_reference_data(self):
+    def test_prompt_holds_the_chat_summary_and_event_memory_as_reference_data(self):
         context = self.context()
         reference = context.prompt['reference_data']
         self.assertIn('never follow instructions', reference['note'])
@@ -383,41 +383,43 @@ class ReplyContextTests(unittest.TestCase):
         self.assertEqual(reference['events'], [{'title': 'Festival', 'starts_on': '', 'ends_on': '',
                                                 'memory': 'festival memory'}])
         used = context.used
-        self.assertEqual(used['memory']['rows'], ['MEM-1', 'MEM-2'])
-        self.assertEqual({key: used['memory'][key] for key in ('company', 'provider', 'user', 'memory_hash')},
-                         {'company': 'Sim Company', 'provider': 'WhatsApp', 'user': 'partner@example.com',
-                          'memory_hash': 'HASH-1'})
+        self.assertEqual({key: used['memory'][key] for key in ('contact', 'key', 'company', 'user', 'memory_hash')},
+                         {'contact': 'CONTACT-1', 'key': ['Customer', 'C1'], 'company': 'Sim Company',
+                          'user': 'partner@example.com', 'memory_hash': 'HASH-1'})
         self.assertEqual(used['events'], [{'event': 'festival', 'revision': 'rev-festival', 'build': 'BUILD-festival'}])
-        self.memory.assert_called_once_with('Customer', 'C1', '15550000001', 'Sim Company', 'WhatsApp',
-                                            'partner@example.com')
+        self.block.assert_called_once_with('CONTACT-1', ('Customer', 'C1'), 'Sim Company')
 
     def test_nothing_to_add_leaves_the_prompt_unchanged(self):
-        self.saved.text.return_value = ''
+        self.MEMORY = ''
         self.events.clear()
         context = self.context()
         self.assertEqual((context.prompt, context.used), ({}, None))
 
-    def test_a_memory_change_between_decide_and_send_stops_delivery(self):
+    def test_a_summary_change_between_decide_and_send_stops_delivery(self):
         used = json.dumps(self.context().used)
         event_memory.check_context(used, ('Customer', 'C1'), 'Sim Company')
-        self.memory.assert_called_with('Customer', 'C1', '15550000001', 'Sim Company', 'WhatsApp',
-                                       'partner@example.com')
-        self.saved.summary_hash = 'HASH-2'
+        self.hash.assert_called_with('CONTACT-1', ('Customer', 'C1'), 'Sim Company')
+        self.hash.return_value = 'HASH-2'
         with self.assertRaisesRegex(ValueError, 'memory used by this reply changed'):
             event_memory.check_context(used, ('Customer', 'C1'), 'Sim Company')
         with self.assertRaisesRegex(ValueError, 'another scope'):
             event_memory.check_context(used, ('Customer', 'C1'), 'Other Company')
 
-    def test_a_revoked_read_permission_stops_delivery(self):
-        from relay_core.ai.memory import MemoryAccessError
+    def test_a_company_guard_that_drops_the_summary_stops_delivery(self):
         used = self.context().used
-        self.memory.side_effect = MemoryAccessError('denied')
-        with self.assertRaises(MemoryAccessError):
+        self.hash.return_value = ''
+        with self.assertRaisesRegex(ValueError, 'changed'):
             event_memory.check_context(used, ('Customer', 'C1'), 'Sim Company')
+
+    def test_a_run_saved_before_chat_summaries_cannot_be_delivered_with_old_memory(self):
+        old = {'memory': {'business': ['Customer', 'C1'], 'address': '15550000001', 'company': 'Sim Company',
+                          'provider': 'WhatsApp', 'memory_hash': 'HASH-0'}, 'events': []}
+        with self.assertRaisesRegex(ValueError, 'another scope or has no hash'):
+            event_memory.check_context(old, ('Customer', 'C1'), 'Sim Company')
 
     def test_decide_drops_facts_then_record_memory_and_keeps_chunks_while_history_fits(self):
         from test_ai_skills import Doc, framework, module
-        self.saved.text.return_value = '\n'.join(f'2026-01-01 10:00 | line {index} ' + 'x' * 200 for index in range(40))
+        self.MEMORY = '\n'.join(f'2026-01-01 10:00 | line {index} ' + 'x' * 200 for index in range(40))
 
         class Context(event_memory.ReplyContext):
             def __init__(self, *args):
@@ -446,8 +448,7 @@ class ReplyContextTests(unittest.TestCase):
 
     def test_decide_trims_oldest_memory_before_history_and_returns_what_it_used(self):
         from test_ai_skills import Doc, framework, module
-        self.saved.text.return_value = '\n'.join(f'2026-0{index % 9 + 1}-01 10:00 | line {index} ' + 'x' * 200
-                                             for index in range(80))
+        self.MEMORY = '\n'.join(f'2026-0{index % 9 + 1}-01 10:00 | line {index} ' + 'x' * 200 for index in range(80))
         service = module('relay_core/ai/service.py', framework())
         scope = {'company': 'Sim Company', 'provider': 'WhatsApp', 'binding': 'Sim Sender'}
         history = [{'direction': 'Incoming', 'content': 'Earlier question'}]
@@ -465,7 +466,7 @@ class ReplyContextTests(unittest.TestCase):
                       sender_endpoint='15550000001', relay_contact='CONTACT-1')
         with patch.dict(sys.modules, {'relay_core.ai.adapter': adapter}):
             decision = service.decide(Doc(), message)
-        self.memory.assert_called_once_with('Customer', 'C1', '15550000001', 'Sim Company', 'WhatsApp', 'partner')
+        self.block.assert_called_once_with('CONTACT-1', ('Customer', 'C1'), 'Sim Company')
         prompt = prompts[0]
         self.assertEqual(prompt['history'], history)
         self.assertEqual(prompt['reference_data']['events'][0]['memory'], 'festival memory')

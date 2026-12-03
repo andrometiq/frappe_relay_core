@@ -70,21 +70,31 @@ def records_messages(doctype, name, before=None, channel=None, limit=50):
     return messages(doctype, name, before=before, channel=channel, limit=limit)
 
 
-@tool('memory_read', READ, obj({'record_doctype': NAME_FIELD, 'record_name': NAME_FIELD,
-                                'level': {'type': 'string', 'enum': ['day', 'week', 'month', 'year'], 'default': 'week'},
-                                'limit': limit(12, 4)}, ('record_doctype', 'record_name')), {
-    'summary': 'Read the saved AI memory of one business record: Day, Week, Month or Year summaries of its chats, newest '
-               'first; only rows whose last build succeeded. The nightly job builds them; Day rows stay 7 days and '
-               'Week rows this month. Needs AI features on and the Relay Communication Manager or Relay AI Admin role.',
-    'use_when': 'you need what happened with a customer or another business record over days, weeks or months.',
-    'avoid_when': 'you need the exact messages; use records_messages.',
-    'returns': '{items: [{level, channel, company, period_start, period_end, summary, message_count}]}; one row per chat '
-               'address and period. Summary lines are "time | channel | who | asked | sent | outcome".',
-    'errors': '"Not permitted" while AI features are off, for a user without those roles, or for a record the user '
-              'cannot read; "Not found".'})
-def memory_read(record_doctype, record_name, level='week', limit=4):
-    from relay_core.ai.memory import record_rows
-    return {'items': record_rows(record_doctype, record_name, level.capitalize(), limit)}
+@tool('memory_read', READ, obj({
+        'contact': {'type': 'string', 'pattern': '^RELAY-CON-[0-9]{10}$',
+                    'description': 'Relay Contact id: reads the chat of its newest message, as reply_context does.'},
+        'record_doctype': NAME_FIELD, 'record_name': NAME_FIELD,
+        'level': {'type': 'string', 'enum': ['week', 'month', 'year', 'day'], 'default': 'month',
+                  'description': 'day is read as week.'},
+        'before': {'type': 'string', 'pattern': '^[0-9]{4}-[0-9]{2}-[0-9]{2}$',
+                   'description': 'The next value of the previous page: only periods that start before it.'},
+        'limit': limit(12, 6)}), {
+    'summary': 'Read older chat summaries, one per week, month or year, newest first; only rows whose last build '
+               'succeeded. Give contact for one chat, or record_doctype and record_name for every chat of a business '
+               'record. reply_context already gives this week, last week and this month; read months and years here '
+               'when you need them. Needs AI features on; contact needs read access to every message of the chat, a '
+               'record needs the Relay Communication Manager or Relay AI Admin role.',
+    'use_when': 'you need what happened with a customer before this month, or reply_context summary.older counts rows.',
+    'avoid_when': 'you need the exact messages; use messages_list or records_messages.',
+    'returns': '{items: [{level, contact, period_start, period_end, summary, message_count, channel, company}], next: '
+               'pass as before for older periods or null, total: rows of this level on all pages}. Summary lines are '
+               '"- 03 Dec: what happened". A page never splits one period, so it may hold more than limit rows.',
+    'errors': '"Not permitted" while AI features are off, for a chat the user cannot read in full, for a record '
+              'without those roles or that the user cannot read; "Give contact, or record_doctype and record_name"; '
+              '"Not found".'})
+def memory_read(contact=None, record_doctype=None, record_name=None, level='month', before=None, limit=6):
+    from relay_core.ai.contact_summary import period_rows
+    return period_rows(contact, record_doctype, record_name, level, before, limit)
 
 
 @tool('business_lookup_types', READ, obj({}), {

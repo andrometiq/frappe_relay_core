@@ -42,7 +42,7 @@ CHECKS = {
     'message_channel': '`channel`, when given with `message`, is the channel of that message: a reply goes on its own channel',
     'emails': 'every `to` and `cc` address is a verified endpoint of the scope chat on `channel`',
     'business': '`business_doctype` and `business_name`, when given, are a scope record',
-    'memory': '`record_doctype` and `record_name` are a scope record',
+    'memory': '`contact`, when given, is the scope chat; else `record_doctype` and `record_name` are a scope record',
     'ticket': '`name` is a ticket of the scope chat (its first message is from that chat)',
 }
 
@@ -114,6 +114,8 @@ class Scope:
         return pair == (None, None) or pair in self.records
 
     def has_memory(self, arguments) -> bool:
+        if arguments.get('contact'):
+            return self.has_chat(arguments)
         return (arguments.get('record_doctype'), arguments.get('record_name')) in self.records
 
     def has_ticket(self, arguments) -> bool:

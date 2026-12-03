@@ -15,7 +15,8 @@ The older `relay.*` tool names still work but are not listed.
 - **Channel** (`RELAY-CH-##########`): one WhatsApp number, Telegram bot or mailbox. `channels_list` gives them.
 - **Message** (`RELAY-MSG-##########`): one incoming or outgoing message in a chat.
 - **Chat**: all messages of one Contact. `inbox_list` lists chats; `messages_list` reads one.
-- **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles; `memory_read` gives its saved AI memory.
+- **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles.
+- **Chat summary**: `reply_context` gives a chat's summary of this week, last week and this month, its lasting facts, open requests and mood, and the latest messages raw. `memory_read` pages older month and year summaries of one chat or of every chat of a business record.
 - **Business lookup**: a business type the business lets you search, such as distributors by city. `business_lookup_types` lists them; `business_lookup` returns only the fields the business chose to share.
 - **Ticket** (`TKT-#####`): a support case made from messages.
 - **Template**: a WhatsApp message approved by Meta. Only templates can start a chat or reach a person after 24 hours.
@@ -119,7 +120,7 @@ Tools with a scope target:
 - `chat_send_text`: `message` is a message of the scope chat.
 - `chat_start`: `contact` is the Frappe Contact of the scope chat; `business_doctype` and `business_name`, when given, are a scope record.
 - `contacts_read`: `contact` is the scope chat.
-- `memory_read`: `record_doctype` and `record_name` are a scope record.
+- `memory_read`: `contact`, when given, is the scope chat; else `record_doctype` and `record_name` are a scope record.
 - `message_feedback_add`: `message` is a message of the scope chat.
 - `message_feedback_list`: `message` is a message of the scope chat.
 - `messages_document_read`: `message` is a message of the scope chat.
@@ -658,13 +659,13 @@ Create or change a standing instruction. Blank company and business_doctype appl
 
 ### `memory_read` (R)
 
-Read the saved AI memory of one business record: Day, Week, Month or Year summaries of its chats, newest first; only rows whose last build succeeded. The nightly job builds them; Day rows stay 7 days and Week rows this month. Needs AI features on and the Relay Communication Manager or Relay AI Admin role.
+Read older chat summaries, one per week, month or year, newest first; only rows whose last build succeeded. Give contact for one chat, or record_doctype and record_name for every chat of a business record. reply_context already gives this week, last week and this month; read months and years here when you need them. Needs AI features on; contact needs read access to every message of the chat, a record needs the Relay Communication Manager or Relay AI Admin role.
 
-- **Use when:** you need what happened with a customer or another business record over days, weeks or months.
-- **Do not use when:** you need the exact messages; use records_messages.
-- **Returns:** {items: [{level, channel, company, period_start, period_end, summary, message_count}]}; one row per chat address and period. Summary lines are "time | channel | who | asked | sent | outcome".
-- **Common errors:** "Not permitted" while AI features are off, for a user without those roles, or for a record the user cannot read; "Not found".
-- **Arguments:** `record_doctype`, `record_name`, `level`?, `limit`?
+- **Use when:** you need what happened with a customer before this month, or reply_context summary.older counts rows.
+- **Do not use when:** you need the exact messages; use messages_list or records_messages.
+- **Returns:** {items: [{level, contact, period_start, period_end, summary, message_count, channel, company}], next: pass as before for older periods or null, total: rows of this level on all pages}. Summary lines are "- 03 Dec: what happened". A page never splits one period, so it may hold more than limit rows.
+- **Common errors:** "Not permitted" while AI features are off, for a chat the user cannot read in full, for a record without those roles or that the user cannot read; "Give contact, or record_doctype and record_name"; "Not found".
+- **Arguments:** `contact`?, `record_doctype`?, `record_name`?, `level`?, `before`?, `limit`?
 
 ### `message_feedback_add` (W)
 
@@ -792,7 +793,7 @@ Everything you need before you reply in one chat: the persona to reply as, the c
 
 - **Use when:** always, right before you write a reply or a template to this chat.
 - **Do not use when:** you only browse chats; use inbox_list or messages_list.
-- **Returns:** {contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: {persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, available_to}], knowledge: [{title, instructions}], summary: {as_of, covers_until, this_week, last_week, earlier, facts, open_requests} or null (a rolling summary of this chat, for continuity), mood: {mood (positive, neutral, annoyed or angry), reason, as_of, covers_until} or null (the customer's mood up to the message covers_until; newer messages win), messages: [oldest first], reply_window: {open, ...}, taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest incoming message as messages_read_one gives them}. A section your user may not read is null; facts not in events or knowledge are unknown.
+- **Returns:** {contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: {persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, available_to}], knowledge: [{title, instructions}], summary: {as_of, covers_until, this_week, last_week, earlier (same text as this_month.text), this_month: {period_start, period_end, text: the finished weeks of this month}, facts, open_requests, older: {months, years, read_with: "memory_read"} (counts of older summaries), unsummarised: messages after covers_until (at most 100)} or null (crisp dated lines of this chat, for continuity), mood: {mood (positive, neutral, annoyed or angry), reason, as_of, covers_until} or null (the customer's mood up to the message covers_until; newer messages win), messages: [oldest first], reply_window: {open, ...}, taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest incoming message as messages_read_one gives them}. A section your user may not read is null; facts not in events or knowledge are unknown.
 - **Common errors:** "Not found" or "Not permitted" for a chat outside the user's scope; "Too many knowledge instructions".
 - **Arguments:** `contact`, `limit`?
 

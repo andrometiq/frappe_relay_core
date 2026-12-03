@@ -23,7 +23,6 @@ scheduler_events = {
             "recover_business_events")],
         "*/10 * * * *": ["relay_core.scheduled_jobs.sync_whatsapp_templates",
                          "relay_core.scheduled_jobs.summarise_recent_contacts"],
-        "30 1 * * *": ["relay_core.scheduled_jobs.build_ai_memory"],
         "0 2 * * *": ["relay_core.scheduled_jobs.summarise_contacts_daily"],
     },
     "hourly": ["relay_core.scheduled_jobs.expire_approvals", "relay_core.scheduled_jobs.recover_received_media"],

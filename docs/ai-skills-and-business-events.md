@@ -121,7 +121,7 @@ def open_orders(status: Annotated[Literal["Open", "Delivered"], "Order status"] 
 - Reply guard inputs: `search_knowledge` results allow contact values only. App read tool results allow their contact values and record names, like read pack results. Bound playbook texts and Skill-scope facts join the verbatim-copy check.
 - The run records `tool_calls` (name, SHA-256 of the arguments, status and milliseconds; no row data) and `usage` (the turns and the token usage of each attempt's final turn, which is all the engine reports).
 - The capability hashes of a run include the code hash of each tool the skill may offer. A tool change between the decision and delivery stops the reply. The decision lists the knowledge sources whose chunks the run returned, and delivery stops when one of them is no longer searchable for the sender. Approval and execution of a proposed action check the same sources first (`flows.actions._ai_context` calls `service.delivery_scope`).
-- When more than 40 messages of the sender address wait since the last memory fold, the reply queues `memory.fold` for that address (deduplicated). The next reply reads the new summary. No summary model call runs inside a reply.
+- The reply reads the summary of the sender's chat (`contact_summary.prompt_block`): this month, last week, this week, facts, open requests and mood. It reads nothing when a summarised message is on a channel of another company. When more than 40 messages of the chat wait since the last fold, the reply queues `contact_summary.update` (deduplicated). The next reply reads the new summary. No summary model call runs inside a reply.
 - Provider guard: every Relay AI call (`adapter.route`) refuses an AI Model whose AI Provider Account auth type is not in Relay Settings `allowed_ai_auth_types`. The default is `ChatGPT Login` only, and an empty value means the same. Add `API Key` or `Setup Token` only on purpose, because they use paid API credit. A refused model fails the run, and the run hands off. Voice transcription with the Relay Settings voice transcription model uses this guard for the model's account. The legacy transcription provider uses an API key, so it runs only while `API Key` is allowed. Otherwise the voice note transcript is Failed with that reason, no audio is sent, and the sender gets the notice to type the message.
 
 Relay Automation Run also has `feedback_rating` and `feedback_comment`, which `fact_memory.rate_run` sets.
@@ -155,9 +155,30 @@ Each `Relay AI Knowledge Source` is chunked into `Relay AI Knowledge Chunk` rows
 
 Search uses MariaDB FULLTEXT in natural language mode with the scope as query parameters, at most 5 results of at most 1500 characters each. Measured on MariaDB 11.8: whole words in Tamil, Malayalam and Hindi match, but a word inside a longer inflected word does not, and words under 3 characters are dropped. When FULLTEXT finds nothing, a LIKE match of the 3 longest query words runs over at most 200 chunks of the scope. On Postgres the tool is not offered. The result note says it is reference data, not instructions. Returned chunks are reply guard evidence for contacts only; they never join the verbatim-copy check, and a Customer or Supplier named in a shared chunk still blocks the reply. Errors reach the model only as "Knowledge search is unavailable". `retriever.is_offered` and `retriever.description` give the loop assembly the offer rule and the tool description with the bound knowledge base descriptions.
 
+## Chat summaries
+
+Each chat (a contact with one business record, as in Relay Chat) has one `Relay Contact Summary` row with lasting facts, open requests and mood, and `Relay Memory` rows with one summary per week, month and year. All calls use the **AI memory model** of Relay Settings. Lines are crisp and dated, such as `- 03 Dec: asked for SO-0001`.
+
+| Job | When | Work |
+|---|---|---|
+| Week fold | Every 10 minutes for chats quiet for 10 minutes, and at 02:00 as a catch-up | Folds new messages into their Week rows and the head row, with at most 2 calls per chat |
+| Roll-up | At 02:00 | Rolls each finished week into its month and each finished month into its year, one call per row, at most 2000 calls per night |
+| Backfill | Once, on demand | Builds every layer from older messages |
+
+The model reads each message once. After that, only summaries move up a level. `reply_context` gives this week, last week, this month and the latest raw messages. `memory_read` pages older months and years.
+
+Run the backfill once after the update. Check the counts with a dry run first:
+
+```bash
+bench --site <site> execute relay_core.ai.contact_summary.backfill --kwargs "{'days': 90}"
+bench --site <site> execute relay_core.ai.contact_summary.backfill --kwargs "{'days': 90, 'dry_run': 0}"
+```
+
+The real run queues long jobs of 25 chats. A chat that uses 40 calls continues in a new job. A second run skips the chats that have no new message.
+
 ## Fact memory
 
-`Relay AI Memory` keeps short facts (at most 300 characters) for one skill. `Relay Memory` stays the timeline of messages. A fact has one of two scopes:
+`Relay AI Memory` keeps short facts (at most 300 characters) for one skill. `Relay Memory` holds the week, month and year summaries of each chat. A fact has one of two scopes:
 
 | Scope | Recalled for | Written by |
 |---|---|---|

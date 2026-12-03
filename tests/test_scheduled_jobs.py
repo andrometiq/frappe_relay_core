@@ -6,8 +6,7 @@ from relay_core import hooks, operations, scheduled_jobs
 
 def scheduled_methods():
     events = hooks.scheduler_events
-    return [*events['cron']['* * * * *'], *events['cron']['*/10 * * * *'], *events['cron']['30 1 * * *'],
-            *events['daily']]
+    return [*(method for methods in events['cron'].values() for method in methods), *events['daily']]
 
 
 class ScheduledJobTests(unittest.TestCase):
