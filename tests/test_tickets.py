@@ -21,6 +21,11 @@ class TicketTests(unittest.TestCase):
             if not isinstance(value, str) or not re.fullmatch(pattern, value):
                 throw('Invalid reference')
         self.api.validate_reference = reference
+        def page_size(limit, maximum=200):
+            if isinstance(limit, bool) or not str(limit).isdigit() or not 1 <= int(limit) <= maximum:
+                throw('Invalid page size')
+            return int(limit)
+        self.api.page_size = page_size
         self.module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {'frappe':self.f, 'relay_core.api':self.api}):
             spec.loader.exec_module(self.module)
@@ -245,7 +250,7 @@ class TicketTests(unittest.TestCase):
         self.module.directory(mine='0')
         self.assertEqual(listed(self.f.get_list.call_args), {})
         for bad in (dict(query='x' * 81), dict(ticket_status='[1]'), dict(ticket_status=['x'] * 21),
-                    dict(limit=0), dict(limit=31)):
+                    dict(limit=0), dict(limit=201)):
             with self.subTest(bad=bad), self.assertRaises(ValueError): self.module.directory(**bad)
 
     def test_chat_ticket_search_pages_by_twenty_and_matches_every_word_and_any_picked_status(self):
@@ -264,6 +269,20 @@ class TicketTests(unittest.TestCase):
                                               [['subject', 'like', '%parcel%'], 'or', ['brief', 'like', '%parcel%']]])
         self.f.get_list.return_value = rows[:3]
         self.assertIsNone(self.module.directory(contact='RELAY-CON-0000000001', limit=20)['next'])
+
+    def test_directory_honours_a_large_limit_and_counts_every_matching_ticket(self):
+        rows = [Record(name=f'TKT-{n:05d}') for n in range(151, 0, -1)]
+        self.f.get_list = Mock(side_effect=[[Record(tickets=420)], rows])
+        page = self.module.directory(query='late', ticket_status='Open', limit=150, with_total=1, after='TKT-00999')
+        counted, listed_call = self.f.get_list.call_args_list
+        self.assertEqual(counted.kwargs['fields'], [{'COUNT': 'name', 'as': 'tickets'}])
+        self.assertEqual(listed(counted), {'ticket_status': 'Open'})
+        self.assertEqual(listed_call.kwargs['page_length'], 151)
+        self.assertEqual(listed(listed_call)['creation'][0], '<')
+        self.assertEqual((len(page['items']), page['next'], page['total']), (150, {'after': 'TKT-00002'}, 420))
+        self.f.get_list = Mock(return_value=rows[:3])
+        self.assertNotIn('total', self.module.directory())
+        self.assertEqual(self.f.get_list.call_count, 1)
 
     def test_directory_filters_by_contact_of_the_first_linked_message(self):
         self.f.get_list = Mock(return_value=[])

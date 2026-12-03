@@ -506,7 +506,7 @@ class ContactQueueTests(BoundaryTests):
         super().setUp()
         self.access.person_condition = Mock(return_value='1=1')
         self.contacts.require_access = Mock()
-        self.module('relay_core.api', validate_reference=Mock())
+        self.module('relay_core.api', validate_reference=Mock(), page_size=int)
         self.module('relay_core.inbox', directory_items=lambda rows: rows)
         self.db = sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)
@@ -665,7 +665,7 @@ class BusinesslessAccessTests(BoundaryTests):
         super().setUp()
         from relay_core import permissions
         self.permissions = permissions
-        self.module('relay_core.api', validate_reference=Mock())
+        self.module('relay_core.api', validate_reference=Mock(), page_size=int)
         self.module('relay_core.business_groups', responsible=lambda *a: False, responsibility_condition=lambda *a: '1=0')
         self.module('pypika.functions', Count=lambda field: Expression('COUNT(*)'))
         self.inbox = self.load('relay_core.inbox')

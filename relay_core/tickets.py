@@ -7,7 +7,7 @@ from contextvars import ContextVar
 import frappe
 from relay_core import ai_features, ticket_settings
 from relay_core.permissions import require_access, readable_contact
-from relay_core.api import validate_reference
+from relay_core.api import page_size, validate_reference
 
 _episode_transition = ContextVar('relay_episode_transition', default=None)
 LIST_FIELDS = ['name', 'subject', 'ticket_status', 'ticket_type', 'assigned_to', 'owner', 'creation', 'modified',
@@ -1019,18 +1019,17 @@ def mentioned_tickets():
 @frappe.whitelist(methods=['GET'])
 def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=None, ticket_type=None,
               exclude_assignees=None, business_type=None, state=None, assigned=None, unlinked=None,
-              resolved_today=None, mentioned=None, contact=None, limit=30):
-    """Newest tickets first, `limit` (at most 30) per page; `after` continues below the given ticket.
+              resolved_today=None, mentioned=None, contact=None, limit=30, with_total=0):
+    """Newest tickets first, `limit` (at most 200) per page; `after` continues below the given ticket.
 
     Every word of `query` is in the subject or the brief. `ticket_status` is one status or a JSON list of them.
     `state` limits to statuses of that type unless `ticket_status` is given; `resolved_today` is
-    tickets closed today; `mentioned` is tickets that mention the user; `contact` is the tickets of that Relay Contact."""
+    tickets closed today; `mentioned` is tickets that mention the user; `contact` is the tickets of that Relay Contact.
+    `with_total` adds `total`, the tickets that match the filters on every page."""
     require_access()
     if not isinstance(query, str) or len(query) > 80:
         frappe.throw('Invalid ticket search')
-    limit = frappe.utils.cint(limit)
-    if not 1 <= limit <= 30:
-        frappe.throw('Invalid ticket page size')
+    limit = page_size(limit)
     filters = {}
     if business_type:
         from relay_core.business_inbox import check_type
@@ -1075,6 +1074,8 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         if 'name' in filters:
             names &= set(filters['name'][1])
         filters['name'] = ['in', sorted(names) or ['']]
+    total = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=[{'COUNT': 'name', 'as': 'tickets'}],
+                            order_by='')[0].tickets if frappe.utils.cint(with_total) else None
     if after:
         validate_reference(after, 'TKT')
         created = frappe.db.get_value('Relay Ticket', after, 'creation')
@@ -1087,7 +1088,10 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     from relay_core.business_groups import ticket_values
     columns = ticket_values(page, business_type)
     contact_titles(page)
-    return {'items': page, 'next': {'after': page[-1].name} if len(rows) > limit else None, 'group_fields': columns}
+    result = {'items': page, 'next': {'after': page[-1].name} if len(rows) > limit else None, 'group_fields': columns}
+    if total is not None:
+        result['total'] = total
+    return result
 
 
 def status_filter(value):

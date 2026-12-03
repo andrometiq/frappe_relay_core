@@ -32,7 +32,7 @@ class BusinessMessageDisplayTests(unittest.TestCase):
             get_doc=Mock(side_effect=lambda dt, name: self.channel if dt == 'Relay Channel' else self.business), PermissionError=PermissionError)
         spec = importlib.util.spec_from_file_location('tested_business_display', Path('relay_core/business_inbox.py'))
         self.api = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {'frappe':self.f, 'relay_core.api':SimpleNamespace(validate_reference=Mock())}): spec.loader.exec_module(self.api)
+        with patch.dict(sys.modules, {'frappe':self.f, 'relay_core.api':SimpleNamespace(validate_reference=Mock(), page_size=int)}): spec.loader.exec_module(self.api)
         self.api.check_type = Mock()
         self.api.readable_contact = Mock(return_value=(Row(display_name='Maya',contact='maya'), None))
         self.row = Row(name='RELAY-MSG-0000000001',relay_contact='RELAY-CON-0000000001',channel='Support-001',

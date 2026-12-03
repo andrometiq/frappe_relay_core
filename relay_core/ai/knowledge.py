@@ -29,11 +29,13 @@ def is_management(row) -> bool:
 
 
 @frappe.whitelist(methods=['GET'])
-def directory(after=None):
+def directory(after=None, limit=30):
     require_access(DOCTYPE)
+    from relay_core.api import page_size
+    limit = page_size(limit)
     filters = dict(STANDING, **({'name': ['>', after]} if after else {}))
-    rows = frappe.get_list(DOCTYPE, filters=filters, fields=['name', *FIELDS], order_by='name asc', page_length=31)
-    return {'items': rows[:30], 'next': rows[29].name if len(rows) > 30 else None}
+    rows = frappe.get_list(DOCTYPE, filters=filters, fields=['name', *FIELDS], order_by='name asc', page_length=limit + 1)
+    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None}
 
 
 @frappe.whitelist(methods=['POST'])

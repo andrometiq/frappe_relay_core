@@ -1,5 +1,5 @@
 """Bulk WhatsApp campaigns. Creating never sends; start, schedule, resume and retry need confirm."""
-from relay_core.mcp_tools.registry import CONFIRM, CURSOR, NAME_FIELD, READ, SEND, WRITE, ToolError, obj, tool
+from relay_core.mcp_tools.registry import CONFIRM, CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, SEND, WRITE, ToolError, obj, tool
 from relay_core.mcp_tools.send import CHANNEL
 
 ROWS = {'type': 'array', 'items': {'type': 'object'}, 'minItems': 1, 'maxItems': 5000,
@@ -13,15 +13,16 @@ COUNTED = ('start', 'schedule')
 
 @tool('campaigns_list', READ, obj({'query': {'type': 'string', 'maxLength': 140}, 'after': CURSOR,
                                    'status': {'type': 'string', 'enum': ['Draft', 'Scheduled', 'Running', 'Paused', 'Cancelling',
-                                                                         'Completed', 'Cancelled']}}), {
-    'summary': 'List campaigns with status and counts, 30 per page. Communication managers only.',
+                                                                         'Completed', 'Cancelled']},
+                                   'limit': PAGE_LIMIT}), {
+    'summary': 'List campaigns with status and counts. Communication managers only. ' + PAGING,
     'use_when': 'finding a campaign by title or status.',
     'avoid_when': 'you know the campaign name; use campaigns_read.',
     'returns': '{items: [{name, title, status, template_name, total_count, sent_count, replied_count}], next}.',
     'errors': '"Not permitted" for users without the manager role.'})
-def campaigns_list(query='', after=None, status=None):
+def campaigns_list(query='', after=None, status=None, limit=30):
     from relay_core.campaigns import directory
-    return directory(after=after, query=query, status=status)
+    return directory(after=after, query=query, status=status, limit=limit)
 
 
 @tool('campaigns_read', READ, obj({'name': NAME_FIELD, 'after': {'type': 'integer', 'minimum': 0}, 'status': RECIPIENT_STATUS}, ('name',)), {

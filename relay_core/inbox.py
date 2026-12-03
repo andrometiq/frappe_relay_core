@@ -4,7 +4,7 @@ import json
 import frappe
 from relay_core import features
 from relay_core.permissions import require_access, readable_contact
-from relay_core.api import validate_reference
+from relay_core.api import page_size, validate_reference
 
 
 def state_key(contact, user=None):
@@ -72,7 +72,7 @@ ROWS = ('contact', 'business')
 
 @frappe.whitelist(methods=['GET'])
 def directory(query='', before=None, after=None, starred=0, folder='', mode='all', team=None, medium=None, since=None, channel=None,
-              channels=None, business_type=None, business_name=None, rows='contact', assigned=None, limit=None):
+              channels=None, business_type=None, business_name=None, rows='contact', assigned=None, limit=30, with_total=0):
     """Filter before pagination and expose only accessible conversation previews.
 
     `since` returns only conversations active at or after that time, so a live client can update the changed rows.
@@ -80,7 +80,8 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
     `business_type` and `business_name` keep the chats of one business type or record; `none` keeps chats without one.
     Read keeps the chats without unread incoming messages for the session user; Unlinked keeps chats without a business record.
     `assigned='me'` keeps the chats assigned to the session user.
-    `limit` sets the rows of a `rows='business'` page, 1 to 100; it defaults to 30.
+    `limit` sets the rows of a page, 1 to 200 (a `rows='business'` page keeps at most 100); it defaults to 30.
+    `with_total` adds `total` to a contact page: the chats that match the filters and query on every page.
     A search matches every word of the name in any order, or a mobile number or email of the chat.
     `rows='business'` gives the Relay Chat rows: one per readable business record and one per chat whose messages name
     no record. Star, folder and team keep the rows whose last writer is such a chat. Its cursor is opaque and it pages
@@ -90,6 +91,7 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
         frappe.throw('Invalid conversation search')
     if str(starred) not in ('0','1') or mode not in MODES or rows not in ROWS or rows=='business' and before or assigned not in (None,'','me'):
         frappe.throw('Invalid conversation filter')
+    limit=page_size(limit)
     from pypika import Order
     from pypika.functions import Coalesce
     from relay_core.inbox_filters import business_filter, channel_names as chosen_channels
@@ -101,12 +103,19 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
         from relay_core import inbox_records
         return inbox_records.page(query=query, mode=mode, after=after, since=activity_time(since) if since else None,
                                   channels=channel_names, business_type=business_type, business_name=business_name,
-                                  contacts=chosen_contacts(starred, folder, team, assigned), **({'limit': limit} if limit else {}))
+                                  contacts=chosen_contacts(starred, folder, team, assigned), limit=limit)
     activity=Coalesce(contact.last_message_at,contact.creation)
     search=frappe.qb.get_query('Relay Contact',fields=['name','contact','display_name','last_message_at','creation'],filters={},
-                               ignore_permissions=False,order_by='',limit=31)
+                               ignore_permissions=False,order_by='')
     search=filtered_contacts(search, channel_names, business, mode)
     search=chosen_states(search, starred, folder, team, assigned)
+    if query.strip():
+        from relay_core.inbox_records import contact_search
+        search=search.where(contact_search(query))
+    total=None
+    if frappe.utils.cint(with_total):
+        from relay_core.queue_counts import count
+        total=count(search) if channel_names!=[] else 0
     if before or after:
         cursor=before or after;validate_reference(cursor,'CON');anchor,_=readable_contact(cursor)
         stamp=anchor.last_message_at or anchor.creation
@@ -115,14 +124,13 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
     if since:
         search=search.where(activity>=activity_time(since))
     search=search.orderby(activity,order=Order.asc if before else Order.desc).orderby(contact.name,order=Order.asc if before else Order.desc)
-    if query.strip():
-        from relay_core.inbox_records import contact_search
-        search=search.where(contact_search(query))
-    rows=search.run(as_dict=True) if channel_names!=[] else [];more=len(rows)>30;page=rows[:30]
+    rows=search.limit(limit+1).run(as_dict=True) if channel_names!=[] else [];more=len(rows)>limit;page=rows[:limit]
     if before:page.reverse()
     items=directory_items(page,channel_names)
-    return {'items':items,'previous':{'before':page[0].name} if page and (more if before else bool(after)) else None,
+    result={'items':items,'previous':{'before':page[0].name} if page and (more if before else bool(after)) else None,
             'next':{'after':page[-1].name} if page and (bool(before) if before else more) else None}
+    if total is not None:result['total']=total
+    return result
 
 
 def chosen_contacts(starred=0, folder='', team=None, assigned=None):

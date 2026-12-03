@@ -3,7 +3,7 @@ import hashlib
 import json
 import frappe
 from relay_core.permissions import require_access, readable_contact
-from relay_core.api import validate_reference
+from relay_core.api import page_size, validate_reference
 from relay_core.business_access import require_type, business_document, allowed_types
 from relay_core.conversation_state import fresh_write
 from relay_core.message_reads import insert_reads
@@ -192,8 +192,9 @@ def context(doctype,name):
 
 
 @frappe.whitelist(methods=['GET'])
-def records(doctype, query='', after=None):
+def records(doctype, query='', after=None, limit=30):
     check_type(doctype)
+    limit=page_size(limit)
     if not isinstance(query,str) or len(query)>80 or any(ord(c)<32 for c in query):
         frappe.throw('Invalid business record search')
     if after is not None and (not isinstance(after,str) or len(after)>140):
@@ -203,9 +204,9 @@ def records(doctype, query='', after=None):
     if after:filters.append(['name','>',after])
     from pypika.terms import LiteralValue
     from relay_core.business_access import record_query
-    rows=frappe.qb.get_query(doctype,filters=filters,fields=['name'],order_by='name asc',limit=31).where(
+    rows=frappe.qb.get_query(doctype,filters=filters,fields=['name'],order_by='name asc',limit=limit+1).where(
         LiteralValue(f'`tab{doctype}`.name IN ({record_query(doctype)})')).run(as_dict=True)
-    return {'items':rows[:30], 'next':rows[29].name if len(rows)>30 else None}
+    return {'items':rows[:limit], 'next':rows[limit-1].name if len(rows)>limit else None}
 
 
 def timeline_scope(doctype, name):

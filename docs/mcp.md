@@ -31,6 +31,7 @@ The older `relay.*` tool names still work but are not listed.
 - **AI setup**: events, knowledge and the persona work whether the Enable AI features switch is on or off; your replies use them too. Skills need the switch, which only a System Manager can turn on. Saving events and knowledge needs Relay Communication Manager or Relay AI Agent; saving the persona and skills needs Relay Communication Manager. A new event, knowledge entry or skill needs a `request_key`. A skill answers customers only when it is enabled in Automatic (Live) mode; that save needs `confirm: true`.
 - **App tools**: the site's apps can give the Relay AI approved read tools, such as open orders or the account balance. `app_tools_list` lists the ones you may call for the sender of one incoming message; `app_tool_call` and `app_tools_run_code` run them with the same approval, code hash and sender scope checks as the Relay AI, so they read only that sender's own data. When the site maps the verified sender to a Frappe User (`linked_user` in `messages_read_one` and `reply_context`), they run as that user, with its roles and User Permissions; each tool decides if it needs one. They need your read access to the chat. Unlike the Relay AI, they also work while the channel's automation is turned off. A file an app tool returns as `file_url` can go to the same chat with `app_tool_send_file` for 30 minutes; no other file can. Every run is in `activity_log` with hashed arguments and code. A script runs under RestrictedPython with the guards of Frappe server scripts but without the Frappe API, so the site needs no server scripts. Size, step and time limits keep a script from filling a worker's memory; the time limit stops script lines, not a tool call that is already running.
 - **Reply channel**: a send that names a `message` goes to that message's own channel and endpoint. A scoped agent that also names another `channel` is refused.
+- **Paging**: list tools return one page and a `next` cursor; `limit` sets the page size (default 30, max 200). Call again with `next` until it is null to read everything. `inbox_list`, `tickets_list` and `messages_list` also return `total`, the count on all pages. The default page size is not a cap.
 - **Templates** go to Meta for review the moment you create or update them; there is no local draft. Status starts as PENDING; read it again with `templates_list`.
 
 - **Several actors**: staff in the portal, the Relay automation and AI, and other MCP agents can work on the same chats. Each MCP agent is its own Frappe user. Replies show `sent_by` and `via` (`mcp`, `automation`, `staff` or `system`).
@@ -247,13 +248,13 @@ Create a Draft campaign from up to 5000 rows with an approved template (or a tex
 
 ### `campaigns_list` (R)
 
-List campaigns with status and counts, 30 per page. Communication managers only.
+List campaigns with status and counts. Communication managers only. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** finding a campaign by title or status.
 - **Do not use when:** you know the campaign name; use campaigns_read.
 - **Returns:** {items: [{name, title, status, template_name, total_count, sent_count, replied_count}], next}.
 - **Common errors:** "Not permitted" for users without the manager role.
-- **Arguments:** `query`?, `after`?, `status`?
+- **Arguments:** `query`?, `after`?, `status`?, `limit`?
 
 ### `campaigns_read` (R)
 
@@ -467,13 +468,13 @@ Read the profile of one chat contact: name, phone, email, primary business recor
 
 ### `contacts_search` (R)
 
-Find Frappe Contacts by name, mobile or email, 30 per page; optionally only those linked to a business record.
+Find Frappe Contacts by name, mobile or email; optionally only those linked to a business record. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** you need a person to start a chat with, or their Frappe Contact name.
 - **Do not use when:** you look for an existing chat; use inbox_list with query.
 - **Returns:** {items: [{name (Frappe Contact), full_name, mobile_no}], next: cursor for after or null}.
 - **Common errors:** "Business type is not accessible"; "Choose a business type first" when only business_name is given.
-- **Arguments:** `query`?, `business_type`?, `business_name`?, `after`?
+- **Arguments:** `query`?, `business_type`?, `business_name`?, `after`?, `limit`?
 
 ### `contacts_set_links` (W)
 
@@ -507,13 +508,13 @@ Add one link or one file (txt, md, csv, json, html, pdf, docx, jpg, png or webp)
 
 ### `events_list` (R)
 
-List the business events (offers, seasons, dated facts), 30 per page. They work while AI features are off.
+List the business events (offers, seasons, dated facts). They work while AI features are off. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** the user talks about an event, offer or campaign; check whether it exists before events_save.
 - **Do not use when:** you know the event name; use events_read.
 - **Returns:** {items: [{name, title, enabled, company, description, event_starts_on, event_ends_on, available_from, available_to, memory_status, audience: [business type]}], next}.
 - **Common errors:** "Not permitted" without read access to events.
-- **Arguments:** `after`?
+- **Arguments:** `after`?, `limit`?
 
 ### `events_read` (R)
 
@@ -547,13 +548,13 @@ Read the memory build of an event: its state, the published memory text the AI u
 
 ### `flows_list` (R)
 
-List saved conversation flows.
+List saved conversation flows. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** finding a flow to read, change or publish.
 - **Do not use when:** the flows feature is off (settings_read).
 - **Returns:** {items: flows, next}.
 - **Common errors:** "Not permitted" for non-managers; flows feature off.
-- **Arguments:** `query`?, `after`?
+- **Arguments:** `query`?, `after`?, `limit`?
 
 ### `flows_publish` (S)
 
@@ -617,23 +618,23 @@ Read the Relay domain guide: ids, rules and step-by-step workflows.
 
 ### `inbox_list` (R)
 
-List chats, newest activity first, 30 per page, with unread counts and the latest preview.
+List chats, newest activity first, with unread counts, the latest preview and the total that match. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** browsing or searching chats by name, number, channel, team or business type.
 - **Do not use when:** you need the unread messages themselves; use messages_list_unread.
-- **Returns:** {items: [{name (RELAY-CON-...), display_name, unread, channel, business, latest_preview, latest_at}], next: {after} or null}.
+- **Returns:** {items: [{name (RELAY-CON-...), display_name, unread, channel, business, latest_preview, latest_at}], next: {after} or null, total: chats that match the filters on all pages}.
 - **Common errors:** "Invalid conversation filter" for a bad mode; "Not permitted" without a Relay role.
-- **Arguments:** `mode`?, `query`?, `channel`?, `team`?, `starred`?, `folder`?, `business_type`?, `after`?
+- **Arguments:** `mode`?, `query`?, `channel`?, `team`?, `starred`?, `folder`?, `business_type`?, `after`?, `limit`?
 
 ### `knowledge_list` (R)
 
-List the knowledge base: standing business rules that every reply of their scope follows, by you and by the Relay AI. They work while AI features are off. App and skill playbooks are managed in Desk and are not listed.
+List the knowledge base: standing business rules that every reply of their scope follows, by you and by the Relay AI. They work while AI features are off. App and skill playbooks are managed in Desk and are not listed. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** before knowledge_save, to change an existing entry instead of adding a duplicate.
 - **Do not use when:** you look for events; use events_list.
 - **Returns:** {items: [{name, title, enabled, company, business_doctype, instructions}], next}.
 - **Common errors:** "Not permitted" without read access to knowledge.
-- **Arguments:** `after`?
+- **Arguments:** `after`?, `limit`?
 
 ### `knowledge_read` (R)
 
@@ -697,11 +698,11 @@ Read the text of a document a customer sent (PDF, DOCX, XLSX, TXT, CSV, MD, JSON
 
 ### `messages_list` (R)
 
-Read one chat's messages, oldest first within the page.
+Read one chat's messages, oldest first within the page, with the total that match. limit sets the page size (default 30, max 200).
 
 - **Use when:** you need the conversation history of one contact.
 - **Do not use when:** you need the messages of a whole business record; use records_messages.
-- **Returns:** {items: messages with sent_by and via (mcp, automation, staff, system) on replies, has_more, first, last}. Page back with before=first.
+- **Returns:** {items: messages with sent_by and via (mcp, automation, staff, system) on replies, has_more, first, last, total: messages of the chat that match channel and query}. Page back with before=first until has_more is false to read all.
 - **Common errors:** "Not permitted" or "Not found" for a chat outside the user's scope.
 - **Arguments:** `contact`, `before`?, `channel`?, `query`?, `limit`?
 
@@ -757,13 +758,13 @@ Create or change the persona: the one name and voice every customer reply uses, 
 
 ### `records_list` (R)
 
-Search business records of one type that have Relay chats, 30 per page.
+Search business records of one type that have Relay chats. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** finding the record (for example a customer) whose chats you want.
 - **Do not use when:** you search for a person; use contacts_search.
 - **Returns:** {items: [{name}], next: cursor for after or null}.
 - **Common errors:** "Not permitted" for a type that is not enabled for the user.
-- **Arguments:** `doctype`, `query`?, `after`?
+- **Arguments:** `doctype`, `query`?, `after`?, `limit`?
 
 ### `records_messages` (R)
 
@@ -827,13 +828,13 @@ Read which Relay features are on and what the current user may do. Read only.
 
 ### `skills_list` (R)
 
-List AI skills: what the Relay AI answers on which channel and business type, with its limits.
+List AI skills: what the Relay AI answers on which channel and business type, with its limits. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** before skills_save, to change an existing skill instead of adding a duplicate.
 - **Do not use when:** you know the skill name; use skills_read.
 - **Returns:** {items: [{name, sample_key, title, enabled, mode, channel, business_doctype, ..., allowed_tools, allowed_actions}], next}. Mode Automatic is Live in the UI.
 - **Common errors:** AI features off; "Not permitted".
-- **Arguments:** `after`?
+- **Arguments:** `after`?, `limit`?
 
 ### `skills_options` (R)
 
@@ -923,7 +924,7 @@ Change the components of an existing template. Meta reviews it again.
 - **Do not use when:** the template is new; use templates_create.
 - **Returns:** Meta's update result.
 - **Common errors:** "Hub rejected this operation: <Meta reason>"; Meta limits how often an approved template can change.
-- **Arguments:** `channel`, `id`, `components`, `category`?
+- **Arguments:** `channel`, `id`, `name`?, `components`, `category`?
 
 ### `tickets_create` (W)
 
@@ -937,13 +938,13 @@ Create a ticket from 1-50 readable messages of one business scope, or of one con
 
 ### `tickets_list` (R)
 
-List tickets, newest first, 30 per page.
+List tickets, newest first, with the total that match. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
 - **Use when:** the user asks for open, own or matching support tickets. In a customer chat, pass the chat's contact to see only that customer's tickets (those whose first message is from the contact).
 - **Do not use when:** you know the ticket id; use tickets_read.
-- **Returns:** {items: tickets, next: {after} or null}.
+- **Returns:** {items: tickets, next: {after} or null, total: tickets that match the filters on all pages}.
 - **Common errors:** "Invalid ticket search"; "Not permitted" without a Relay role.
-- **Arguments:** `query`?, `ticket_status`?, `mine`?, `contact`?, `after`?
+- **Arguments:** `query`?, `ticket_status`?, `mine`?, `contact`?, `after`?, `limit`?
 
 ### `tickets_read` (R)
 

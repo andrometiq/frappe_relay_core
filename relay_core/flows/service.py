@@ -185,17 +185,19 @@ def clear_keywords(doc=None,method=None):
 
 
 @frappe.whitelist(methods=['GET'])
-def directory(after=None,query=''):
+def directory(after=None,query='',limit=30):
     require_access(manage=True)
     features.require('flows')
+    from relay_core.api import page_size
+    limit=page_size(limit)
     if not isinstance(query,str) or len(query)>80:
         frappe.throw('Invalid flow search')
     filters={'name':['>',after]} if after else {}
     needle='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
     rows=frappe.get_list('Relay Flow',filters=filters,
         or_filters=[['title','like',needle],['command','like',needle],['keywords','like',needle],['legacy_key','like',needle]],
-        fields=['name','title','command','keywords','template_button','channel','enabled','published_version','legacy_key','modified'],order_by='name asc',page_length=31)
-    return {'items':rows[:30],'next':rows[29].name if len(rows)>30 else None,
+        fields=['name','title','command','keywords','template_button','channel','enabled','published_version','legacy_key','modified'],order_by='name asc',page_length=limit+1)
+    return {'items':rows[:limit],'next':rows[limit-1].name if len(rows)>limit else None,
             'can_configure':can_manage()}
 
 

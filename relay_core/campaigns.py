@@ -41,8 +41,10 @@ def channels():
 
 
 @frappe.whitelist(methods=['GET'])
-def directory(after=None,query='',status=None):
+def directory(after=None,query='',status=None,limit=30):
     require_access('Relay Campaign')
+    from relay_core.api import page_size
+    limit=page_size(limit)
     query=(query or '').strip()
     if len(query)>140:frappe.throw('Campaign search is too long')
     allowed_statuses=('Draft','Scheduled','Running','Paused','Cancelling','Completed','Cancelled')
@@ -52,13 +54,13 @@ def directory(after=None,query='',status=None):
     pattern=f'%{query}%'
     rows=frappe.get_list('Relay Campaign',filters=filters,
         or_filters=[['Relay Campaign','name','like',pattern],['Relay Campaign','title','like',pattern]] if query else None,
-        fields=['name','title','status','creation','operation','template_name','total_count','sent_count','replied_count'],order_by='name asc',page_length=31)
+        fields=['name','title','status','creation','operation','template_name','total_count','sent_count','replied_count'],order_by='name asc',page_length=limit+1)
     items=[]
-    for row in rows[:30]:
+    for row in rows[:limit]:
         try:campaign(row.name)
         except frappe.PermissionError:continue
         items.append(row)
-    return {'items':items,'next':rows[29].name if len(rows)>30 else None}
+    return {'items':items,'next':rows[limit-1].name if len(rows)>limit else None}
 
 
 @frappe.whitelist(methods=['GET'])

@@ -16,6 +16,16 @@ def validate_reference(value, prefix):
         frappe.throw('Invalid Relay record reference')
 
 
+PAGE_MAX = 200
+
+
+def page_size(limit, maximum=PAGE_MAX):
+    """A requested page size: a whole number from 1 to `maximum`."""
+    if isinstance(limit, bool) or not str(limit).isdigit() or not 1 <= int(limit) <= maximum:
+        frappe.throw(f'Page size must be 1 to {maximum}')
+    return int(limit)
+
+
 @frappe.whitelist(methods=["GET", "POST"])
 def channel_settings(name):
     require_access()
@@ -43,7 +53,8 @@ def update_channel(name, account, enabled=0):
 
 
 @frappe.whitelist(methods=["GET", "POST"])
-def messages(contact, before=None, after=None, channel=None, limit=50, sender_endpoint=None, query='', since=None):
+def messages(contact, before=None, after=None, channel=None, limit=50, sender_endpoint=None, query='', since=None, with_total=0):
+    """One page of a chat's messages; `with_total` adds `total`, the chat's messages that match the channel, endpoint and query."""
     require_access()
     if sum(bool(value) for value in (before, after, since)) > 1:
         frappe.throw('Use one history cursor at a time')
@@ -53,7 +64,7 @@ def messages(contact, before=None, after=None, channel=None, limit=50, sender_en
             validate_reference(value, prefix)
     if isinstance(limit, bool) or not isinstance(limit, (str, int)) or not str(limit).isdigit() or int(limit) < 1:
         frappe.throw('Limit must be a positive integer')
-    limit = min(int(limit), 100)
+    limit = min(int(limit), PAGE_MAX)
     readable_contact(contact)
     filters = {'relay_contact': contact}
     if not isinstance(query, str) or len(query) > 200 or any(ord(c) < 32 for c in query):
@@ -82,8 +93,12 @@ def messages(contact, before=None, after=None, channel=None, limit=50, sender_en
     if not after and not since:
         rows.reverse()
     cursor = rows[-1].name if since and rows else since if since else watermark[0].name if watermark else 'RELAY-MSG-0000000000'
-    return {'items': rows, 'has_more': more, 'ingestion_cursor': cursor,
+    page = {'items': rows, 'has_more': more, 'ingestion_cursor': cursor,
         'first': rows[0].name if rows else None, 'last': rows[-1].name if rows else None}
+    if frappe.utils.cint(with_total):
+        from relay_core.queue_counts import count
+        page['total'] = count(page_query(['name'], filters, None, contact=contact, search=query))
+    return page
 
 
 @frappe.whitelist(methods=["GET"])
@@ -307,9 +322,10 @@ def channel_options():
 
 
 @frappe.whitelist(methods=['GET'])
-def contact_directory(query='', after=None, business_type=None, business_name=None, unlinked=0):
-    """Contacts by name; `business_type` keeps the contacts linked to a record of that type."""
+def contact_directory(query='', after=None, business_type=None, business_name=None, unlinked=0, limit=30):
+    """Contacts by name, `limit` per page; `business_type` keeps the contacts linked to a record of that type."""
     require_access()
+    limit = page_size(limit)
     if after is not None and (not isinstance(after, str) or len(after) > 140):
         frappe.throw('Invalid contact search')
     filters, or_filters = contact_filters(query, business_type, business_name, unlinked)
@@ -317,8 +333,8 @@ def contact_directory(query='', after=None, business_type=None, business_name=No
         filters.insert(0, ['Contact', 'name', '>', after])
     from relay_core.business_access import people_query
     rows = people_query(filters=filters, or_filters=or_filters, fields=['name', 'full_name', 'mobile_no'],
-        order_by='name asc', limit=31, distinct=True).run(as_dict=True)
-    return {'items': rows[:30], 'next': rows[29].name if len(rows) > 30 else None}
+        order_by='name asc', limit=limit + 1, distinct=True).run(as_dict=True)
+    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None}
 
 
 def contact_filters(query='', business_type=None, business_name=None, unlinked=0):

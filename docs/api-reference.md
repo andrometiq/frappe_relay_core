@@ -9,7 +9,7 @@ binary bytes. See [authentication](authentication.md) before calling any route.
 | Method | HTTP | Arguments | Result |
 | --- | --- | --- | --- |
 | `relay_core.api.contacts` | GET | `query='', before=None, after=None, limit=50` | `items, previous, next` |
-| `relay_core.api.messages` | GET/POST | `contact, before=None, after=None, channel=None, limit=50` | `items, has_more, first, last` |
+| `relay_core.api.messages` | GET/POST | `contact, before=None, after=None, channel=None, limit=50` (at most 200), `with_total=0` | `items, has_more, first, last`, and `total` with `with_total=1` |
 | `relay_core.api.channel_settings` | GET/POST | `name` | Channel name/provider/account/enabled only |
 | `relay_core.api.update_channel` | POST | `name, account, enabled=0` | Updated channel summary; System Manager |
 | `relay_core.messaging.send` | POST | `message, kind, data, request_key` | `action, status, message` |
@@ -279,7 +279,8 @@ gets 403.
   directory for the configured account. `limit` is 1–50 (default 30), and `after`
   is the prior `next` endpoint cursor. Returns `items`, `next`, `configured`.
 - `GET relay_core.api.business_types`: configured business DocTypes the caller can read.
-- `GET relay_core.tickets.directory`: newest tickets first, 30 per page. Each row has `modified` and `contact_title`,
+- `GET relay_core.tickets.directory`: newest tickets first, `limit` per page (1–200, default 30); `with_total=1` adds
+  `total`, the tickets that match the filters on all pages. Each row has `modified` and `contact_title`,
   the name of the first linked message's contact, empty when the caller cannot read that message or contact.
   It and `relay_core.tickets.dashboard` leave out episode tickets that AI still owns (`ai_disabled` 0 with an
   `active_scope_key`).

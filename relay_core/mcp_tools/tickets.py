@@ -1,22 +1,23 @@
 """Support tickets."""
 from relay_core.mcp_tools.inbox import CONTACT, MESSAGE
-from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, READ, WRITE, ToolError, obj, tool
+from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, ToolError, obj, tool
 
 TICKET = {'type': 'string', 'pattern': '^TKT-[0-9]+$', 'description': 'Ticket id, TKT-#####.'}
 ACTIONS = ('status', 'assign', 'claim', 'close', 'comment')
 
 
 @tool('tickets_list', READ, obj({'query': {'type': 'string', 'maxLength': 80}, 'ticket_status': NAME_FIELD, 'mine': {'type': 'integer', 'enum': [0, 1]},
-                                 'contact': CONTACT, 'after': TICKET}), {
-    'summary': 'List tickets, newest first, 30 per page.',
+                                 'contact': CONTACT, 'after': TICKET, 'limit': PAGE_LIMIT}), {
+    'summary': 'List tickets, newest first, with the total that match. ' + PAGING,
     'use_when': 'the user asks for open, own or matching support tickets. In a customer chat, pass the chat\'s contact '
                 'to see only that customer\'s tickets (those whose first message is from the contact).',
     'avoid_when': 'you know the ticket id; use tickets_read.',
-    'returns': '{items: tickets, next: {after} or null}.',
+    'returns': '{items: tickets, next: {after} or null, total: tickets that match the filters on all pages}.',
     'errors': '"Invalid ticket search"; "Not permitted" without a Relay role.'})
-def tickets_list(query='', ticket_status=None, mine=None, contact=None, after=None):
+def tickets_list(query='', ticket_status=None, mine=None, contact=None, after=None, limit=30):
     from relay_core.tickets import directory
-    return directory(query=query, ticket_status=ticket_status, mine=mine, contact=contact, after=after)
+    page = directory(query=query, ticket_status=ticket_status, mine=mine, contact=contact, after=after, limit=limit, with_total=1)
+    return {'items': page['items'], 'next': page['next'], 'total': page['total']}
 
 
 @tool('tickets_read', READ, obj({'name': TICKET, 'after': MESSAGE}, ('name',)), {

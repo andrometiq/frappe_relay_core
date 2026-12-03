@@ -123,11 +123,13 @@ def validate_skill(doc):
 
 @frappe.whitelist(methods=['GET'])
 @ai_features.required
-def directory(after=None):
+def directory(after=None, limit=30):
     require_access('Relay AI Skill')
+    from relay_core.api import page_size
+    limit = page_size(limit)
     rows = frappe.get_list('Relay AI Skill', filters={'name': ['>', after]} if after else {},
-        fields=['name', 'sample_key', *FIELDS], order_by='name asc', page_length=31)
-    return {'items': rows[:30], 'next': rows[29].name if len(rows) > 30 else None}
+        fields=['name', 'sample_key', *FIELDS], order_by='name asc', page_length=limit + 1)
+    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None}
 
 
 def skill_draft(values, name=None):

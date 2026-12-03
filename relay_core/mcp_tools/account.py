@@ -1,5 +1,5 @@
 """Channels, feature state, workspace activity and business record tools."""
-from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, READ, limit, obj, tool
+from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, limit, obj, tool
 
 
 @tool('channels_list', READ, obj({}), {
@@ -46,16 +46,16 @@ def records_types():
     return business_types()
 
 
-@tool('records_list', READ, obj({'doctype': NAME_FIELD, 'query': {'type': 'string', 'maxLength': 80}, 'after': CURSOR},
-                                ('doctype',)), {
-    'summary': 'Search business records of one type that have Relay chats, 30 per page.',
+@tool('records_list', READ, obj({'doctype': NAME_FIELD, 'query': {'type': 'string', 'maxLength': 80}, 'after': CURSOR,
+                                 'limit': PAGE_LIMIT}, ('doctype',)), {
+    'summary': 'Search business records of one type that have Relay chats. ' + PAGING,
     'use_when': 'finding the record (for example a customer) whose chats you want.',
     'avoid_when': 'you search for a person; use contacts_search.',
     'returns': '{items: [{name}], next: cursor for after or null}.',
     'errors': '"Not permitted" for a type that is not enabled for the user.'})
-def records_list(doctype, query='', after=None):
+def records_list(doctype, query='', after=None, limit=30):
     from relay_core.business_inbox import records
-    return records(doctype, query, after)
+    return records(doctype, query, after, limit=limit)
 
 
 @tool('records_messages', READ, obj({'doctype': NAME_FIELD, 'name': NAME_FIELD, 'before': CURSOR, 'channel': CURSOR,

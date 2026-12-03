@@ -16,7 +16,8 @@ class ApiTests(unittest.TestCase):
                 return fn
             return decorate
         def throw(message,*args):raise ValueError(message)
-        self.f=types.SimpleNamespace(whitelist=whitelist,throw=throw,get_doc=Mock(),get_list=Mock(return_value=[]))
+        self.f=types.SimpleNamespace(whitelist=whitelist,throw=throw,get_doc=Mock(),get_list=Mock(return_value=[]),
+                                     utils=types.SimpleNamespace(cint=lambda value:int(value or 0)))
         self.enterContext(patch('relay_core.business_access.frappe', self.f))
         self.enterContext(patch.object(locks, 'frappe', self.f))
         # Telegram-id titles are tested in test_endpoint_labels; contacts here have saved names.
@@ -134,17 +135,39 @@ class ApiTests(unittest.TestCase):
     def test_paging_is_bounded_ordered_and_permission_aware(self):
         class Row(dict):
             __getattr__ = dict.get
-        self.f.get_list.return_value=[Row(name=f'RELAY-MSG-{i:010}',channel='RELAY-CH-0000000001') for i in range(101,0,-1)]
+        self.f.get_list.return_value=[Row(name=f'RELAY-MSG-{i:010}',channel='RELAY-CH-0000000001') for i in range(201,0,-1)]
         self.f.get_doc.return_value.get.side_effect = lambda key: {'channel': 'Telegram'}.get(key)
         page_query=Mock();page_query.return_value.run.return_value=self.f.get_list.return_value
         with patch.dict(sys.modules,**{'relay_core.timeline':types.SimpleNamespace(page_query=page_query)}):
             result=self.api.messages('RELAY-CON-0000000001',limit=9999)
-        self.assertEqual(len(result['items']),100);self.assertTrue(result['has_more'])
+        self.assertEqual(len(result['items']),200);self.assertTrue(result['has_more'])
         self.assertEqual(result['first'],'RELAY-MSG-0000000002')
-        self.assertEqual(page_query.call_args_list[1].args[2],101)
+        self.assertEqual(page_query.call_args_list[1].args[2],201)
+        self.assertNotIn('total',result)
         self.assertTrue({'relay_contact','business_doctype','business_name'}.issubset(page_query.call_args_list[1].args[0]))
         self.api.readable_contact.assert_called_with('RELAY-CON-0000000001')
         self.f.get_doc.return_value.check_permission.assert_called_with('read')
+
+    def test_message_page_honours_the_limit_and_counts_the_matching_messages(self):
+        class Row(dict):
+            __getattr__ = dict.get
+        self.f.get_list.return_value=[Row(name=f'RELAY-MSG-{i:010}',channel='RELAY-CH-0000000001') for i in range(51,0,-1)]
+        page_query=Mock();page_query.return_value.run.return_value=self.f.get_list.return_value
+        count=Mock(return_value=75)
+        with patch.dict(sys.modules,**{'relay_core.timeline':types.SimpleNamespace(page_query=page_query),
+                                       'relay_core.queue_counts':types.SimpleNamespace(count=count)}):
+            result=self.api.messages('RELAY-CON-0000000001',channel='RELAY-CH-0000000001',limit=50,query='parcel',with_total=1)
+        self.assertEqual((len(result['items']),result['has_more'],result['total']),(50,True,75))
+        self.assertEqual(page_query.call_args_list[1].args[2],51)
+        counted=page_query.call_args_list[2]
+        self.assertEqual(counted.args,(['name'],{'relay_contact':'RELAY-CON-0000000001','channel':'RELAY-CH-0000000001'},None))
+        self.assertEqual(counted.kwargs,{'contact':'RELAY-CON-0000000001','search':'parcel'})
+        count.assert_called_once_with(page_query.return_value)
+
+    def test_page_size_accepts_one_to_the_maximum(self):
+        self.assertEqual((self.api.page_size(1),self.api.page_size('200')),(1,200))
+        for bad in (0,201,'-1','x',None,True,2.5):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):self.api.page_size(bad)
 
     def test_message_business_context_is_not_returned_without_contact_access(self):
         self.api.readable_contact.side_effect = PermissionError('private conversation')

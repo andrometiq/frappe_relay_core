@@ -1,21 +1,21 @@
 """Contact search, profile and business links."""
 from relay_core.mcp_tools.inbox import CONTACT
-from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, READ, WRITE, obj, tool
+from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, obj, tool
 from relay_core.mcp_tools.send import CHANNEL, NUMBER
 
 LINKS = {'type': 'array', 'maxItems': 50, 'items': obj({'doctype': NAME_FIELD, 'name': NAME_FIELD}, ('doctype', 'name'))}
 
 
 @tool('contacts_search', READ, obj({'query': {'type': 'string', 'maxLength': 80}, 'business_type': NAME_FIELD,
-                                    'business_name': NAME_FIELD, 'after': CURSOR}), {
-    'summary': 'Find Frappe Contacts by name, mobile or email, 30 per page; optionally only those linked to a business record.',
+                                    'business_name': NAME_FIELD, 'after': CURSOR, 'limit': PAGE_LIMIT}), {
+    'summary': 'Find Frappe Contacts by name, mobile or email; optionally only those linked to a business record. ' + PAGING,
     'use_when': 'you need a person to start a chat with, or their Frappe Contact name.',
     'avoid_when': 'you look for an existing chat; use inbox_list with query.',
     'returns': '{items: [{name (Frappe Contact), full_name, mobile_no}], next: cursor for after or null}.',
     'errors': '"Business type is not accessible"; "Choose a business type first" when only business_name is given.'})
-def contacts_search(query='', business_type=None, business_name=None, after=None):
+def contacts_search(query='', business_type=None, business_name=None, after=None, limit=30):
     from relay_core.api import contact_directory
-    return contact_directory(query, after=after, business_type=business_type, business_name=business_name)
+    return contact_directory(query, after=after, business_type=business_type, business_name=business_name, limit=limit)
 
 
 @tool('contacts_read', READ, obj({'contact': CONTACT}, ('contact',)), {

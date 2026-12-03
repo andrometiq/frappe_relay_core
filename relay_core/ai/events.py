@@ -12,15 +12,17 @@ FIELDS = ('title', 'enabled', 'company', 'description', 'event_starts_on', 'even
 
 
 @frappe.whitelist(methods=['GET'])
-def directory(after=None):
+def directory(after=None, limit=30):
     require_access(EVENT)
+    from relay_core.api import page_size
+    limit = page_size(limit)
     rows = frappe.get_list(EVENT, filters={'name': ['>', after]} if after else {},
-        fields=['name', *FIELDS, 'memory_status'], order_by='name asc', page_length=31)
-    for row in rows[:30]:
+        fields=['name', *FIELDS, 'memory_status'], order_by='name asc', page_length=limit + 1)
+    for row in rows[:limit]:
         doc = frappe.get_doc(EVENT, row.name)
         doc.check_permission('read')
         row.audience = [entry.business_doctype for entry in doc.audience]
-    return {'items': rows[:30], 'next': rows[29].name if len(rows) > 30 else None}
+    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None}
 
 
 @frappe.whitelist(methods=['POST'])

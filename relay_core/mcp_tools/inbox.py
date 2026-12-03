@@ -1,5 +1,5 @@
 """Chat list, unread messages, history, read state and internal notes."""
-from relay_core.mcp_tools.registry import CURSOR, FLAG, NAME_FIELD, READ, WRITE, Blocks, ToolError, limit, obj, tool
+from relay_core.mcp_tools.registry import CURSOR, FLAG, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, Blocks, ToolError, limit, obj, tool
 
 CONTACT = {'type': 'string', 'pattern': '^RELAY-CON-[0-9]{10}$', 'description': 'Relay Contact id, RELAY-CON-##########.'}
 MESSAGE = {'type': 'string', 'pattern': '^RELAY-MSG-[0-9]{10}$', 'description': 'Relay Message id, RELAY-MSG-##########.'}
@@ -20,18 +20,18 @@ def brief(row, fields=MESSAGE_FIELDS):
 
 @tool('inbox_list', READ, obj({'mode': {'type': 'string', 'enum': ['all', 'unread', 'read', 'unlinked'], 'default': 'all'},
                                'query': {'type': 'string', 'maxLength': 80}, 'channel': CURSOR, 'team': CURSOR,
-                               'starred': FLAG, 'folder': CURSOR, 'business_type': CURSOR, 'after': CONTACT}), {
-    'summary': 'List chats, newest activity first, 30 per page, with unread counts and the latest preview.',
+                               'starred': FLAG, 'folder': CURSOR, 'business_type': CURSOR, 'after': CONTACT, 'limit': PAGE_LIMIT}), {
+    'summary': 'List chats, newest activity first, with unread counts, the latest preview and the total that match. ' + PAGING,
     'use_when': 'browsing or searching chats by name, number, channel, team or business type.',
     'avoid_when': 'you need the unread messages themselves; use messages_list_unread.',
     'returns': '{items: [{name (RELAY-CON-...), display_name, unread, channel, business, latest_preview, latest_at}], '
-               'next: {after} or null}.',
+               'next: {after} or null, total: chats that match the filters on all pages}.',
     'errors': '"Invalid conversation filter" for a bad mode; "Not permitted" without a Relay role.'})
-def inbox_list(mode='all', query='', channel=None, team=None, starred=0, folder='', business_type=None, after=None):
+def inbox_list(mode='all', query='', channel=None, team=None, starred=0, folder='', business_type=None, after=None, limit=30):
     from relay_core.inbox import directory
     page = directory(query=query, after=after, starred=starred, folder=folder, mode=mode, team=team, channel=channel,
-                     business_type=business_type)
-    return {'items': [brief(row, CHAT_FIELDS) for row in page['items']], 'next': page['next']}
+                     business_type=business_type, limit=limit, with_total=1)
+    return {'items': [brief(row, CHAT_FIELDS) for row in page['items']], 'next': page['next'], 'total': page['total']}
 
 
 @tool('messages_list_unread', READ, obj({'channel': CURSOR, 'limit': limit(50, 20), 'after': CONTACT}), {
@@ -60,19 +60,21 @@ def messages_list_unread(channel=None, limit=20, after=None):
 
 
 @tool('messages_list', READ, obj({'contact': CONTACT, 'before': MESSAGE, 'channel': CURSOR, 'query': {'type': 'string', 'maxLength': 200},
-                                  'limit': limit(100, 30)}, ('contact',)), {
-    'summary': "Read one chat's messages, oldest first within the page.",
+                                  'limit': PAGE_LIMIT}, ('contact',)), {
+    'summary': "Read one chat's messages, oldest first within the page, with the total that match. limit sets the page size "
+               '(default 30, max 200).',
     'use_when': 'you need the conversation history of one contact.',
     'avoid_when': 'you need the messages of a whole business record; use records_messages.',
-    'returns': '{items: messages with sent_by and via (mcp, automation, staff, system) on replies, has_more, first, last}. '
-               'Page back with before=first.',
+    'returns': '{items: messages with sent_by and via (mcp, automation, staff, system) on replies, has_more, first, last, '
+               'total: messages of the chat that match channel and query}. Page back with before=first until has_more is false '
+               'to read all.',
     'errors': '"Not permitted" or "Not found" for a chat outside the user\'s scope.'})
 def messages_list(contact, before=None, channel=None, query='', limit=30):
     from relay_core.api import messages
     from relay_core.mcp_tools.coordination import with_actors
-    page = messages(contact, before=before, channel=channel, limit=limit, query=query)
+    page = messages(contact, before=before, channel=channel, limit=limit, query=query, with_total=1)
     return {'items': with_actors([brief(row) for row in page['items']]), 'has_more': page['has_more'], 'first': page['first'],
-            'last': page['last']}
+            'last': page['last'], 'total': page['total']}
 
 
 @tool('messages_read_one', READ, obj({'message': MESSAGE}, ('message',)), {

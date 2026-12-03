@@ -41,6 +41,10 @@ def limit(maximum, default):
     return {'type': 'integer', 'minimum': 1, 'maximum': maximum, 'default': default}
 
 
+PAGE_LIMIT = limit(200, 30)
+PAGING = 'limit sets the page size (default 30, max 200). Call again with next until next is null to read all.'
+
+
 @dataclass
 class Tool:
     name: str

@@ -7,7 +7,7 @@ import json
 from functools import wraps
 
 from relay_core.ai.tools import MAX_ALLOWED_TOOLS
-from relay_core.mcp_tools.registry import CONFIRM, CURSOR, FLAG, NAME_FIELD, READ, WRITE, ToolError, obj, tool
+from relay_core.mcp_tools.registry import CONFIRM, CURSOR, FLAG, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, ToolError, obj, tool
 from relay_core.permissions import permitted_document, require_access
 
 EVENT, SKILL = 'Relay AI Event', 'Relay AI Skill'
@@ -17,7 +17,7 @@ MEMORY_OFF = 'AI features are off, so the Relay AI does not read events into mem
 LIVE = 'This makes a live skill that answers customers; pass confirm: true after the user agreed.'
 DATE = {'type': 'string', 'pattern': '^[0-9]{4}-[0-9]{2}-[0-9]{2}$', 'description': 'YYYY-MM-DD; empty to clear.'}
 TEXT = {'type': 'string', 'maxLength': 8000}
-PAGE = obj({'after': CURSOR})
+PAGE = obj({'after': CURSOR, 'limit': PAGE_LIMIT})
 NAMED = obj({'name': NAME_FIELD}, ('name',))
 EVENT_VALUES = obj({'title': NAME_FIELD, 'enabled': FLAG, 'company': {'type': 'string', 'maxLength': 140},
                     'description': {'type': 'string', 'maxLength': 10000}, 'event_starts_on': DATE, 'event_ends_on': DATE,
@@ -85,15 +85,15 @@ def skill_values(values):
 
 
 @tool('events_list', READ, PAGE, {
-    'summary': 'List the business events (offers, seasons, dated facts), 30 per page. They work while AI features are off.',
+    'summary': 'List the business events (offers, seasons, dated facts). They work while AI features are off. ' + PAGING,
     'use_when': 'the user talks about an event, offer or campaign; check whether it exists before events_save.',
     'avoid_when': 'you know the event name; use events_read.',
     'returns': '{items: [{name, title, enabled, company, description, event_starts_on, event_ends_on, available_from, '
                'available_to, memory_status, audience: [business type]}], next}.',
     'errors': '"Not permitted" without read access to events.'})
-def events_list(after=None):
+def events_list(after=None, limit=30):
     from relay_core.ai import events
-    return events.directory(after)
+    return events.directory(after, limit=limit)
 
 
 @tool('events_read', READ, NAMED, {
@@ -163,14 +163,15 @@ def events_status(name):
 
 @tool('knowledge_list', READ, PAGE, {
     'summary': 'List the knowledge base: standing business rules that every reply of their scope follows, by you and by '
-               'the Relay AI. They work while AI features are off. App and skill playbooks are managed in Desk and are not listed.',
+               'the Relay AI. They work while AI features are off. App and skill playbooks are managed in Desk and are not listed. '
+               + PAGING,
     'use_when': 'before knowledge_save, to change an existing entry instead of adding a duplicate.',
     'avoid_when': 'you look for events; use events_list.',
     'returns': '{items: [{name, title, enabled, company, business_doctype, instructions}], next}.',
     'errors': '"Not permitted" without read access to knowledge.'})
-def knowledge_list(after=None):
+def knowledge_list(after=None, limit=30):
     from relay_core.ai import knowledge
-    return knowledge.directory(after)
+    return knowledge.directory(after, limit=limit)
 
 
 @tool('knowledge_read', READ, NAMED, {
@@ -233,15 +234,15 @@ def persona_save(values, name=None, request_key=None):
 
 
 @ai_tool('skills_list', READ, PAGE, {
-    'summary': 'List AI skills: what the Relay AI answers on which channel and business type, with its limits.',
+    'summary': 'List AI skills: what the Relay AI answers on which channel and business type, with its limits. ' + PAGING,
     'use_when': 'before skills_save, to change an existing skill instead of adding a duplicate.',
     'avoid_when': 'you know the skill name; use skills_read.',
     'returns': '{items: [{name, sample_key, title, enabled, mode, channel, business_doctype, ..., allowed_tools, '
                'allowed_actions}], next}. Mode Automatic is Live in the UI.',
     'errors': 'AI features off; "Not permitted".'})
-def skills_list(after=None):
+def skills_list(after=None, limit=30):
     from relay_core.ai import configuration
-    page = configuration.directory(after)
+    page = configuration.directory(after, limit=limit)
     return {**page, 'items': [skill_row(row) for row in page['items']]}
 
 

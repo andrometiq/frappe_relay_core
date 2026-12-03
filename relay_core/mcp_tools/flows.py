@@ -1,18 +1,18 @@
 """Conversation flows (slash-command workflows). Communication managers only."""
-from relay_core.mcp_tools.registry import CONFIRM, CURSOR, NAME_FIELD, READ, SEND, WRITE, obj, tool
+from relay_core.mcp_tools.registry import CONFIRM, CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, SEND, WRITE, obj, tool
 
 ACTIONS = ('publish', 'enable', 'disable')
 
 
-@tool('flows_list', READ, obj({'query': {'type': 'string', 'maxLength': 140}, 'after': CURSOR}), {
-    'summary': 'List saved conversation flows.',
+@tool('flows_list', READ, obj({'query': {'type': 'string', 'maxLength': 140}, 'after': CURSOR, 'limit': PAGE_LIMIT}), {
+    'summary': 'List saved conversation flows. ' + PAGING,
     'use_when': 'finding a flow to read, change or publish.',
     'avoid_when': 'the flows feature is off (settings_read).',
     'returns': '{items: flows, next}.',
     'errors': '"Not permitted" for non-managers; flows feature off.'})
-def flows_list(query='', after=None):
+def flows_list(query='', after=None, limit=30):
     from relay_core.flows import service
-    return service.directory(after=after, query=query)
+    return service.directory(after=after, query=query, limit=limit)
 
 
 @tool('flows_read', READ, obj({'name': NAME_FIELD}, ('name',)), {

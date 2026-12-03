@@ -21,8 +21,8 @@ CASES = {
     'settings_read': ({}, [('relay_core.settings', 'connection', {}), ('relay_core.api', 'capabilities', {})], ((), {})),
     'account_overview': ({}, [('relay_core.overview', 'read', {}), ('relay_core.queue_counts', 'read', {})], ((), {})),
     'records_types': ({}, [('relay_core.api', 'business_types', ['Customer'])], ((), {})),
-    'records_list': ({'doctype': 'Customer', 'query': 'ac'}, [('relay_core.business_inbox', 'records', {'items': []})],
-                     (('Customer', 'ac', None), {})),
+    'records_list': ({'doctype': 'Customer', 'query': 'ac', 'limit': 120}, [('relay_core.business_inbox', 'records', {'items': []})],
+                     (('Customer', 'ac', None), {'limit': 120})),
     'records_messages': ({'doctype': 'Customer', 'name': 'C1', 'limit': 5}, [('relay_core.business_inbox', 'messages', {'items': []})],
                          (('Customer', 'C1'), {'before': None, 'channel': None, 'limit': 5})),
     'memory_read': ({'record_doctype': 'Customer', 'record_name': 'C1', 'level': 'month', 'limit': 6},
@@ -30,14 +30,15 @@ CASES = {
     'business_lookup_types': ({}, [('relay_core.business_lookup', 'types', {'items': []})], ((), {})),
     'business_lookup': ({'business_type': 'Customer', 'filters': {'city': 'Madurai'}, 'limit': 3},
                         [('relay_core.business_lookup', 'search', {'items': []})], (('Customer', {'city': 'Madurai'}, '', 3), {})),
-    'inbox_list': ({'mode': 'unread', 'query': 'ram'}, [('relay_core.inbox', 'directory', {'items': [], 'next': None})],
+    'inbox_list': ({'mode': 'unread', 'query': 'ram'}, [('relay_core.inbox', 'directory', {'items': [], 'next': None, 'total': 0})],
                    ((), {'query': 'ram', 'after': None, 'starred': 0, 'folder': '', 'mode': 'unread', 'team': None,
-                         'channel': None, 'business_type': None})),
+                         'channel': None, 'business_type': None, 'limit': 30, 'with_total': 1})),
     'messages_list_unread': ({'limit': 5}, [('relay_core.inbox', 'directory', {'items': [{'name': CON, 'unread': 2}], 'next': None}),
                                             ('relay_core.api', 'messages', {'items': [{'name': MSG, 'direction': 'Incoming'}]})],
                              ((), {'mode': 'unread', 'channel': None, 'after': None})),
-    'messages_list': ({'contact': CON, 'limit': 3}, [('relay_core.api', 'messages', {'items': [], 'has_more': False, 'first': None, 'last': None})],
-                      ((CON,), {'before': None, 'channel': None, 'limit': 3, 'query': ''})),
+    'messages_list': ({'contact': CON, 'limit': 3}, [('relay_core.api', 'messages', {'items': [], 'has_more': False, 'first': None,
+                                                                                     'last': None, 'total': 0})],
+                      ((CON,), {'before': None, 'channel': None, 'limit': 3, 'query': '', 'with_total': 1})),
     'messages_read_one': ({'message': MSG}, [('relay_core.api', 'message_context', {'contact': CON, 'items': [{'name': MSG}]}),
                                              ('relay_core.messaging', 'reply_window', {'open': True}),
                                              ('relay_core.identity', 'sender_user', {'channel': 'WhatsApp', 'linked_user': None})],
@@ -85,7 +86,7 @@ CASES = {
     'send_status': ({'batch': 'b-1'}, [('relay_core.messaging_api', 'send_status', {'results': []})], (('b-1',), {})),
     'send_retry': ({'message': MSG}, [('relay_core.messaging', 'retry', {})], ((), {'message': MSG})),
     'contacts_search': ({'query': 'ra'}, [('relay_core.api', 'contact_directory', {'items': []})],
-                        (('ra',), {'after': None, 'business_type': None, 'business_name': None})),
+                        (('ra',), {'after': None, 'business_type': None, 'business_name': None, 'limit': 30})),
     'contacts_read': ({'contact': CON}, [('relay_core.api', 'contact_profile', {})], ((CON,), {})),
     'contacts_create': ({'name': 'Ravi', 'phone': '919876543210', 'channel': CH}, [('relay_core.contacts', 'create', {})],
                         (('Ravi', '919876543210', CH), {'links': None})),
@@ -93,8 +94,9 @@ CASES = {
                            (('Ravi', [{'doctype': 'Customer', 'name': 'C1'}]), {})),
     'contacts_set_primary': ({'contact': 'Ravi', 'doctype': 'Customer', 'name': 'C1'}, [('relay_core.contacts', 'set_primary', {})],
                              (('Ravi', 'Customer', 'C1'), {})),
-    'tickets_list': ({'query': 'late', 'contact': CON}, [('relay_core.tickets', 'directory', {'items': []})],
-                     ((), {'query': 'late', 'ticket_status': None, 'mine': None, 'contact': CON, 'after': None})),
+    'tickets_list': ({'query': 'late', 'contact': CON}, [('relay_core.tickets', 'directory', {'items': [], 'next': None, 'total': 0})],
+                     ((), {'query': 'late', 'ticket_status': None, 'mine': None, 'contact': CON, 'after': None, 'limit': 30,
+                           'with_total': 1})),
     'tickets_read': ({'name': 'TKT-00001'}, [('relay_core.tickets', 'read', {}), ('relay_core.tickets', 'transcript', {})], (('TKT-00001',), {})),
     'tickets_create': ({'subject': 'Late', 'messages': [MSG]}, [('relay_core.tickets', 'create', {})],
                        (('Late', [MSG]), {'brief': '', 'ticket_type': None})),
@@ -117,7 +119,7 @@ CASES = {
                                [('relay_core.template_media', 'upload', {'id': '9'}), ('relay_core.whatsapp', 'execute', {'handle': '4::h'})],
                                ((CH, 'image', 'a.png', 'AA=='), {})),
     'campaigns_list': ({'status': 'Draft'}, [('relay_core.campaigns', 'directory', {'items': []})],
-                       ((), {'after': None, 'query': '', 'status': 'Draft'})),
+                       ((), {'after': None, 'query': '', 'status': 'Draft', 'limit': 30})),
     'campaigns_read': ({'name': 'Promo'}, [('relay_core.bulk_campaigns', 'read', {})], (('Promo',), {'after': None, 'status': None})),
     'campaigns_create': ({'title': 'Promo', 'channel': CH, 'rows': [{'phone': '91'}], 'template_name': 'hello', 'language': 'en'},
                          [('relay_core.bulk_campaigns', 'create_with_rows', {})],
@@ -126,13 +128,13 @@ CASES = {
     'campaigns_append': ({'name': 'Promo', 'rows': [{'phone': '91'}]}, [('relay_core.bulk_campaigns', 'append_rows', {})],
                          (('Promo', [{'phone': '91'}]), {})),
     'campaigns_retry_failed': ({'name': 'Promo', 'confirm': True}, [('relay_core.bulk_campaigns', 'retry_failed', {})], (('Promo',), {})),
-    'flows_list': ({}, [('relay_core.flows.service', 'directory', {})], ((), {'after': None, 'query': ''})),
+    'flows_list': ({}, [('relay_core.flows.service', 'directory', {})], ((), {'after': None, 'query': '', 'limit': 30})),
     'flows_read': ({'name': 'F1'}, [('relay_core.flows.service', 'read', {})], (('F1',), {})),
     'flows_runs': ({'flow': 'F1'}, [('relay_core.flows.service', 'runs', {})], (('F1',), {'after': None})),
     'flows_validate': ({'values': {'title': 'x'}}, [('relay_core.flows.service', 'validate_draft', {})], (({'title': 'x'},), {'name': None})),
     'flows_save': ({'values': {'title': 'x'}}, [('relay_core.flows.service', 'save', {})], (({'title': 'x'},), {'name': None})),
     'flows_publish': ({'name': 'F1', 'action': 'disable', 'confirm': True}, [('relay_core.flows.service', 'set_enabled', {})], (('F1', 0), {})),
-    'events_list': ({}, [('relay_core.ai.events', 'directory', {'items': [], 'next': None})], ((None,), {})),
+    'events_list': ({'limit': 200}, [('relay_core.ai.events', 'directory', {'items': [], 'next': None})], ((None,), {'limit': 200})),
     'events_read': ({'name': 'Fair-001'}, [('relay_core.ai.events', 'read', {})], (('Fair-001',), {})),
     'events_save': ({'values': EVENT, 'request_key': KEY}, [('relay_core.ai.events', 'save', {'name': 'Fair-001'})], ((EVENT, None), {})),
     'events_attach': ({'name': 'Fair-001', 'url': 'https://example.test/catalog', 'request_key': KEY},
@@ -140,7 +142,7 @@ CASES = {
                       (('Fair-001',), {'url': 'https://example.test/catalog', 'note': None, 'filename': None, 'content_base64': None})),
     'events_status': ({'name': 'Fair-001'}, [('relay_core.mcp_tools.ai', 'record', {'memory_status': 'Pending', 'memory_build': None})],
                       None),
-    'knowledge_list': ({}, [('relay_core.ai.knowledge', 'directory', {'items': [], 'next': None})], ((None,), {})),
+    'knowledge_list': ({}, [('relay_core.ai.knowledge', 'directory', {'items': [], 'next': None})], ((None,), {'limit': 30})),
     'knowledge_read': ({'name': 'RELAY-KB-0000000001'}, [('relay_core.mcp_tools.ai', 'record', {})], None),
     'knowledge_save': ({'values': {'title': 'Returns', 'instructions': 'Accept returns within 7 days.'}, 'request_key': KEY},
                        [('relay_core.ai.knowledge', 'save', {'name': 'RELAY-KB-0000000001'})],
@@ -151,7 +153,7 @@ CASES = {
                      [('relay_core.ai.persona', 'save', {'name': 'RELAY-PER-0000000001'})],
                      (({'persona_name': 'Mira', 'instructions': 'Warm and short.'}, None), {})),
     'skills_list': ({}, [('relay_core.ai.configuration', 'directory', {'items': [{'allowed_tools': '[{"capability": "orders"}]'}],
-                                                                       'next': None})], ((None,), {})),
+                                                                       'next': None})], ((None,), {'limit': 30})),
     'skills_read': ({'name': 'Orders-001'}, [('relay_core.mcp_tools.ai', 'record', {'allowed_tools': '[]', 'allowed_actions': None})], None),
     'skills_options': ({'kind': 'report', 'business_doctype': 'Customer'}, [('relay_core.ai.configuration', 'editor_options', {'items': []})],
                        (('report',), {'query': '', 'doctype': None, 'business_doctype': 'Customer', 'action': None, 'skill': None})),
@@ -293,6 +295,21 @@ class WrappedCallTests(unittest.TestCase):
                 if expected:
                     self.assertEqual((mocks[0].call_args.args, mocks[0].call_args.kwargs), expected)
                 self.assertIsNotNone(result)
+
+    def test_list_tools_take_a_page_limit_up_to_200_and_return_the_total(self):
+        cases = (('tickets_list', {'limit': 150}, 'relay_core.tickets', 'directory',
+                  {'items': [], 'next': {'after': 'TKT-00001'}, 'total': 420, 'group_fields': []}),
+                 ('messages_list', {'contact': CON, 'limit': 200}, 'relay_core.api', 'messages',
+                  {'items': [], 'has_more': True, 'first': None, 'last': None, 'total': 900}),
+                 ('inbox_list', {'limit': 200}, 'relay_core.inbox', 'directory', {'items': [], 'next': None, 'total': 7}))
+        for name, arguments, module, function, page in cases:
+            with self.subTest(tool=name):
+                result, (target,) = run_case(name, arguments, [(module, function, page)])
+                self.assertEqual((target.call_args.kwargs['limit'], target.call_args.kwargs['with_total']), (arguments['limit'], 1))
+                self.assertEqual(result['total'], page['total'])
+                schema = registry.TOOLS[name].schema
+                self.assertIsNone(check(schema, arguments))
+                self.assertIsNotNone(check(schema, {**arguments, 'limit': 201}))
 
     def test_template_upload_returns_the_send_id_and_the_sample_handle(self):
         result, mocks = run_case('templates_media_upload', *CASES['templates_media_upload'][:2])
@@ -441,7 +458,8 @@ class ReadOnlyCallTests(unittest.TestCase):
     def test_a_user_without_a_relay_writer_role_calls_and_lists_read_tools_only(self):
         send = Mock()
         with patch('relay_core.permissions.can_write', return_value=False), patch('relay_core.messaging.send', send), \
-                patch('relay_core.api.messages', return_value={'items': [], 'has_more': False, 'first': None, 'last': None}) as messages:
+                patch('relay_core.api.messages', return_value={'items': [], 'has_more': False, 'first': None, 'last': None,
+                                                               'total': 0}) as messages:
             denied = registry.call('chat_send_text', {'message': MSG, 'text': 'Hi', 'request_key': KEY})
             allowed = registry.call('messages_list', {'contact': CON, 'limit': 3})
             tools = registry.callable_tools()
