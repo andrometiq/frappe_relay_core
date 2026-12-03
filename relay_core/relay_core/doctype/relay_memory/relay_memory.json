@@ -16,8 +16,10 @@
     "period_start",
     "period_end",
     "summary",
+    "first_message",
     "last_message",
     "message_count",
+    "rolled_count",
     "channel",
     "company",
     "status",
@@ -80,6 +82,14 @@
       "read_only": 1
     },
     {
+      "fieldname": "first_message",
+      "label": "First covered message",
+      "fieldtype": "Link",
+      "options": "Relay Message",
+      "read_only": 1,
+      "description": "The oldest message the row covers, directly or through its Week or Month rows. The backfill folds older messages of the period."
+    },
+    {
       "fieldname": "last_message",
       "label": "Last covered message",
       "fieldtype": "Link",
@@ -92,6 +102,13 @@
       "label": "Message count",
       "fieldtype": "Int",
       "read_only": 1
+    },
+    {
+      "fieldname": "rolled_count",
+      "label": "Rolled count",
+      "fieldtype": "Int",
+      "read_only": 1,
+      "description": "The message count when the row last rolled into its Month or Year row. The row rolls again when it covers more messages, and the parent adds only the difference."
     },
     {
       "fieldname": "channel",

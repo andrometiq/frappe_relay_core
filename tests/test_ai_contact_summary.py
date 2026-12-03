@@ -67,13 +67,29 @@ class WeekFoldTests(unittest.TestCase):
         self.assertFalse(self.model.prompts[1]['older_new_messages_left_out'])
 
     def test_messages_older_than_two_segments_are_left_out_and_the_model_is_told(self):
-        chat = self.chat(message(1, datetime.date(2026, 11, 18)), message(2, LAST_WEEK), message(3, WEDNESDAY))
+        chat = self.chat(message(1, datetime.date(2026, 11, 18)), message(2, LAST_WEEK), message(3, WEDNESDAY),
+                         head={'last_message': 'RELAY-MSG-0000000000'})
         chat.update('Model')
         self.assertEqual(self.model.kinds(), ['segment', 'week'])
         self.assertTrue(self.model.prompts[1]['older_new_messages_left_out'])
         self.assertEqual([row.period_start for row in self.store.periods('Week')],
                          [datetime.date(2026, 11, 23), datetime.date(2026, 12, 1)])
         self.assertEqual(chat.row.last_message, 'RELAY-MSG-0000000003')
+
+    def test_the_first_fold_of_a_chat_reads_only_this_and_last_week(self):
+        chat = self.chat(message(1, datetime.date(2026, 10, 7)), message(2, LAST_WEEK), message(3, WEDNESDAY))
+        chat.update('Model')
+        self.assertEqual([row.period_start for row in self.store.periods('Week')],
+                         [datetime.date(2026, 11, 23), datetime.date(2026, 12, 1)])
+        self.assertFalse(self.model.prompts[1]['older_new_messages_left_out'], 'The backfill owns October')
+        self.assertEqual(chat.row.last_message, 'RELAY-MSG-0000000003')
+
+    def test_a_cut_fold_keeps_the_first_covered_message_for_the_backfill(self):
+        inbox = [message(number, WEDNESDAY) for number in range(1, contact_summary.MAX_NEW_MESSAGES + 6)]
+        self.chat(*inbox).update('Model')
+        [week] = self.store.periods('Week')
+        self.assertEqual((week.first_message, week.last_message, week.message_count),
+                         (inbox[5].name, inbox[-1].name, contact_summary.MAX_NEW_MESSAGES))
 
     def test_the_input_is_capped_to_the_newest_messages(self):
         inbox = [message(number, WEDNESDAY) for number in range(1, contact_summary.MAX_NEW_MESSAGES + 6)]
@@ -201,6 +217,7 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(summary['this_month'], {'period_start': '2026-12-01', 'period_end': '2026-12-31', 'text': ''})
         self.assertEqual(summary['older'], {'months': 2, 'years': 1, 'read_with': 'memory_read'})
         self.assertEqual(summary['unsummarised'], 2)
+        self.assertEqual(summary['covers_until'], 'RELAY-MSG-0000000009')
         self.assertEqual((summary['facts'], summary['open_requests']), (['Call me Ram'], []))
         self.assertEqual((mood['mood'], mood['reason'], mood['covers_until']), ('annoyed', 'Late order', 'RELAY-MSG-0000000009'))
 
@@ -222,27 +239,49 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(self.context(readable=False)[0], (None, None))
         self.assertEqual(self.context(enabled=False)[0], (None, None))
 
-    def test_the_relay_ai_lines_are_oldest_first_and_their_hash_follows_the_rows(self):
-        lines, first = FakeChat(self.store).prompt('Sim Company')
+    def test_the_relay_ai_lines_are_oldest_first_and_list_the_rows_used(self):
+        lines, names = FakeChat(self.store).prompt('Sim Company')
         self.assertEqual(lines[0], 'Last week (2026-11-23 to 2026-11-29)')
         self.assertLess(lines.index('This week (2026-11-30 to 2026-12-06)'), lines.index('Customer facts'))
         self.assertEqual(lines[-1], 'Mood: annoyed (Late order)')
-        self.assertEqual(FakeChat(self.store).prompt('Sim Company')[1], first)
-        self.store.tables[contact_summary.PERIOD][-1].last_message = 'RELAY-MSG-0000000010'
-        self.assertNotEqual(FakeChat(self.store).prompt('Sim Company')[1], first)
+        self.assertEqual(names, ['MEM-DEC', 'MEM-W1', 'MEM-W2', 'MEM-W3'])
+
+    def test_the_delivery_hash_keeps_folds_of_newer_messages_and_a_new_day(self):
+        names = FakeChat(self.store).prompt('Sim Company')[1]
+        first = FakeChat(self.store).memory_hash(names)
+        rows = {row.name: row for row in self.store.tables[contact_summary.PERIOD]}
+        rows['MEM-W3'].update(summary='- 02 Dec: ledger\n- 03 Dec: paid', last_message='RELAY-MSG-0000000011')
+        self.store.tables[contact_summary.DOCTYPE][0].update(last_message='RELAY-MSG-0000000011', mood='Positive')
+        self.assertEqual(FakeChat(self.store, today=datetime.date(2026, 12, 7)).memory_hash(names), first)
+        rows['MEM-W2'].first_message = 'RELAY-MSG-0000000001'
+        self.assertNotEqual(FakeChat(self.store).memory_hash(names), first, 'The backfill folded older messages')
+        rows['MEM-W2'].first_message = None
+        self.store.tables[contact_summary.PERIOD].remove(rows['MEM-W1'])
+        self.assertNotEqual(FakeChat(self.store).memory_hash(names), first, 'A used row is gone')
 
     def test_another_company_on_a_summarised_channel_drops_the_summary(self):
         with patch.object(frappe, 'get_cached_value', return_value='Other Company'):
-            self.assertEqual(FakeChat(self.store).prompt('Sim Company'), ([], ''))
+            self.assertEqual(FakeChat(self.store).prompt('Sim Company'), ([], []))
+
+    def test_the_read_check_and_company_guard_cover_period_rows_past_the_head_cursor(self):
+        self.store.tables[contact_summary.PERIOD][-1].last_message = 'RELAY-MSG-0000000011'
+        (summary, mood), check = self.context()
+        check.assert_called_once_with(CHAT, KEY, 'RELAY-MSG-0000000011')
+        self.assertEqual((summary['covers_until'], mood['covers_until']), ('RELAY-MSG-0000000011', 'RELAY-MSG-0000000009'))
+        self.store.tables[contact_summary.MESSAGE][-1].channel = 'CH-2'
+        with patch.object(frappe, 'get_cached_value', side_effect=lambda doctype, name, field:
+                          'Other Company' if name == 'CH-2' else 'Sim Company'):
+            self.assertEqual(FakeChat(self.store).prompt('Sim Company'), ([], []))
 
     def test_a_long_wait_queues_one_update(self):
         self.store.tables[contact_summary.MESSAGE] += [message(number, WEDNESDAY) for number in range(12, 60)]
         with patch.object(contact_summary, 'memory_model', return_value='Model'), \
                 patch.object(contact_summary, 'ContactSummary', lambda contact, key: FakeChat(self.store)), \
                 patch.object(contact_summary, 'queue_update') as queue:
-            lines, _ = contact_summary.prompt_block(CHAT, KEY, 'Sim Company')
+            lines, names, digest = contact_summary.prompt_block(CHAT, KEY, 'Sim Company')
         queue.assert_called_once_with(CHAT, KEY)
         self.assertTrue(lines)
+        self.assertEqual(digest, FakeChat(self.store).memory_hash(names))
 
 
 class PeriodRowsTests(unittest.TestCase):

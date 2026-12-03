@@ -167,6 +167,8 @@ Each chat (a contact with one business record, as in Relay Chat) has one `Relay 
 
 The model reads each message once. After that, only summaries move up a level. `reply_context` gives this week, last week, this month and the latest raw messages. `memory_read` pages older months and years.
 
+Each period row keeps the first and the last message it covers. A late message or a backfill of older messages folds into the row, and the row rolls into its parent again with only its new message count. The first fold of a chat reads only this week and last week. The backfill folds the older messages. A Relay AI reply is refused at delivery only when a used row is gone, older messages were folded into it, or the company guard fails. Folds of newer messages do not stop delivery.
+
 Run the backfill once after the update. Check the counts with a dry run first:
 
 ```bash

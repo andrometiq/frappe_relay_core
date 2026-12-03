@@ -327,7 +327,7 @@ def check_memory(memory: dict, business: tuple[str, str], company: str | None) -
     if (memory['business'] != list(business) or memory.get('company') != company or not memory.get('memory_hash')
             or not memory.get('contact') or not memory.get('key')):
         raise ValueError('The memory used by this reply belongs to another scope or has no hash')
-    if prompt_hash(memory['contact'], tuple(memory['key']), company) != memory['memory_hash']:
+    if prompt_hash(memory['contact'], tuple(memory['key']), company, memory.get('rows') or []) != memory['memory_hash']:
         raise ValueError('The memory used by this reply changed')
 
 
@@ -347,7 +347,7 @@ class ReplyContext:
         from relay_core.relay_chats import key_of
         self.business, self.company, self.user = business, company, user
         self.contact, self.key = message.relay_contact, key_of(message)
-        self.lines, self.memory_hash = prompt_block(self.contact, self.key, company)
+        self.lines, self.memory_rows, self.memory_hash = prompt_block(self.contact, self.key, company)
         self.events = eligible_events(business[0], company)
         self.trimmed_lines = 0
         # Recalled fact memory and pinned knowledge chunks, most relevant first; empty until they are built.
@@ -393,7 +393,7 @@ class ReplyContext:
         if not memory and not self.events and not self.facts:
             return None
         return {'memory': {'business': list(self.business), 'contact': self.contact, 'key': list(self.key or ()),
-                           'company': self.company, 'user': self.user,
+                           'company': self.company, 'user': self.user, 'rows': self.memory_rows,
                            'sha256': hashlib.sha256(memory.encode()).hexdigest(), 'memory_hash': self.memory_hash,
                            'trimmed_lines': self.trimmed_lines} if memory else None,
                 'events': [{'event': row.name, 'revision': row.memory_revision, 'build': row.memory_build}

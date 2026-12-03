@@ -106,10 +106,10 @@ class FakeChat(contact_summary.ContactSummary):
         stored.update(values)
         row.update(values)
 
-    def messages_between(self, start, end, after):
+    def messages_in(self, start, end, name, newest_first):
         rows = [row for row in self.store.tables[contact_summary.MESSAGE]
-                if start <= row.sent_at.date() < end and row.name > (after or '')]
-        return sorted(rows, key=lambda row: row.name)[:contact_summary.MAX_NEW_MESSAGES]
+                if start <= row.sent_at.date() < end and matches(row, {'name': name})]
+        return sorted(rows, key=lambda row: row.name, reverse=newest_first)[:contact_summary.MAX_NEW_MESSAGES]
 
     def edge(self, newest):
         rows = self.store.tables[contact_summary.MESSAGE]

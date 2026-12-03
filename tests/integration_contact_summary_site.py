@@ -226,11 +226,11 @@ class ContactSummarySiteTests(unittest.TestCase):
             frappe.db.delete('Relay Message', {'name': ['in', old]})
             frappe.db.commit()
 
-    def test_the_roll_scan_finds_a_finished_week_its_month_does_not_cover(self):
+    def test_the_roll_scan_finds_a_finished_week_that_has_not_rolled(self):
         week = frappe.get_doc({'doctype': 'Relay Memory', 'relay_contact': CHAT, 'business_doctype': CONTACT,
                                'business_name': CHAT, 'level': 'Week', 'period_start': datetime.date(2026, 11, 2),
                                'period_end': datetime.date(2026, 11, 8), 'summary': '- 03 Nov: order',
-                               'last_message': self.home[0], 'status': 'Ready'})
+                               'last_message': self.home[0], 'message_count': 1, 'status': 'Ready'})
         week.flags.ignore_links = True
         internal_save(week, new=True)
         frappe.db.commit()

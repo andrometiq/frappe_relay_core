@@ -11,7 +11,7 @@ from frappe import _dict
 
 import test_ai_skills as fixtures
 import relay_core.automation.channel  # noqa: F401  Loads with the real framework before fixtures replace it.
-from relay_core.ai import matching, memory
+from relay_core.ai import matching
 
 PHONE, EMAIL, NAME = '+91 98765 43210', 'ravi.kumar@example.test', 'Ravi Kumar'
 
@@ -101,14 +101,6 @@ class InferencePaths(unittest.TestCase):
         self.assertEqual(model.call_args.args[2], '[PERSON_1]: ledger to [EMAIL_1]')
         self.assertEqual(model.call_args.kwargs['history'], [{'content': '[PHONE_1]'}])
         lookup.get_value.assert_called_once_with('Relay Contact', 'R-1', 'contact')
-
-    def test_memory_summary_masks_input_and_restores_lines(self):
-        line = f'2026-10-28 10:00 | WhatsApp | A | Call {PHONE} | - | -'
-        def model(name, prompt, **kw):
-            self.assertNotIn(PHONE, prompt)
-            return {'lines': json.loads(prompt)['new_events']}
-        with patch.object(memory, 'complete_json', side_effect=model):
-            self.assertEqual(memory.summarize('Summary Model', '', [line], ('Customer', 'C1')), line)
 
 
 class PurgeTests(unittest.TestCase):

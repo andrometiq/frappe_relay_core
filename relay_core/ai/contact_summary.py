@@ -22,6 +22,7 @@ from functools import cached_property
 import frappe
 from frappe.utils import add_days, add_months, add_to_date, cint, get_datetime, get_first_day, get_last_day, \
     getdate, now_datetime
+from redis.exceptions import LockError
 
 from relay_core import ai_features, locks
 from relay_core.ai.memory import MESSAGE_FIELDS, event_line, medium_of, memory_model
@@ -34,8 +35,8 @@ PERIOD = 'Relay Memory'
 MESSAGE = 'Relay Message'
 FIELDS = ['name', 'facts', 'open_requests', 'mood', 'mood_reason', 'last_message', 'message_count', 'summarised_at',
           'status', 'backfilled_until', 'backfill_status']
-PERIOD_FIELDS = ['name', 'level', 'period_start', 'period_end', 'summary', 'last_message', 'message_count', 'channel',
-                 'company', 'status']
+PERIOD_FIELDS = ['name', 'level', 'period_start', 'period_end', 'summary', 'first_message', 'last_message',
+                 'message_count', 'rolled_count', 'channel', 'company', 'status']
 MOODS = ('positive', 'neutral', 'annoyed', 'angry')
 LIMITS = {'Week': 800, 'Month': 1200, 'Year': 1500}
 PARENT = {'Week': 'Month', 'Month': 'Year'}
@@ -184,6 +185,11 @@ def by_week(pairs: list[tuple]) -> list[list[tuple]]:
     return [sorted(groups[start], key=lambda pair: pair[0].name) for start in sorted(groups, reverse=True)]
 
 
+def is_covered(row, name: str) -> bool:
+    """Whether the period `row` covers the message `name`: its folds run from first_message to last_message."""
+    return (row.get('first_message') or '') <= name <= (row.get('last_message') or '')
+
+
 def text_of(rows: list) -> str:
     return '\n'.join(row.summary.strip() for row in rows if row.summary)
 
@@ -211,8 +217,8 @@ class ContactSummary:
         start, end = period(level, day)
         row = frappe.db.get_value(PERIOD, {**self.chat, 'level': level, 'period_start': start}, PERIOD_FIELDS,
                                   as_dict=True)
-        return row or frappe._dict(level=level, period_start=start, period_end=end, summary='', last_message='',
-                                   message_count=0)
+        return row or frappe._dict(level=level, period_start=start, period_end=end, summary='', first_message='',
+                                   last_message='', message_count=0)
 
     def week_row(self, day: date):
         return self.period_row('Week', day)
@@ -228,9 +234,13 @@ class ContactSummary:
     def update(self, model: str) -> None:
         """Fold the new messages into their Week rows and the head row: one call for the newest week segment, which
         also gives facts, open requests and mood, and one for at most one older segment; older ones are left out and
-        the model is told so. Returns without a call when every new message was seen and none is incoming. A failed
-        call marks the head row Failed and keeps its cursor."""
+        the model is told so. The first fold of a chat reads only this and last week: the backfill owns older
+        messages, and folds the left-out messages of a week before its first_message. Returns without a call when
+        every new message was seen and none is incoming. A failed call marks the head row Failed and keeps its
+        cursor."""
         rows = self.new_messages()
+        if not self.row.get('last_message'):
+            rows = [row for row in rows if day_of(row) >= monday(self.today) - timedelta(days=7)]
         if len(rows) <= MAX_NEW_MESSAGES and not any(row.direction == 'Incoming' for row in rows):
             return
         pairs = fitted(rows[:MAX_NEW_MESSAGES])
@@ -250,21 +260,23 @@ class ContactSummary:
     def fold_week(self, model: str, pairs: list[tuple], left_out: bool) -> dict:
         """Merge the newest segment into its Week row; returns the head fields, or {} when the row covers it."""
         row = self.week_row(day_of(pairs[-1][0]))
-        pairs = [pair for pair in pairs if pair[0].name > (row.last_message or '')]
+        pairs = [pair for pair in pairs if not is_covered(row, pair[0].name)]
         if not pairs:
             return {}
-        previous = {**{name: (self.row.get(name) or '').splitlines() for name in LISTS},
-                    'mood': (self.row.mood or '').lower(), 'mood_reason': self.row.mood_reason or ''}
-        answer = self.ask(model, row, WEEK_PROMPT, {'previous_week': row.summary or '', 'previous': previous,
-                                                    'new_messages': [line for _, line in pairs]},
-                          {'older_new_messages_left_out': left_out})
+        answer = self.ask(model, row, WEEK_PROMPT,
+                          {'previous_week': row.summary or '', 'previous': self.previous_head(),
+                           'new_messages': [line for _, line in pairs]}, {'older_new_messages_left_out': left_out})
         fields = checked(answer, 'week', LIMITS['Week'], head=True)
         self.merged_messages(row, fields.pop('week'), pairs)
         return fields
 
+    def previous_head(self) -> dict:
+        return {**{name: (self.row.get(name) or '').splitlines() for name in LISTS},
+                'mood': (self.row.get('mood') or '').lower(), 'mood_reason': self.row.get('mood_reason') or ''}
+
     def fold(self, model: str, row, pairs: list[tuple]) -> None:
-        """Merge raw messages (oldest name first) after the cursor of the period `row` into it with one call."""
-        pairs = [pair for pair in pairs if pair[0].name > (row.last_message or '')]
+        """Merge raw messages (oldest name first) that the period `row` does not cover into it with one call."""
+        pairs = [pair for pair in pairs if not is_covered(row, pair[0].name)]
         if not pairs:
             return
         answer = self.ask(model, row, SEGMENT_PROMPT, {'previous': row.summary or '',
@@ -299,15 +311,16 @@ class ContactSummary:
         frappe.db.commit()
         row.update({**values, 'name': doc.name})
 
-    def merged(self, row, text: str, cursor: str, count: int, channel: str, company: str | None) -> None:
-        """Save the new text of the period `row`, which now covers `count` more messages up to `cursor`."""
-        self.save_period(row, summary=text, last_message=max(row.last_message or '', cursor),
+    def merged(self, row, text: str, oldest: str, newest: str, count: int, channel: str, company: str | None) -> None:
+        """Save the new text of the period `row`, which now covers `count` more messages from `oldest` to `newest`."""
+        self.save_period(row, summary=text, first_message=min(row.get('first_message') or oldest, oldest),
+                         last_message=max(row.last_message or '', newest),
                          message_count=(row.message_count or 0) + count, channel=channel, company=company,
                          status='Ready', error='')
 
     def merged_messages(self, row, text: str, pairs: list[tuple]) -> None:
-        newest = pairs[-1][0]
-        self.merged(row, text, newest.name, len(pairs), medium_of(newest.channel),
+        oldest, newest = pairs[0][0], pairs[-1][0]
+        self.merged(row, text, oldest.name, newest.name, len(pairs), medium_of(newest.channel),
                     frappe.get_cached_value('Relay Channel', newest.channel, 'company'))
 
     def save(self, **values) -> None:
@@ -319,19 +332,15 @@ class ContactSummary:
         self.row.update({**values, 'name': doc.name})
 
     def stale(self, level: str) -> list:
-        """Finished `level` rows that their parent row does not cover yet, oldest first."""
-        parent = PARENT[level]
-        covered = {getdate(row.period_start): row.last_message or '' for row in frappe.get_all(
-            PERIOD, filters={**self.chat, 'level': parent}, fields=['period_start', 'last_message'])}
+        """Finished `level` rows that covered more messages since their last roll, oldest first."""
         rows = frappe.get_all(PERIOD, filters={**self.chat, 'level': level, 'period_end': ['<', self.today]},
                               fields=PERIOD_FIELDS, order_by='period_start asc')
-        return [row for row in rows if row.summary and row.last_message
-                and row.last_message > covered.get(period(parent, row.period_start)[0], '')]
+        return [row for row in rows if row.summary and (row.message_count or 0) > (row.rolled_count or 0)]
 
     def roll(self, model: str) -> None:
         """Roll each finished week into its month, then each finished month into its year, one call per child row.
-        A rolled child moves its parent's cursor, so a second run makes no call; a late message that moves a week's
-        cursor rolls that week again."""
+        A rolled child keeps its message count in rolled_count, so a second run makes no call; a late message or a
+        backfill of older messages rolls the child again and adds only its new messages to the parent's count."""
         for level in ('Week', 'Month'):
             for child in self.stale(level):
                 parent = self.period_row(PARENT[level], child.period_start)
@@ -340,27 +349,39 @@ class ContactSummary:
                 answer = self.ask(model, parent, ROLL_PROMPT, {'previous': parent.summary or '',
                                                                'child_summary': child.summary},
                                   {'parent_level': parent.level, 'child_period': child_period})
-                self.merged(parent, checked(answer, 'summary', LIMITS[parent.level])['summary'], child.last_message,
-                            child.message_count or 0, child.channel, child.company)
+                self.merged(parent, checked(answer, 'summary', LIMITS[parent.level])['summary'],
+                            child.first_message or child.last_message, child.last_message,
+                            (child.message_count or 0) - (child.rolled_count or 0), child.channel, child.company)
+                self.save_period(child, rolled_count=child.message_count)
 
-    def messages_between(self, start: date, end: date, after: str) -> list:
-        """Up to MAX_NEW_MESSAGES chat messages sent from `start` and before `end`, named after `after`, oldest name
-        first."""
+    def messages_between(self, start: date, end: date, row) -> list:
+        """Up to MAX_NEW_MESSAGES chat messages sent from `start` and before `end` that the period `row` does not
+        cover: the newest ones before its first message, newest first, else the oldest ones after its last."""
+        if row.get('first_message'):
+            older = self.messages_in(start, end, ['<', row.first_message], newest_first=True)
+            if older:
+                return older
+        return self.messages_in(start, end, ['>', row.last_message or ''], newest_first=False)
+
+    def messages_in(self, start: date, end: date, name: list, newest_first: bool) -> list:
+        """Up to MAX_NEW_MESSAGES chat messages sent from `start` and before `end` whose name matches `name`."""
         message = frappe.qb.DocType(MESSAGE)
+        order = frappe.qb.desc if newest_first else frappe.qb.asc
         rows = []
         for filters in parts(self.contact, self.key):
-            query = frappe.qb.get_query(MESSAGE, fields=MESSAGE_FIELDS, filters={**filters, 'name': ['>', after or '']},
-                                        order_by='', limit=MAX_NEW_MESSAGES)
-            rows += (query.where(timeline_time() >= start).where(timeline_time() < end).orderby(message.name)
-                     .run(as_dict=True))
-        return sorted(rows, key=lambda row: row.name)[:MAX_NEW_MESSAGES]
+            query = frappe.qb.get_query(MESSAGE, fields=MESSAGE_FIELDS, filters={**filters, 'name': name}, order_by='',
+                                        limit=MAX_NEW_MESSAGES)
+            rows += (query.where(timeline_time() >= start).where(timeline_time() < end)
+                     .orderby(message.name, order=order).run(as_dict=True))
+        return sorted(rows, key=lambda row: row.name, reverse=newest_first)[:MAX_NEW_MESSAGES]
 
     def fold_range(self, model: str, level: str, start: date, end: date) -> None:
-        """Fold the raw messages sent from `start` and before `end` after the row's cursor into the `level` row of
-        `start`, in parts of MAX_NEW_MESSAGES messages and EVENT_BUDGET characters."""
+        """Fold the raw messages sent from `start` and before `end` that the `level` row of `start` does not cover
+        into it, in parts of MAX_NEW_MESSAGES messages and EVENT_BUDGET characters. Older messages go newest first and
+        newer ones oldest first, so the covered names stay one run."""
         row = self.period_row(level, start)
-        while batch := self.messages_between(start, end, row.last_message or ''):
-            self.fold(model, row, fitted(batch))
+        while batch := self.messages_between(start, end, row):
+            self.fold(model, row, sorted(fitted(batch), key=lambda pair: pair[0].name))
 
     def edge(self, newest: bool) -> frappe._dict | None:
         """The chat's newest message by name, or its oldest by message time."""
@@ -378,8 +399,8 @@ class ContactSummary:
 
     def backfill(self, model: str) -> str:
         """Build every layer from raw messages: months before this month (and before last week) straight into Month
-        rows, this month and last week into Week rows, the head row when it has no facts or mood, then the roll-up.
-        Each step reads only messages after its own row's cursor, so a rerun repeats nothing. Returns Done, Partial
+        rows, this month and last week into Week rows, the head row up to the newest message, then the roll-up.
+        Each step reads only messages its own row does not cover, so a rerun repeats nothing. Returns Done, Partial
         (the budget ran out) or Failed."""
         newest, oldest = self.edge(newest=True), self.edge(newest=False)
         if not newest:
@@ -409,16 +430,15 @@ class ContactSummary:
         return 'Done'
 
     def fill_head(self, model: str, newest: str) -> None:
-        """Facts, open requests and mood from the newest messages when the head row has none; the week text of
-        that call is not saved, because the Week rows already hold those messages."""
-        if self.row.get('facts') or self.row.get('mood'):
+        """Facts, open requests and mood from the newest messages when the head cursor is behind `newest`, so the
+        head row covers every message the period rows cover; the week text of that call is not saved, because the
+        Week rows already hold those messages."""
+        if (self.row.get('last_message') or '') >= newest:
             return
         rows = sorted(self.newest_messages(), key=lambda row: row.name, reverse=True)
-        if not rows:
-            return
         pairs = fitted(rows)[::-1]
         row = self.week_row(day_of(rows[0]))
-        answer = self.ask(model, row, WEEK_PROMPT, {'previous_week': '', 'previous': {},
+        answer = self.ask(model, row, WEEK_PROMPT, {'previous_week': '', 'previous': self.previous_head(),
                                                     'new_messages': [line for _, line in pairs]},
                           {'older_new_messages_left_out': True})
         fields = checked(answer, 'week', LIMITS['Week'], head=True)
@@ -454,20 +474,24 @@ class ContactSummary:
                                                            order_by='name desc', limit=MAX_UNSUMMARISED))
                                          for filters in parts(self.contact, self.key)))
 
+    @property
+    def covered_until(self) -> str:
+        return covered_until(self.contact, self.key, self.row.get('last_message'))
+
     def is_company(self, company: str | None) -> bool:
         """Whether every channel of the summarised messages belongs to `company`."""
-        cursor = ['<=', self.row.last_message]
+        cursor = ['<=', self.covered_until]
         channels = {channel for filters in parts(self.contact, self.key) for channel in frappe.get_all(
             MESSAGE, filters={**filters, 'name': cursor}, pluck='channel', distinct=True)}
         return all((frappe.get_cached_value('Relay Channel', channel, 'company') or None) == (company or None)
                    for channel in channels)
 
-    def prompt(self, company: str | None) -> tuple[list[str], str]:
+    def prompt(self, company: str | None) -> tuple[list[str], list[str]]:
         """The summary as text lines for the Relay AI reply, oldest first so a trim drops the oldest first, and the
-        hash of the rows used, which delivery compares. Empty when no summary was built or a summarised message is
-        on a channel of another company."""
+        names of the period rows used. Empty when no summary was built or a summarised message is on a channel of
+        another company."""
         if not self.row.get('last_message') or not self.is_company(company):
-            return [], ''
+            return [], []
         layers = self.layers()
         used = [*([layers['this_month']] if layers['this_month'] else []), *layers['last_week'], *layers['this_week']]
         lines = []
@@ -480,8 +504,15 @@ class ContactSummary:
                 lines += [title, *self.row.get(field).splitlines()]
         if self.row.get('mood'):
             lines.append(f'Mood: {self.row.mood.lower()} ({self.row.mood_reason or ""})')
-        identity = [self.row.last_message, [[row.name, row.last_message] for row in used]]
-        return lines, hashlib.sha256(json.dumps(identity, default=str).encode()).hexdigest()
+        return lines, [row.name for row in used]
+
+    def memory_hash(self, names: list[str]) -> str:
+        """The hash that delivery compares: the head row and the first covered message of the period rows `names`.
+        Folds of newer messages keep it; a deleted row or a fold of older messages changes it."""
+        rows = frappe.get_all(PERIOD, filters={**self.chat, 'name': ['in', names]}, fields=['name', 'first_message'],
+                              order_by='name asc') if names else []
+        identity = [self.row.get('name'), [[row.name, row.first_message or ''] for row in rows]]
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
 def recent_chats(days: int) -> dict:
@@ -540,9 +571,9 @@ def job_id(contact: str, key: tuple) -> str:
     return 'relay-contact-summary-' + hashlib.sha256(json.dumps([contact, *key]).encode()).hexdigest()[:32]
 
 
-def chat_lock(contact: str, key: tuple, timeout: float = MODEL_TIMEOUT * 3):
+def chat_lock(contact: str, key: tuple, timeout: float = MODEL_TIMEOUT * 3, wait: float = 1):
     """The one lock of a chat: the update, roll-up and backfill jobs never write one chat at once."""
-    return locks.lock(job_id(contact, key), timeout=timeout, blocking_timeout=1)
+    return locks.lock(job_id(contact, key), timeout=timeout, blocking_timeout=wait)
 
 
 def queue_update(contact: str, key: tuple) -> None:
@@ -576,23 +607,14 @@ def update(contact: str, business_doctype: str, business_name: str) -> None:
         ContactSummary(contact, key).update(model)
 
 
-def parent_start_sql(level: str) -> str:
-    """SQL for the start of the parent period of the child row `c`."""
-    if frappe.conf.db_type == 'postgres':
-        return f"CAST(date_trunc('{PARENT[level].lower()}', c.period_start) AS date)"
-    return f"DATE_FORMAT(c.period_start, '%%Y-{'%%m' if level == 'Week' else '01'}-01')"
-
-
 def stale_rows(level: str, today: date) -> list:
-    """Finished `level` rows of every chat that their parent row does not cover yet, oldest first."""
-    return frappe.db.sql(f"""SELECT c.relay_contact AS contact, c.business_doctype AS doctype,
-            c.business_name AS record, c.period_start AS period_start
-        FROM `tab{PERIOD}` c LEFT JOIN `tab{PERIOD}` p ON p.relay_contact = c.relay_contact
-            AND p.business_doctype = c.business_doctype AND p.business_name = c.business_name
-            AND p.level = %(parent)s AND p.period_start = {parent_start_sql(level)}
-        WHERE c.level = %(level)s AND c.period_end < %(today)s AND c.last_message IS NOT NULL
-            AND c.last_message > COALESCE(p.last_message, '')
-        ORDER BY c.period_start""", {'level': level, 'parent': PARENT[level], 'today': today}, as_dict=True)
+    """Finished `level` rows of every chat that covered more messages since their last roll, oldest first."""
+    return frappe.db.sql(f"""SELECT relay_contact AS contact, business_doctype AS doctype, business_name AS record,
+            period_start
+        FROM `tab{PERIOD}`
+        WHERE level = %(level)s AND period_end < %(today)s AND last_message IS NOT NULL
+            AND message_count > COALESCE(rolled_count, 0)
+        ORDER BY period_start""", {'level': level, 'today': today}, as_dict=True)
 
 
 def queue_rolls(today: date | None = None) -> int:
@@ -618,7 +640,7 @@ def queue_rolls(today: date | None = None) -> int:
             break
         limit = min(calls[chat], left)
         left -= limit
-        frappe.enqueue('relay_core.ai.contact_summary.roll', queue='long', timeout=MODEL_TIMEOUT * (limit + 2),
+        frappe.enqueue('relay_core.ai.contact_summary.roll', queue='long', timeout=MODEL_TIMEOUT * (limit + 5),
                        job_id='relay-contact-summary-roll-' + job_id(chat[0], chat[1:])[-32:], deduplicate=True,
                        contact=chat[0], business_doctype=chat[1], business_name=chat[2], limit=limit)
     return MAX_ROLLS_PER_RUN - left
@@ -626,18 +648,19 @@ def queue_rolls(today: date | None = None) -> int:
 
 @ai_features.when_enabled
 def roll(contact: str, business_doctype: str, business_name: str, limit: int = MAX_ROLLS_PER_RUN) -> None:
-    """Roll one chat's stale weeks and months, at most `limit` calls. A failed call stops this chat only."""
+    """Roll one chat's stale weeks and months, at most `limit` calls. It waits up to one update job for the chat's
+    lock. A failed call or a busy chat stops this chat only; the next night retries it."""
     model = memory_model()
     if not model:
         return
     key = (business_doctype, business_name)
-    with chat_lock(contact, key, MODEL_TIMEOUT * (cint(limit) + 2)):
-        try:
+    try:
+        with chat_lock(contact, key, MODEL_TIMEOUT * (cint(limit) + 2), wait=MODEL_TIMEOUT * 3):
             ContactSummary(contact, key, budget=cint(limit)).roll(model)
-        except BudgetSpent:
-            pass
-        except Exception as error:
-            frappe.logger('relay_core').warning(f'Roll-up of {contact} {key} failed: {error!r}')
+    except BudgetSpent:
+        pass
+    except Exception as error:
+        frappe.logger('relay_core').warning(f'Roll-up of {contact} {key} failed: {error!r}')
 
 
 @frappe.whitelist(methods=['POST'])
@@ -664,7 +687,7 @@ def backfill(days: int = 90, dry_run: int = 1, limit: int = 0) -> dict:
     if cint(dry_run):
         return {**counts, **estimate(pending)}
     for start in range(0, len(pending), BACKFILL_BATCH):
-        queue_backfill(pending[start:start + BACKFILL_BATCH], saved)
+        queue_backfill(pending[start:start + BACKFILL_BATCH], {chat: row.name for chat, row in saved.items()})
     return {**counts, 'jobs': math.ceil(len(pending) / BACKFILL_BATCH)}
 
 
@@ -696,25 +719,39 @@ def estimate(chats: list) -> dict:
     return {'messages': messages, 'estimated_calls': calls}
 
 
-def queue_backfill(chats: list, saved: dict | None = None) -> None:
-    """Mark the chats Queued and queue one long job for them."""
+def queue_backfill(chats: list, heads: dict | None = None, part: int = 0) -> None:
+    """Mark the chats Queued and queue one long job for them. `heads` maps a chat to its head row name; without it
+    the rows are read. `part` counts the follow-up jobs, so a running job can queue its own follow-up."""
     for contact, key in chats:
-        row = (saved or {}).get((contact, key))
-        if row:
-            frappe.db.set_value(DOCTYPE, row.name, 'backfill_status', 'Queued', update_modified=False)
-        else:
-            ContactSummary(contact, key).save(backfill_status='Queued')
+        name = heads.get((contact, key)) if heads is not None else ContactSummary(contact, key).row.get('name')
+        mark_queued(contact, key, name)
     frappe.db.commit()
     batch = [[contact, *key] for contact, key in chats]
-    digest = hashlib.sha256(json.dumps(batch).encode()).hexdigest()[:32]
+    digest = hashlib.sha256(json.dumps([batch, cint(part)]).encode()).hexdigest()[:32]
     frappe.enqueue('relay_core.ai.contact_summary.backfill_chats', queue='long',
                    timeout=BACKFILL_SECONDS + MODEL_TIMEOUT * (MAX_BACKFILL_CALLS_PER_CHAT + 5),
                    job_id='relay-contact-summary-backfill-' + digest,
-                   deduplicate=True, chats=batch)
+                   deduplicate=True, chats=batch, part=cint(part))
+
+
+def mark_queued(contact: str, key: tuple, name: str | None) -> None:
+    """Set backfill_status Queued on the head row `name`, or create the row under the chat lock. A busy chat is
+    left as it is: its running job writes the row, and the backfill marks it when it starts."""
+    if not name:
+        try:
+            with chat_lock(contact, key):
+                chat = ContactSummary(contact, key)
+                if not chat.row.get('name'):
+                    chat.save(backfill_status='Queued')
+                    return
+                name = chat.row.name
+        except LockError:
+            return
+    frappe.db.set_value(DOCTYPE, name, 'backfill_status', 'Queued', update_modified=False)
 
 
 @ai_features.when_enabled
-def backfill_chats(chats: list) -> None:
+def backfill_chats(chats: list, part: int = 0) -> None:
     """Backfill each [contact, doctype, name] under its chat lock. A Partial chat goes to a new job of its own; after
     BACKFILL_SECONDS the chats not started go to a new job."""
     model = memory_model()
@@ -723,7 +760,7 @@ def backfill_chats(chats: list) -> None:
     started = time.monotonic()
     for index, (contact, *key) in enumerate(chats):
         if time.monotonic() - started > BACKFILL_SECONDS:
-            queue_backfill([(row[0], tuple(row[1:])) for row in chats[index:]])
+            queue_backfill([(row[0], tuple(row[1:])) for row in chats[index:]], part=cint(part) + 1)
             return
         key = tuple(key)
         try:
@@ -733,7 +770,15 @@ def backfill_chats(chats: list) -> None:
             frappe.logger('relay_core').warning(f'Backfill of {contact} {key} could not start: {error!r}')
             continue
         if status == 'Partial':
-            queue_backfill([(contact, key)])
+            queue_backfill([(contact, key)], part=cint(part) + 1)
+
+
+def covered_until(contact: str, key: tuple, head: str | None) -> str:
+    """The newest message that the head cursor `head` or a period row of the chat covers."""
+    newest = frappe.get_all(PERIOD, filters={'relay_contact': contact, 'business_doctype': key[0],
+                                             'business_name': key[1], 'last_message': ['is', 'set']},
+                            pluck='last_message', order_by='last_message desc', limit=1)
+    return max(head or '', *newest)
 
 
 def is_readable(contact: str, key: tuple, last_message: str) -> bool:
@@ -762,7 +807,8 @@ def context(contact: str, key: tuple | None, today: date | None = None) -> tuple
     row = chat.row
     if not row or not row.last_message:
         return None, None
-    if not is_readable(contact, key, row.last_message):
+    covered = chat.covered_until
+    if not is_readable(contact, key, covered):
         frappe.logger('relay_core').info(f'Contact summary of {contact} {key} hidden: not every message is readable')
         return None, None
     layers = chat.layers()
@@ -771,7 +817,7 @@ def context(contact: str, key: tuple | None, today: date | None = None) -> tuple
     weeks = {name: cut(text_of(layers[name]), LIMITS['Week'] * max(len(layers[name]), 1), keep_end=True)
              for name in ('this_week', 'last_week')}
     as_of = str(row.summarised_at)
-    summary = {'as_of': as_of, 'covers_until': row.last_message, **weeks, 'earlier': month_text,
+    summary = {'as_of': as_of, 'covers_until': covered, **weeks, 'earlier': month_text,
                'this_month': {'period_start': str(month.period_start), 'period_end': str(month.period_end),
                               'text': month_text},
                **{name: (row.get(name) or '').splitlines() for name in LISTS},
@@ -782,20 +828,25 @@ def context(contact: str, key: tuple | None, today: date | None = None) -> tuple
     return summary, mood
 
 
-def prompt_block(contact: str, key: tuple | None, company: str | None) -> tuple[list[str], str]:
-    """The chat summary lines and their hash for the Relay AI reply (see ContactSummary.prompt). When more than
-    FOLD_AFTER messages wait, an update is queued so the next reply reads a fresh summary without a call inside this
-    one."""
+def prompt_block(contact: str, key: tuple | None, company: str | None) -> tuple[list[str], list[str], str]:
+    """The chat summary lines, the period rows used and their hash for the Relay AI reply (see
+    ContactSummary.prompt). When more than FOLD_AFTER messages wait, an update is queued so the next reply reads a
+    fresh summary without a call inside this one."""
     if not key:
-        return [], ''
+        return [], [], ''
     chat = ContactSummary(contact, key)
     if chat.row.get('last_message') and memory_model() and chat.unsummarised > FOLD_AFTER:
         queue_update(contact, key)
-    return chat.prompt(company)
+    lines, names = chat.prompt(company)
+    return lines, names, chat.memory_hash(names) if lines else ''
 
 
-def prompt_hash(contact: str, key: tuple, company: str | None) -> str:
-    return ContactSummary(contact, key).prompt(company)[1]
+def prompt_hash(contact: str, key: tuple, company: str | None, names: list[str]) -> str:
+    """The hash of the period rows `names` at delivery; empty when the summary is gone or fails the company guard."""
+    chat = ContactSummary(contact, key)
+    if not chat.row.get('last_message') or not chat.is_company(company):
+        return ''
+    return chat.memory_hash(names)
 
 
 def period_rows(contact: str | None = None, record_doctype: str | None = None, record_name: str | None = None,
@@ -849,7 +900,7 @@ def contact_chat(contact: str) -> list[tuple]:
     key = key_of(newest[0] if newest else {'relay_contact': contact})
     row = frappe.db.get_value(DOCTYPE, {'relay_contact': contact, 'business_doctype': key[0], 'business_name': key[1]},
                               'last_message') if key else None
-    if not row or not is_readable(contact, key, row):
+    if not row or not is_readable(contact, key, covered_until(contact, key, row)):
         return []
     return [(contact, tuple(key))]
 
@@ -864,5 +915,5 @@ def record_chats(doctype: str, name: str) -> list[tuple]:
     business_document(doctype, name)
     rows = frappe.get_all(DOCTYPE, filters={'business_doctype': doctype, 'business_name': name,
                                             'last_message': ['is', 'set']}, fields=['relay_contact', 'last_message'])
-    return [(row.relay_contact, (doctype, name)) for row in rows
-            if is_readable(row.relay_contact, (doctype, name), row.last_message)]
+    return [(row.relay_contact, (doctype, name)) for row in rows if is_readable(
+        row.relay_contact, (doctype, name), covered_until(row.relay_contact, (doctype, name), row.last_message))]

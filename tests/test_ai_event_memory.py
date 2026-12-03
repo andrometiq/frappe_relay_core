@@ -367,7 +367,7 @@ class ReplyContextTests(unittest.TestCase):
         self.enterContext(patch.object(frappe, 'get_all', FakeEvents(self.events).get_all))
         self.enterContext(patch.object(event_memory, 'getdate', return_value=DAY))
         self.block = self.enterContext(patch('relay_core.ai.contact_summary.prompt_block',
-                                             side_effect=lambda *args: (self.MEMORY.splitlines(), 'HASH-1')))
+                                             side_effect=lambda *args: (self.MEMORY.splitlines(), ['MEM-1'], 'HASH-1')))
         self.hash = self.enterContext(patch('relay_core.ai.contact_summary.prompt_hash', return_value='HASH-1'))
         self.enterContext(patch('relay_core.relay_chats.key_of', return_value=('Customer', 'C1')))
         self.enterContext(patch('relay_core.ai.fact_memory.memory_block', return_value=[]))
@@ -383,9 +383,9 @@ class ReplyContextTests(unittest.TestCase):
         self.assertEqual(reference['events'], [{'title': 'Festival', 'starts_on': '', 'ends_on': '',
                                                 'memory': 'festival memory'}])
         used = context.used
-        self.assertEqual({key: used['memory'][key] for key in ('contact', 'key', 'company', 'user', 'memory_hash')},
+        self.assertEqual({key: used['memory'][key] for key in ('contact', 'key', 'company', 'user', 'rows', 'memory_hash')},
                          {'contact': 'CONTACT-1', 'key': ['Customer', 'C1'], 'company': 'Sim Company',
-                          'user': 'partner@example.com', 'memory_hash': 'HASH-1'})
+                          'user': 'partner@example.com', 'rows': ['MEM-1'], 'memory_hash': 'HASH-1'})
         self.assertEqual(used['events'], [{'event': 'festival', 'revision': 'rev-festival', 'build': 'BUILD-festival'}])
         self.block.assert_called_once_with('CONTACT-1', ('Customer', 'C1'), 'Sim Company')
 
@@ -398,7 +398,7 @@ class ReplyContextTests(unittest.TestCase):
     def test_a_summary_change_between_decide_and_send_stops_delivery(self):
         used = json.dumps(self.context().used)
         event_memory.check_context(used, ('Customer', 'C1'), 'Sim Company')
-        self.hash.assert_called_with('CONTACT-1', ('Customer', 'C1'), 'Sim Company')
+        self.hash.assert_called_with('CONTACT-1', ('Customer', 'C1'), 'Sim Company', ['MEM-1'])
         self.hash.return_value = 'HASH-2'
         with self.assertRaisesRegex(ValueError, 'memory used by this reply changed'):
             event_memory.check_context(used, ('Customer', 'C1'), 'Sim Company')
