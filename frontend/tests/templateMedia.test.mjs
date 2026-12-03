@@ -77,7 +77,9 @@ test('template send needs the header file and shows a chosen link in the preview
 
 test('new message and in-chat template send use the media field for header files', async () => {
 	const source = await readFile(new URL('../src/components/messages/StartConversation.vue', import.meta.url), 'utf8')
-	assert.match(source, /<TemplateMediaField v-if="field\.kind === 'media'"[^>]*:channel="mediaChannel"/)
+	assert.match(source, /<TemplateFields [^>]*:channel="mediaChannel"/)
+	const fields = await readFile(new URL('../src/components/messages/TemplateFields.vue', import.meta.url), 'utf8')
+	assert.match(fields, /<TemplateMediaField v-if="field\.kind === 'media'"[^>]*:channel="channel"/)
 	const field = await readFile(new URL('../src/components/messages/TemplateMediaField.vue', import.meta.url), 'utf8')
 	for (const text of ['Upload file', 'Use a link', 'template_media.upload', 'Remove '])
 		assert.ok(field.includes(text), text)

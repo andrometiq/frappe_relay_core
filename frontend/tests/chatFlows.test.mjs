@@ -69,8 +69,9 @@ test('the new message dialog asks only what it needs and has a Cancel button', a
   assert.match(start, /<ChoiceField v-if="endpoints\.length > 1" v-model="endpoint"/)
   assert.match(start, /<Button label="Cancel" variant="ghost" :disabled="busy" @click="close" \/>/)
   assert.match(start, /contactCaption\(row\.display_name \|\| row\.contact, "Unknown number"\)/)
-  assert.match(start, /initialOptions: templateId && templateLabel/)
-  assert.match(start, /approvedTemplates\(after => coreApi\("whatsapp\.execute"/)
+  assert.match(start, /<TemplateFields v-model:template-id="templateId"[^>]*:template-label="templateLabel"/)
+  assert.match(await read('components/messages/TemplateFields.vue'), /initialOptions: templateId && templateLabel/)
+  assert.match(await read('composables/useApprovedTemplates.js'), /approvedTemplates\(after => api\("whatsapp\.execute"/)
 })
 
 test('a chat that fails to load stays open with a retry; only 403 or 404 leaves', () => {

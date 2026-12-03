@@ -3,7 +3,7 @@ import { ref, computed, inject, watch, onMounted, onBeforeUnmount } from "vue";
 import { Avatar, Button, FormControl, ErrorMessage, Dialog, TextInput, FeatherIcon } from "@relay/ui";
 import ChoiceField from "../fields/ChoiceField.vue";
 import RelaySelect from "../RelaySelect.vue";
-import TemplateMediaField from "./TemplateMediaField.vue";
+import TemplateFields from "./TemplateFields.vue";
 import ContactEndpoints from "./ContactEndpoints.vue";
 import { coreApi } from "../../services/coreApi";
 import { useStoredDraft } from '../../composables/useStoredDraft';
@@ -11,12 +11,11 @@ import { useEnabledChannels } from "../../composables/useEnabledChannels";
 import { channelCan } from "../../services/enabledChannels";
 import { sha256Hex, randomUUID } from "../../services/crypto";
 import { readableName } from "../../services/recordTitle";
-import { approvedTemplates } from "../../services/campaignProgress";
+import { useApprovedTemplates } from "../../composables/useApprovedTemplates";
 import { phoneCaption } from "../../services/phoneNumber";
 import {
   templateParameterDescriptors,
   buildTemplateComponents,
-  templateRendering,
 } from "../../services/templateParameters";
 // `channel` is the WhatsApp number staff picked in "Send via"; the message and its templates go through that number.
 // A business record lists one endpoint per number, so the picked number is preselected there and staff may change it.
@@ -49,8 +48,7 @@ const records = ref([]), record = ref("");
 const chosenRecord = computed(() => records.value.find(row => row.value === record.value));
 const businessDoctype = computed(() => props.businessDoctype || chosenRecord.value?.doctype);
 const businessName = computed(() => props.businessName || chosenRecord.value?.name);
-const templates = ref([]),
-  templateId = ref(""),
+const templateId = ref(""),
   templateLabel = ref(""),
   parameters = ref({}),
   pending = ref(null),
@@ -58,15 +56,14 @@ const templates = ref([]),
 const destination = computed(() =>
   endpoints.value.find((row) => row.value === endpoint.value),
 );
+const { templates, busy: templatesBusy, error: templatesError, load: loadTemplates } = useApprovedTemplates(
+  () => kind.value === 'template' && destination.value?.provider === 'WhatsApp' ? sendChannel.value || 'default' : '', templateId);
 const template = computed(() =>
   templates.value.find((row) => row.id === templateId.value),
 );
 const descriptors = computed(() =>
   templateParameterDescriptors(template.value),
 );
-const rendering = computed(() => template.value ? templateRendering(template.value, descriptors.value, parameters.value) : null);
-const templatesBusy = ref(false), templatesError = ref("");
-let templatesGeneration = 0;
 let generation = 0;
 let contactGeneration = 0, contactTimer, contactController;
 
@@ -188,32 +185,6 @@ const clearDraft = useStoredDraft(
   () => ({body:body.value,subject:subject.value,kind:kind.value,templateId:templateId.value,templateLabel:templateLabel.value,parameters:parameters.value,pending:pending.value,renewRequestKey:renewRequestKey.value}),
   saved => { body.value=saved.body || ''; subject.value=saved.subject || ''; kind.value=props.template ? 'template' : saved.kind || 'text'; templateId.value=saved.templateId || ''; templateLabel.value=saved.templateLabel || ''; parameters.value=saved.parameters || {}; pending.value=saved.pending || null; renewRequestKey.value=!!saved.renewRequestKey; },
   () => ({body:'',subject:'',templateLabel:'',kind:props.template ? 'template' : can('email_threading') ? 'email' : can('reply_window_hours') && !destination.value.window.open ? 'template' : 'text',templateId:'',parameters:{},pending:null}));
-let templateRequest;
-function loadTemplates() {
-  if (templatesBusy.value) return templateRequest;
-  templateRequest = fetchTemplates();
-  return templateRequest;
-}
-// Every approved template of the number, across Hub pages, as the campaign form lists them.
-async function fetchTemplates() {
-  const current = ++templatesGeneration, channel = sendChannel.value;
-  templatesBusy.value = true; templatesError.value = "";
-  try {
-    const rows = await approvedTemplates(after => coreApi("whatsapp.execute", {
-      operation: "templates.list", arguments: after ? {after} : {}, ...(channel ? {channel} : {}),
-    }, true));
-    if (current !== templatesGeneration) return;
-    templates.value = rows;
-    if (!rows.some(row => row.id === templateId.value)) templateId.value = rows[0]?.id || "";
-  } catch (e) { if (current === templatesGeneration) templatesError.value = e.message; }
-  finally { if (current === templatesGeneration) templatesBusy.value = false; }
-}
-watch(() => kind.value === 'template' && destination.value?.provider === 'WhatsApp' ? sendChannel.value || 'default' : '', scope => {
-  ++templatesGeneration; templatesBusy.value = false; templatesError.value = "";
-  templates.value = [];
-  if (scope) loadTemplates();
-}, {immediate: true, flush: 'sync'});
-onBeforeUnmount(() => { ++templatesGeneration; });
 
 function sendPayload() {
   const data = kind.value === "email" ? {subject:subject.value, body:body.value}
@@ -356,24 +327,9 @@ onBeforeUnmount(() => { clearTimeout(contactTimer); ++contactGeneration; contact
           />
           <template v-else
             >
-            <p v-if="templatesBusy" role="status">Loading approved templates…</p>
-            <ErrorMessage :message="templatesError" />
-            <Button v-if="templatesError" label="Retry templates" @click="loadTemplates()" />
-            <p v-else-if="!templatesBusy && !templates.length" class="text-sm text-ink-gray-5">No approved templates yet. Ask a manager to add one in Templates.</p>
-            <ChoiceField v-if="templates.length || templateId" v-model="templateId" :field="{ label: 'Template', placeholder: 'Search templates…', options: templates.map(row => ({ value: row.id, label: row.name + ' · ' + row.language })), initialOptions: templateId && templateLabel ? [{ value: templateId, label: templateLabel }] : [], readOnly: busy || !!pending, loading: templatesBusy, error: templatesError }"
-              /><template v-for="field in descriptors" :key="field.key">
-              <TemplateMediaField v-if="field.kind === 'media'" v-model="parameters[field.key]" :field="field"
-                :channel="mediaChannel" :disabled="busy || !!pending" />
-              <FormControl v-else :label="field.label" v-model="parameters[field.key]" :disabled="busy || !!pending" />
-            </template>
-            <div v-if="rendering" class="flex flex-col gap-1 whitespace-pre-wrap rounded-lg bg-surface-gray-2 p-3 text-sm" aria-label="Template preview">
-              <strong v-if="rendering.header">{{ rendering.header }}</strong>
-              <img v-if="rendering.media === 'image' && rendering.mediaUrl" :key="rendering.mediaUrl" :src="rendering.mediaUrl" alt="Image header" class="max-h-40 w-full rounded object-cover" referrerpolicy="no-referrer" @error="$event.target.remove()" />
-              <em v-else-if="rendering.media" class="capitalize">{{ rendering.media }} header</em>
-              <p>{{ rendering.body }}</p>
-              <small v-if="rendering.footer" class="text-ink-gray-5">{{ rendering.footer }}</small>
-              <span v-for="(button, index) in rendering.buttons" :key="index" class="rounded border border-outline-gray-2 px-2 py-1 text-center">{{ button.text }}</span>
-            </div></template>
+            <TemplateFields v-model:template-id="templateId" :templates="templates" :busy="templatesBusy" :error="templatesError"
+              :template-label="templateLabel" :parameters="parameters" :channel="mediaChannel" :disabled="busy || !!pending"
+              @retry="loadTemplates()" /></template>
         </template>
         <ErrorMessage :message="error" /><Button v-if="error && contact && !destinationsLoaded" label="Retry contact numbers" :disabled="busy" @click="run(destinations)" />
         <p v-if="notice" role="status" class="text-sm">{{ notice }}</p>

@@ -6,14 +6,14 @@ import {sha256Hex} from '../src/services/crypto.js'
 import {useStoredDraft} from '../src/composables/useStoredDraft.js'
 import {channelCan} from '../src/services/enabledChannels.js'
 import {readableName} from '../src/services/recordTitle.js'
-import {approvedTemplates} from '../src/services/campaignProgress.js'
+import {useApprovedTemplates} from '../src/composables/useApprovedTemplates.js'
 import {whatsappCapabilities} from './channelCapabilities.js'
 // Telegram and Email stay off in v1; these tests still cover their start paths.
 const inject=()=>ref({...whatsappCapabilities,channels:{...whatsappCapabilities.channels,Email:{email_threading:true}}})
 import {templateParameterDescriptors,buildTemplateComponents} from '../src/services/templateParameters.js'
 const source=(await readFile(new URL('../src/components/messages/StartConversation.vue',import.meta.url),'utf8')).split('<script setup>')[1].split('</script>')[0].replace(/^import [\s\S]*?from ["'][^"']+["'];/gm,'')
-const build=new Function('ref','computed','watch','onMounted','onBeforeUnmount','defineProps','defineEmits','coreApi','sha256Hex','randomUUID','templateParameterDescriptors','buildTemplateComponents','sessionStorage','AbortController','setTimeout','clearTimeout','useEnabledChannels','useStoredDraft','inject','channelCan','readableName','approvedTemplates',source+'\nreturn {send,body,subject,parameters,endpoint,endpoints,pending,shown,editRejected,templates,templateId,kind,loadTemplates,destinations,records,record};')
-const make=(...args)=>build(...args.slice(0,21),approvedTemplates)
+const build=new Function('ref','computed','watch','onMounted','onBeforeUnmount','defineProps','defineEmits','coreApi','sha256Hex','randomUUID','templateParameterDescriptors','buildTemplateComponents','sessionStorage','AbortController','setTimeout','clearTimeout','useEnabledChannels','useStoredDraft','inject','channelCan','readableName','useApprovedTemplates',source+'\nreturn {send,body,subject,parameters,endpoint,endpoints,pending,shown,editRejected,templates,templateId,kind,loadTemplates,destinations,records,record};')
+const make=(...args)=>build(...args.slice(0,21),(scope,templateId)=>useApprovedTemplates(scope,templateId,args[7]))
 for(const status of ['Queued','Submitted','Uncertain'])test(`conversation start ${status}`,async()=>{
  const events=[],calls=[],storage=new Map()
  const state=make(ref,computed,watch,()=>{},()=>{},()=>({contact:'contact'}),()=> (...args)=>events.push(args),async(method,args)=>{calls.push({method,args});return {status,action:'action',message:null}},()=> 'digest',()=> 'stable-request-key',()=> [],()=> [],{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},AbortController,setTimeout,clearTimeout,()=>()=>true,()=>()=>{},inject,channelCan,readableName)
