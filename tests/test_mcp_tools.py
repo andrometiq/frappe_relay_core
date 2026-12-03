@@ -107,8 +107,10 @@ CASES = {
                          (('templates.create', {'name': 'order_ready', 'language': 'en', 'category': 'UTILITY',
                                                 'parameter_format': 'positional', 'components': [{'type': 'BODY', 'text': 'Ready'}]}),
                           {'channel': CH})),
-    'templates_update': ({'channel': CH, 'id': '12', 'components': [{'type': 'BODY', 'text': 'x'}]}, [('relay_core.whatsapp', 'execute', {})],
-                         (('templates.update', {'id': '12', 'components': [{'type': 'BODY', 'text': 'x'}]}), {'channel': CH})),
+    'templates_update': ({'channel': CH, 'id': '12', 'name': 'order_ready', 'components': [{'type': 'BODY', 'text': 'x'}]},
+                         [('relay_core.whatsapp', 'execute', {})],
+                         (('templates.update', {'id': '12', 'name': 'order_ready', 'components': [{'type': 'BODY', 'text': 'x'}]}),
+                          {'channel': CH})),
     'templates_delete': ({'channel': CH, 'name': 'order_ready', 'confirm': True}, [('relay_core.whatsapp', 'execute', {})],
                          (('templates.delete', {'name': 'order_ready'}), {'channel': CH})),
     'templates_media_upload': ({'channel': CH, 'media_type': 'image', 'filename': 'a.png', 'content_base64': 'AA=='},
@@ -698,8 +700,9 @@ class DocumentReadTests(unittest.TestCase):
                                                        'text': 'Order 42', 'truncated': True})
 
     def test_a_spreadsheet_is_read_by_its_extension(self):
-        from openpyxl import Workbook
         import io
+
+        from openpyxl import Workbook
         book, raw = Workbook(), io.BytesIO()
         book.active.append(['Shirt', 450])
         book.save(raw)
@@ -729,3 +732,29 @@ class DocumentReadTests(unittest.TestCase):
         with patch('relay_core.permissions.can_write', return_value=False):
             self.assertFalse(self.call(media(b'hi', 'text/plain', 'a.txt'))[0]['isError'])
         self.assertEqual(registry.TOOLS['messages_document_read'].safety, READ)
+
+
+class TemplateUpdateNameTests(unittest.TestCase):
+    def test_update_takes_the_name_of_the_synced_template(self):
+        from unittest import mock
+
+        import frappe
+
+        from relay_core.mcp_tools import templates
+        with mock.patch.object(frappe, 'db', Mock(get_value=Mock(return_value='order_ready'))) as db, \
+                mock.patch('relay_core.whatsapp.execute', return_value={}) as execute:
+            templates.templates_update(CH, '12', [{'type': 'BODY', 'text': 'x'}])
+        self.assertEqual(db.get_value.call_args.args[1]['template_id'], '12')
+        self.assertEqual(execute.call_args.args[1]['name'], 'order_ready')
+
+    def test_update_refuses_an_unknown_id(self):
+        from unittest import mock
+
+        import frappe
+
+        from relay_core.mcp_tools import templates
+        from relay_core.mcp_tools.registry import ToolError
+        with mock.patch.object(frappe, 'db', Mock(get_value=Mock(return_value=None))), \
+                mock.patch('relay_core.whatsapp.execute') as execute, self.assertRaises(ToolError):
+            templates.templates_update(CH, '99', [{'type': 'BODY', 'text': 'x'}])
+        execute.assert_not_called()

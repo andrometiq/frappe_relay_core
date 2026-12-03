@@ -44,14 +44,22 @@ def templates_create(channel, name, language, category, components, parameter_fo
 
 
 @tool('templates_update', SEND, obj({'channel': CHANNEL, 'id': {'type': 'string', 'pattern': '^[0-9]{1,100}$'},
-                                     'components': COMPONENTS, 'category': TEMPLATE_FIELDS['category']}, ('channel', 'id', 'components')), {
+                                     'name': TEMPLATE_NAME, 'components': COMPONENTS, 'category': TEMPLATE_FIELDS['category']},
+                                    ('channel', 'id', 'components')), {
     'summary': 'Change the components of an existing template. Meta reviews it again.',
     'use_when': 'the user wants to fix a rejected or old template.',
     'avoid_when': 'the template is new; use templates_create.',
     'returns': "Meta's update result.",
     'errors': '"Hub rejected this operation: <Meta reason>"; Meta limits how often an approved template can change.'})
-def templates_update(channel, id, components, category=None):
-    return execute('templates.update', channel, {'id': id, 'components': components, **({'category': category} if category else {})})
+def templates_update(channel, id, components, category=None, name=None):
+    """The Hub checks ownership by name, so a missing name is taken from the synced template with this id."""
+    import frappe
+    name = name or frappe.db.get_value('Relay WhatsApp Template', {'template_id': str(id), 'status': ['!=', 'DELETED']},
+                                       'template_name')
+    if not name:
+        raise ToolError('Unknown template id; call templates_list first')
+    return execute('templates.update', channel, {'id': id, 'name': name, 'components': components,
+                                                 **({'category': category} if category else {})})
 
 
 @tool('templates_delete', SEND, obj({'channel': CHANNEL, 'name': TEMPLATE_NAME, 'id': {'type': 'string', 'pattern': '^[0-9]{1,100}$'},
