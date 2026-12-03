@@ -22,7 +22,7 @@ scheduler_events = {
             "recover_translations", "recover_voice_transcripts", "recover_feedback_transcripts",
             "recover_business_events")],
         "*/10 * * * *": ["relay_core.scheduled_jobs.sync_whatsapp_templates",
-                         "relay_core.scheduled_jobs.summarise_busy_contacts"],
+                         "relay_core.scheduled_jobs.summarise_recent_contacts"],
         "30 1 * * *": ["relay_core.scheduled_jobs.build_ai_memory"],
         "0 2 * * *": ["relay_core.scheduled_jobs.summarise_contacts_daily"],
     },

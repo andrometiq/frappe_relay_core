@@ -176,10 +176,10 @@ def document_text(message, max_characters):
     'avoid_when': 'you only browse chats; use inbox_list or messages_list.',
     'returns': '{contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: '
                '{persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, '
-               'available_to}], knowledge: [{title, instructions}], summary: {as_of, this_week, last_week, earlier, facts, '
-               'open_requests} or null (a rolling summary of the whole chat, for continuity), mood: {mood (positive, '
-               'neutral, annoyed or angry), reason, as_of} or null (the customer\'s mood in their latest summarised '
-               'messages), messages: [oldest first], reply_window: {open, ...}, '
+               'available_to}], knowledge: [{title, instructions}], summary: {as_of, covers_until, this_week, last_week, '
+               'earlier, facts, open_requests} or null (a rolling summary of this chat, for continuity), mood: {mood (positive, '
+               'neutral, annoyed or angry), reason, as_of, covers_until} or null (the customer\'s mood up to the message '
+               'covers_until; newer messages win), messages: [oldest first], reply_window: {open, ...}, '
                'taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest '
                'incoming message as messages_read_one gives them}. '
                'A section your user may not read is null; facts not in events or knowledge are unknown.',

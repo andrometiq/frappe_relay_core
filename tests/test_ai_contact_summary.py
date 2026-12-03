@@ -1,5 +1,6 @@
-"""Contact summary: only contacts with new incoming messages cost a model call, the mood field, week sections, the
-read scope and fail-soft behaviour when the model or the read fails."""
+"""Contact summary: only chats with new incoming messages cost a model call, the mood field, trimming, week sections,
+the read cap and fail-soft behaviour when the model or the read fails. integration_contact_summary_site.py covers the
+database queries, saves and the read scope."""
 import datetime
 import json
 import unittest
@@ -12,7 +13,8 @@ from relay_core import reply_context
 from relay_core.ai import contact_summary
 from relay_core.mcp_tools import scope
 
-CHAT, OTHER_CHAT = 'RELAY-CON-0000000001', 'RELAY-CON-0000000002'
+CHAT = 'RELAY-CON-0000000001'
+KEY = ('Relay Contact', CHAT)
 TODAY = datetime.date(2026, 12, 3)
 MONDAY = datetime.date(2026, 11, 30)
 ANSWER = {'this_week': '2026-12-02 asked for the ledger; sent.', 'last_week': '', 'earlier': '',
@@ -32,7 +34,7 @@ class FakeSummary(contact_summary.ContactSummary):
     """A summary with its saved row, its new messages and its saves kept in memory."""
 
     def __init__(self, row=None, messages=()):
-        super().__init__(CHAT, today=TODAY)
+        super().__init__(CHAT, KEY, today=TODAY)
         self.row = _dict(row or {})
         self.inbox = sorted(messages, key=lambda row: row.name, reverse=True)
         self.saved = []
@@ -113,17 +115,53 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(summary.saved[-1]['status'], 'Failed')
         self.assertNotIn('mood', summary.saved[-1])
 
+    def test_a_campaign_longer_than_the_window_is_still_summarised(self):
+        inbox = [message(1)] + [message(number, 'Outgoing', 'Campaign') for number in range(2, 70)]
+        summary = FakeSummary({'name': CHAT, 'last_message': 'RELAY-MSG-0000000000'}, inbox)
+        summary.update('Model')
+        self.assertTrue(json.loads(self.model.call_args.args[1])['older_new_messages_left_out'])
+        self.assertEqual(summary.saved[-1]['last_message'], inbox[-1].name)
+
+    def test_the_count_adds_only_the_messages_sent_to_the_model(self):
+        long_text = 'x' * 5000
+        summary = FakeSummary(messages=[message(number, text=long_text) for number in range(1, 6)])
+        summary.update('Model')
+        sent = len(json.loads(self.model.call_args.args[1])['new_messages'])
+        self.assertLess(sent, 5)
+        self.assertEqual(summary.saved[-1]['message_count'], sent)
+
 
 class CheckedTests(unittest.TestCase):
     def test_every_mood_is_saved_capitalised(self):
-        for mood in contact_summary.MOODS:
-            self.assertEqual(contact_summary.checked({**ANSWER, 'mood': mood})['mood'], mood.capitalize())
+        for mood in (*contact_summary.MOODS, 'Annoyed '):
+            self.assertEqual(contact_summary.checked({**ANSWER, 'mood': mood})['mood'], mood.strip().capitalize())
 
-    def test_oversized_sections_and_lists_are_refused(self):
-        for value in ({**ANSWER, 'this_week': 'x' * 1501}, {**ANSWER, 'facts': ['x'] * 11},
-                      {**ANSWER, 'open_requests': ['x' * 201]}, {**ANSWER, 'mood_reason': 'x' * 201}, ['not', 'a dict']):
+    def test_oversized_answers_are_trimmed_to_their_limits(self):
+        words = ('அவர் ஆர்டர் ' * 400)
+        fields = contact_summary.checked({**ANSWER, 'this_week': words, 'earlier': words, 'facts': [words] * 15,
+                                          'open_requests': ['Rates', '  '], 'mood_reason': words})
+        self.assertLessEqual(len(fields['this_week']), 1500)
+        self.assertTrue(fields['this_week'].endswith('…'))
+        self.assertIn(fields['this_week'][:-1].split()[-1], ('அவர்', 'ஆர்டர்'))
+        self.assertLessEqual(len(fields['earlier']), 1500)
+        facts = fields['facts'].splitlines()
+        self.assertEqual(len(facts), contact_summary.MAX_ITEMS)
+        self.assertTrue(all(len(fact) <= contact_summary.MAX_ITEM_LENGTH for fact in facts))
+        self.assertEqual(fields['open_requests'], 'Rates')
+        self.assertLessEqual(len(fields['mood_reason']), contact_summary.MAX_REASON_LENGTH)
+
+    def test_a_wrong_type_is_refused(self):
+        for value in ({**ANSWER, 'this_week': ['a list']}, {**ANSWER, 'facts': 'not a list'},
+                      {**ANSWER, 'open_requests': [3]}, {**ANSWER, 'mood_reason': 5}, {**ANSWER, 'mood': None},
+                      ['not', 'a dict']):
             with self.assertRaises(contact_summary.SummaryError):
                 contact_summary.checked(value)
+
+    def test_the_newest_end_is_kept_when_cut_from_the_front(self):
+        text = 'old ' * 600 + 'newest line'
+        kept = contact_summary.cut(text, 100, keep_end=True)
+        self.assertLessEqual(len(kept), 100)
+        self.assertTrue(kept.startswith('…old') and kept.endswith('newest line'))
 
 
 class WeekTests(unittest.TestCase):
@@ -142,15 +180,17 @@ class WeekTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
-    def test_only_picked_contacts_are_queued(self):
+    def test_only_picked_chats_are_queued(self):
         with patch.object(contact_summary, 'memory_model', return_value='Model'), \
-                patch.object(contact_summary, 'candidates', return_value=[CHAT]) as candidates, \
+                patch.object(contact_summary, 'candidates', return_value=[(CHAT, KEY)]) as candidates, \
                 patch.object(frappe, 'enqueue') as enqueue:
             contact_summary.run_daily()
         candidates.assert_called_once_with('daily')
         enqueue.assert_called_once()
-        self.assertEqual(enqueue.call_args.kwargs['contact'], CHAT)
-        self.assertTrue(enqueue.call_args.kwargs['deduplicate'])
+        kwargs = enqueue.call_args.kwargs
+        self.assertEqual((kwargs['contact'], kwargs['business_doctype'], kwargs['business_name']), (CHAT, *KEY))
+        self.assertEqual(kwargs['job_id'], contact_summary.job_id(CHAT, KEY))
+        self.assertTrue(kwargs['deduplicate'])
 
     def test_nothing_runs_without_a_model(self):
         with patch.object(contact_summary, 'memory_model', return_value=None), \
@@ -159,75 +199,60 @@ class RunTests(unittest.TestCase):
         candidates.assert_not_called()
         enqueue.assert_not_called()
 
-    def test_the_busy_run_needs_several_new_messages_and_skips_failed_rows(self):
-        with patch.object(frappe, 'db', MagicMock()) as database, \
-                patch.object(contact_summary, 'timeline_sql', return_value='m.relay_timeline_time'), \
-                patch.object(contact_summary, 'now_datetime', return_value=datetime.datetime(2026, 12, 3, 9)):
-            contact_summary.candidates('busy')
-            busy_sql, busy_values = database.sql.call_args.args
-            contact_summary.candidates('daily')
-            daily_sql, daily_values = database.sql.call_args.args
-        self.assertEqual((busy_values['least'], daily_values['least']), (contact_summary.BUSY_AFTER, 1))
-        self.assertIn("!= 'Failed'", busy_sql)
-        self.assertNotIn("!= 'Failed'", daily_sql)
-        for sql in (busy_sql, daily_sql):
-            self.assertIn("m.name > COALESCE(s.last_message, '')", sql)
-            self.assertIn("WHEN m.direction = 'Incoming'", sql)
-
 
 class ContextTests(unittest.TestCase):
     ROW = _dict(name=CHAT, week_start=MONDAY, this_week='Asked for the ledger.', last_week='', earlier='',
                 facts='Call me Sakthi', open_requests='', mood='Annoyed', mood_reason='Late order',
                 last_message='RELAY-MSG-0000000009', summarised_at=datetime.datetime(2026, 12, 3, 9), status='Failed')
 
-    def context(self, readable=True, enabled=True, rows=None):
-        rows = {CHAT: self.ROW} if rows is None else rows
+    def context(self, readable=True, enabled=True, row=None, today=TODAY):
         with patch.object(contact_summary.ai_features, 'is_enabled', return_value=enabled), \
-                patch.object(frappe, 'db', MagicMock()) as database, \
+                patch.object(frappe, 'db', MagicMock()) as database, patch.object(frappe, 'logger'), \
                 patch.object(contact_summary, 'is_readable', return_value=readable) as check:
-            database.get_value.side_effect = lambda doctype, name, *args, **kwargs: rows.get(name)
-            return contact_summary.context(CHAT, TODAY), check
+            database.get_value.return_value = row or self.ROW
+            return contact_summary.context(CHAT, KEY, today), check
 
     def test_a_readable_summary_gives_sections_and_mood_even_after_a_failed_update(self):
         (summary, mood), check = self.context()
-        check.assert_called_once_with(CHAT, 'RELAY-MSG-0000000009')
+        check.assert_called_once_with(CHAT, KEY, 'RELAY-MSG-0000000009')
         self.assertEqual((summary['this_week'], summary['facts'], summary['open_requests']),
                          ('Asked for the ledger.', ['Call me Sakthi'], []))
         self.assertEqual((mood['mood'], mood['reason']), ('annoyed', 'Late order'))
+        self.assertEqual((summary['covers_until'], mood['covers_until']), ('RELAY-MSG-0000000009',) * 2)
 
     def test_a_user_who_cannot_read_every_message_gets_nothing(self):
         self.assertEqual(self.context(readable=False)[0], (None, None))
 
-    def test_another_chat_never_gets_this_summary(self):
-        self.assertEqual(self.context(rows={OTHER_CHAT: self.ROW})[0], (None, None))
-
     def test_ai_features_off_give_nothing(self):
         self.assertEqual(self.context(enabled=False)[0], (None, None))
 
-    def test_readable_compares_the_permitted_count_with_every_covered_message(self):
-        with patch.object(frappe, 'db', MagicMock()) as database, patch.object(frappe, 'get_list') as get_list:
-            database.count.side_effect = [10, 2]
-            get_list.return_value = [_dict(total=7)]
-            self.assertFalse(contact_summary.is_readable(CHAT, 'RELAY-MSG-0000000009'))
-            database.count.side_effect = [10, 2]
-            get_list.return_value = [_dict(total=8)]
-            self.assertTrue(contact_summary.is_readable(CHAT, 'RELAY-MSG-0000000009'))
-        self.assertEqual(get_list.call_args.kwargs['filters'], {'relay_contact': CHAT, 'name': ['<=', 'RELAY-MSG-0000000009']})
+    def test_earlier_is_capped_after_a_week_shift(self):
+        row = _dict(self.ROW, this_week='a ' * 750, last_week='b ' * 500, earlier='c ' * 750)
+        (summary, _), _ = self.context(row=row, today=datetime.date(2026, 12, 30))
+        self.assertLessEqual(len(summary['earlier']), contact_summary.SECTIONS['earlier'])
+        self.assertTrue(summary['earlier'].rstrip().endswith('a'))
 
 
 class ReplyContextTests(unittest.TestCase):
     def test_a_failed_summary_read_leaves_the_reply_context_as_before(self):
         with patch.object(contact_summary, 'context', side_effect=RuntimeError('database gone')), \
+                patch('relay_core.relay_chats.key_of', return_value=KEY), \
                 patch.object(frappe, 'logger') as logger:
-            self.assertEqual(reply_context.summary_of(CHAT), (None, None))
+            self.assertEqual(reply_context.summary_of(CHAT, None), (None, None))
         logger.return_value.exception.assert_called_once()
+
+    def test_the_summary_follows_the_chat_of_the_newest_message(self):
+        newest = {'relay_contact': CHAT, 'business_doctype': 'Customer', 'business_name': 'CUST-0001'}
+        with patch.object(contact_summary, 'context', return_value=(None, None)) as context:
+            reply_context.summary_of(CHAT, newest)
+        context.assert_called_once_with(CHAT, ('Customer', 'CUST-0001'))
 
     def test_a_scoped_agent_cannot_read_another_chat(self):
         from test_mcp_scope import FakeSite
         with patch.object(scope, 'frappe', FakeSite()), patch('relay_core.business_access.candidates', return_value=[]):
             scope.require('reply_context', {'contact': CHAT})
             with self.assertRaises(frappe.PermissionError):
-                scope.require('reply_context', {'contact': OTHER_CHAT})
+                scope.require('reply_context', {'contact': 'RELAY-CON-0000000002'})
 
 
 if __name__ == '__main__':

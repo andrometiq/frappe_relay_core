@@ -22,7 +22,7 @@ def read(contact: str, limit: int = 20) -> dict:
     newest = page['items'][-1] if page['items'] else None
     company = frappe.db.get_value('Relay Channel', newest['channel'], 'company') if newest else None
     business = business_of(newest, profile)
-    summary, mood = summary_of(contact)
+    summary, mood = summary_of(contact, newest)
     return {'contact': profile, 'company': company, 'business_record': record_summary(*business) if business else None,
             'persona': readable(PERSONA, lambda: persona_of(company, business)),
             'events': readable(EVENT, lambda: events_of(business, company)),
@@ -30,11 +30,13 @@ def read(contact: str, limit: int = 20) -> dict:
             'summary': summary, 'mood': mood, 'messages': page, 'reply_window': reply_window(page['items'])}
 
 
-def summary_of(contact) -> tuple[dict | None, dict | None]:
-    """The contact summary and mood, or None for both when they fail to load: the reply then works as before."""
+def summary_of(contact, newest) -> tuple[dict | None, dict | None]:
+    """The summary and mood of the chat of the newest message, or None for both when they fail to load: the reply
+    then works as before."""
     from relay_core.ai.contact_summary import context
+    from relay_core.relay_chats import key_of
     try:
-        return context(contact)
+        return context(contact, key_of(newest or {'relay_contact': contact}))
     except Exception:
         frappe.logger('relay_core').exception(f'Contact summary of {contact} could not be read')
         return None, None

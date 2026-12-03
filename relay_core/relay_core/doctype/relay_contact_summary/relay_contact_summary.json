@@ -3,13 +3,15 @@
   "name": "Relay Contact Summary",
   "module": "Relay Core",
   "engine": "InnoDB",
-  "autoname": "field:relay_contact",
-  "naming_rule": "By fieldname",
+  "autoname": "hash",
+  "naming_rule": "Random",
   "in_create": 1,
   "read_only": 1,
-  "description": "A rolling AI summary of one Relay Contact and the mood of its latest messages. Relay jobs keep it current; replies read it through reply_context.",
+  "description": "A rolling AI summary of one chat of a Relay Contact (the contact with one business record, as in Relay Chat) and the mood of its latest messages. Relay jobs keep it current; replies read it through reply_context.",
   "field_order": [
     "relay_contact",
+    "business_doctype",
+    "business_name",
     "mood",
     "mood_reason",
     "week_start",
@@ -31,8 +33,26 @@
       "fieldtype": "Link",
       "options": "Relay Contact",
       "reqd": 1,
-      "unique": 1,
-      "read_only": 1
+      "read_only": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "business_doctype",
+      "label": "Business type",
+      "fieldtype": "Link",
+      "options": "DocType",
+      "reqd": 1,
+      "read_only": 1,
+      "description": "Relay Contact when the chat has no business record."
+    },
+    {
+      "fieldname": "business_name",
+      "label": "Business record",
+      "fieldtype": "Dynamic Link",
+      "options": "business_doctype",
+      "reqd": 1,
+      "read_only": 1,
+      "in_list_view": 1
     },
     {
       "fieldname": "mood",

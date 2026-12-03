@@ -35,7 +35,7 @@ sync_whatsapp_templates = when_hub_configured('relay_core.whatsapp_templates.syn
 refresh_whatsapp_billing = when_hub_configured('relay_core.billing.refresh_configured')
 sync_channels = when_hub_configured('relay_core.channel_sync.sync')
 build_ai_memory = when_hub_configured('relay_core.ai.memory.run', ai=True)
-summarise_busy_contacts = when_hub_configured('relay_core.ai.contact_summary.run', ai=True)
+summarise_recent_contacts = when_hub_configured('relay_core.ai.contact_summary.run', ai=True)
 summarise_contacts_daily = when_hub_configured('relay_core.ai.contact_summary.run_daily', ai=True)
 expire_approvals = when_hub_configured('relay_core.flows.actions.expire_approvals', ai=True)
 purge_ai_payloads = when_hub_configured('relay_core.ai.minimise.purge_ai_payloads')
