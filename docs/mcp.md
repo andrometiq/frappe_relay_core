@@ -67,7 +67,7 @@ The older `relay.*` tool names still work but are not listed.
 4. Tell the customer only the returned values. On an error, do not guess; ask a person (`chat_comment_add`).
 
 **Create a template**
-1. `templates_media_upload` when the header has an image, video or document; put the returned `handle` (not `id`) in the header's `example.header_handle`.
+1. `templates_media_upload` when the header has an image, video or document; when the user sent the sample in the chat, pass that message id as `message`. Put the returned `handle` (not `id`) in the header's `example.header_handle`.
 2. `templates_create` with name, language, category and components; it is submitted to Meta at once.
 3. `templates_list` about a minute later (after the next sync) to see PENDING, APPROVED or REJECTED with the reason.
 
@@ -907,13 +907,13 @@ List WhatsApp templates with their Meta approval status, quality and rejection r
 
 ### `templates_media_upload` (W)
 
-Upload a header image, video or document for a template or template send. Requests up to 7 MB.
+Upload a header image, video or document for a template or template send. Give exactly one source: message (the id of the chat message with the file, such as the sample the user sent you), file_url, or filename with content_base64 (requests up to 7 MB).
 
 - **Use when:** a template has a media header.
 - **Do not use when:** the file is reachable by HTTPS; chat_send_template takes header_media_url.
 - **Returns:** {id: media id for a template send, handle: header_handle example for templates_create}.
-- **Common errors:** "This file type is not accepted for this <kind> header"; "The file must be at most <size>".
-- **Arguments:** `channel`, `media_type`, `filename`, `content_base64`
+- **Common errors:** "Give exactly one of message, file_url or content_base64"; "Give a filename with content_base64"; "This message has no supported attachment"; "This file type is not accepted for this <kind> header"; "The file must be at most <size>"; "Not found" or "Not permitted" for a message or file you cannot read.
+- **Arguments:** `channel`, `media_type`, `message`?, `file_url`?, `filename`?, `content_base64`?
 
 ### `templates_update` (S)
 

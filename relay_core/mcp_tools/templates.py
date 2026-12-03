@@ -1,5 +1,6 @@
 """WhatsApp message templates. Create, update and delete go to Meta at once; there is no local draft."""
-from relay_core.mcp_tools.registry import CONFIRM, READ, SEND, WRITE, obj, tool
+from relay_core.mcp_tools.inbox import MESSAGE, attachment
+from relay_core.mcp_tools.registry import CONFIRM, READ, SEND, WRITE, ToolError, obj, tool
 from relay_core.mcp_tools.send import CHANNEL
 
 TEMPLATE_NAME = {'type': 'string', 'pattern': '^[a-z0-9_]{1,512}$', 'description': 'Lowercase letters, digits and _.'}
@@ -64,21 +65,61 @@ def templates_delete(channel, name, confirm, id=None):
     return execute('templates.delete', channel, {'name': name, **({'id': id} if id else {})})
 
 
-@tool('templates_media_upload', WRITE, obj({'channel': CHANNEL, 'media_type': {'type': 'string', 'enum': ['image', 'video', 'document']},
-                                            'filename': {'type': 'string', 'minLength': 1, 'maxLength': 240},
-                                            'content_base64': {'type': 'string', 'minLength': 1}},
-                                           ('channel', 'media_type', 'filename', 'content_base64')), {
-    'summary': 'Upload a header image, video or document for a template or template send. Requests up to 7 MB.',
+@tool('templates_media_upload', WRITE, obj({
+        'channel': CHANNEL, 'media_type': {'type': 'string', 'enum': ['image', 'video', 'document']},
+        'message': {**MESSAGE, 'description': 'A chat message that carries the file, such as the sample image or PDF the '
+                                              'user sent. Relay reads its bytes itself.'},
+        'file_url': {'type': 'string', 'pattern': '^/(private/)?files/[^?#]{1,240}$',
+                     'description': 'A /files/ or /private/files/ URL of a File you can read.'},
+        'filename': {'type': 'string', 'minLength': 1, 'maxLength': 240, 'description': 'Needed with content_base64.'},
+        'content_base64': {'type': 'string', 'minLength': 1}}, ('channel', 'media_type')), {
+    'summary': 'Upload a header image, video or document for a template or template send. Give exactly one source: '
+               'message (the id of the chat message with the file, such as the sample the user sent you), file_url, '
+               'or filename with content_base64 (requests up to 7 MB).',
     'use_when': 'a template has a media header.',
     'avoid_when': 'the file is reachable by HTTPS; chat_send_template takes header_media_url.',
     'returns': '{id: media id for a template send, handle: header_handle example for templates_create}.',
-    'errors': '"This file type is not accepted for this <kind> header"; "The file must be at most <size>".'}, large=True)
-def templates_media_upload(channel, media_type, filename, content_base64):
+    'errors': '"Give exactly one of message, file_url or content_base64"; "Give a filename with content_base64"; '
+              '"This message has no supported attachment"; "This file type is not accepted for this <kind> header"; '
+              '"The file must be at most <size>"; "Not found" or "Not permitted" for a message or file you cannot read.'},
+      large=True)
+def templates_media_upload(channel, media_type, message=None, file_url=None, filename=None, content_base64=None):
     """Meta takes a send's header by media id but a new template's sample only by a Resumable Upload handle."""
+    import base64
     import mimetypes
+
     from relay_core import whatsapp
     from relay_core.template_media import upload
+    if [message, file_url, content_base64].count(None) != 2:
+        raise ToolError('Give exactly one of message, file_url or content_base64')
+    if content_base64 is None:
+        filename, raw = get_header_file(media_type, message, file_url)
+        content_base64 = base64.b64encode(raw).decode()
+    elif not filename:
+        raise ToolError('Give a filename with content_base64')
     result = upload(channel, media_type, filename, content_base64)
     sample = whatsapp.execute('templates.media_upload', {'media_type': media_type, 'filename': filename,
         'mime_type': mimetypes.guess_type(filename)[0], 'content_base64': content_base64}, channel=channel)
     return {**result, 'handle': sample['handle']}
+
+
+def get_header_file(media_type, message=None, file_url=None):
+    """(filename, bytes) of the attachment of a chat message, or of a File, that the user may read."""
+    import frappe
+    from frappe.core.doctype.file.utils import find_file_by_url
+
+    from relay_core.bulk_sheet import HEADER_KINDS
+    from relay_core.file_limits import get_media_max_bytes, size_error
+    limit = get_media_max_bytes('WhatsApp', HEADER_KINDS[media_type])
+    if message:
+        from relay_core.received_media import file_name
+        raw, summary = attachment(message, limit, size_error(limit + 1, limit))
+        return file_name(summary['filename'], summary['content_type'], media_type), raw
+    file = find_file_by_url(file_url)
+    if not file:
+        raise frappe.PermissionError('Not permitted')
+    # No encodings: Frappe would decode a binary file that happens to read as text.
+    raw = file.get_content(encodings=())
+    if error := size_error(len(raw), limit):
+        raise ToolError(error)
+    return file.file_name, raw

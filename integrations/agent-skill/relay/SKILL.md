@@ -36,7 +36,7 @@ To write first to a person with no open chat, use `chat_start` with an approved 
 | Find a person or business record | `contacts_search`, `contacts_read`, `records_types`, `records_list`, `records_messages` |
 | Tickets | `tickets_list`, `tickets_read`, `tickets_create`, `tickets_update` |
 | List templates and their approval status | `templates_list` |
-| Make or change a template | `templates_media_upload` (header image, video or document), `templates_create`, `templates_update`, `templates_delete` |
+| Make or change a template | `templates_media_upload` (header image, video or document; pass the chat `message` that carries the sample), `templates_create`, `templates_update`, `templates_delete` |
 | Business events (offers, seasons, dated facts) | `events_list`, `events_read`, `events_save`, `events_attach` |
 | Knowledge base (standing business rules) | `knowledge_list`, `knowledge_read`, `knowledge_save` |
 | The persona | `persona_read` (only a manager can change it with `persona_save`) |

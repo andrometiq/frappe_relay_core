@@ -66,7 +66,7 @@ GUIDE = """# Relay guide
 4. Tell the customer only the returned values. On an error, do not guess; ask a person (`chat_comment_add`).
 
 **Create a template**
-1. `templates_media_upload` when the header has an image, video or document; put the returned `handle` (not `id`) in the header's `example.header_handle`.
+1. `templates_media_upload` when the header has an image, video or document; when the user sent the sample in the chat, pass that message id as `message`. Put the returned `handle` (not `id`) in the header's `example.header_handle`.
 2. `templates_create` with name, language, category and components; it is submitted to Meta at once.
 3. `templates_list` about a minute later (after the next sync) to see PENDING, APPROVED or REJECTED with the reason.
 

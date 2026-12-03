@@ -453,6 +453,60 @@ class ReadOnlyCallTests(unittest.TestCase):
 
 
 
+class TemplateHeaderSourceTests(unittest.TestCase):
+    """templates_media_upload reads a chat message's attachment or a File itself, so the agent never passes bytes."""
+    RAW = b'\xff\xd8\xff\xe0 picture'
+
+    def upload(self, **arguments):
+        from frappe.exceptions import PermissionError as FrappePermissionError
+        from werkzeug.wrappers import Response
+        picture = Response(self.RAW, content_type='image/jpeg', headers={'Content-Disposition': 'attachment; filename="photo.jfif"'})
+        file = Mock(file_name='logo.png', get_content=Mock(return_value=self.RAW))
+        read = Mock(side_effect=FrappePermissionError('Not permitted')) if arguments.pop('denied', False) else Mock(return_value=picture)
+        with patch('relay_core.attachments.read', read), patch('relay_core.file_limits.get_media_max_bytes', return_value=5_000_000), \
+                patch('frappe.core.doctype.file.utils.find_file_by_url', return_value=arguments.pop('file', file)), \
+                patch('relay_core.template_media.upload', return_value={'id': '9'}) as upload, \
+                patch('relay_core.whatsapp.execute', return_value={'handle': '4::h'}) as execute, patch.object(coordination, 'audit'):
+            result = registry.call('templates_media_upload', {'channel': CH, 'media_type': 'image', **arguments})
+        return result, read, file, upload, execute
+
+    def test_it_uploads_the_attachment_of_a_chat_message(self):
+        import base64
+        result, read, _, upload, execute = self.upload(message=MSG)
+        self.assertEqual(result['structuredContent'], {'id': '9', 'handle': '4::h'})
+        read.assert_called_once_with(MSG, download=1)
+        data = base64.b64encode(self.RAW).decode()
+        self.assertEqual(upload.call_args.args, (CH, 'image', 'photo.jfif', data))
+        self.assertEqual((execute.call_args.args[1]['mime_type'], execute.call_args.args[1]['content_base64']), ('image/jpeg', data))
+
+    def test_it_uploads_a_file_as_raw_bytes(self):
+        import base64
+        result, _, file, upload, _ = self.upload(file_url='/private/files/logo.png')
+        self.assertFalse(result['isError'], result)
+        file.get_content.assert_called_once_with(encodings=())
+        self.assertEqual(upload.call_args.args, (CH, 'image', 'logo.png', base64.b64encode(self.RAW).decode()))
+
+    def test_a_message_or_file_the_user_cannot_read_is_refused(self):
+        for arguments in ({'message': MSG, 'denied': True}, {'file_url': '/private/files/other.png', 'file': None}):
+            result, _, _, upload, execute = self.upload(**arguments)
+            self.assertTrue(result['isError'], arguments)
+            self.assertIn('Not permitted', result['content'][0]['text'])
+            upload.assert_not_called()
+            execute.assert_not_called()
+
+    def test_it_needs_exactly_one_source(self):
+        for arguments in ({}, {'message': MSG, 'file_url': '/files/a.png'},
+                          {'message': MSG, 'filename': 'a.png', 'content_base64': 'AA=='}):
+            result, read, _, upload, _ = self.upload(**arguments)
+            self.assertEqual(result['content'][0]['text'], 'Give exactly one of message, file_url or content_base64', arguments)
+            read.assert_not_called()
+            upload.assert_not_called()
+        result, *_ = self.upload(content_base64='AA==')
+        self.assertEqual(result['content'][0]['text'], 'Give a filename with content_base64')
+        self.assertIn('invalid format', check(registry.TOOLS['templates_media_upload'].schema,
+                                       {'channel': CH, 'media_type': 'image', 'file_url': 'https://x.test/a.png'}))
+
+
 class TemplateManagerCallTests(unittest.TestCase):
     """A Relay Template Manager without a Relay writer role calls the template tools and no other change tool."""
 
