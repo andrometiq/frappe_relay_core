@@ -20,22 +20,24 @@ COUNT_KEYS = ('all', 'unread', 'read', 'unread_messages')
 
 
 @frappe.whitelist(methods=['GET'])
-def read(medium=None, channel=None, channels=None, business_type=None, business_name=None, rows='contact'):
+def read(medium=None, channel=None, channels=None, business_type=None, business_name=None, rows='contact', reply=None, group=None):
     """Conversation counts per inbox tab and the unread message total, under the inbox list's filters.
 
-    `rows='business'` counts the Relay Chat rows of inbox.directory with the same option."""
+    `rows='business'` counts the Relay Chat rows of inbox.directory with the same option, and only it takes `reply` and `group`."""
     require_access()
     if rows not in ('contact', 'business'):
         frappe.throw('Invalid conversation rows')
+    if rows == 'contact' and (reply or group is not None):
+        frappe.throw('Invalid conversation filter')
     from relay_core.inbox_filters import business_filter, channel_names
     names = channel_names(medium, channel, channels)
     business = business_filter(business_type, business_name)
     generation = frappe.cache.get_value(GENERATION_KEY) or ''
-    scope = json.dumps([names, business_type or '', business_name or '', rows])
+    scope = json.dumps([names, business_type or '', business_name or '', rows, reply or '', group])
     key = f'relay-queue-counts:{generation}:{frappe.session.user}:{hashlib.sha256(scope.encode()).hexdigest()}'
     counts = frappe.cache.get_value(key)
     if counts is None:
-        counts = business_counts(names, business_type, business_name) if rows == 'business' else get_counts(names, business)
+        counts = business_counts(names, business_type, business_name, reply, group) if rows == 'business' else get_counts(names, business)
         frappe.cache.set_value(key, counts, expires_in_sec=CACHE_SECONDS)
     return counts
 
@@ -61,12 +63,12 @@ def get_counts(channels=None, business=None):
     return {'all': total, 'unread': int(conversations), 'read': total - int(conversations), 'unread_messages': int(messages)}
 
 
-def business_counts(channels=None, business_type=None, business_name=None):
+def business_counts(channels=None, business_type=None, business_name=None, reply=None, group=None):
     """All, Unread, Read, Unlinked and Assigned to me Relay Chat rows and their unread messages."""
     if channels is not None and not channels:
         return {'all': 0, 'unread': 0, 'read': 0, 'unlinked': 0, 'mine': 0, 'unread_messages': 0}
     from relay_core import inbox_records
-    return inbox_records.counts(channels, business_type, business_name)
+    return inbox_records.counts(channels, business_type, business_name, reply, group)
 
 
 def visible_contacts(channels=None, business=None):

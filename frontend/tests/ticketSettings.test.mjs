@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { COLOURS, assigneeChartRows, readTicketRoute, ticketFilterRoute, ticketFiltersFromRoute, ticketRoute, chartRows, emptySettings, isClosed, movedNames, pickerOptions, removalHint, statusLook } from '../src/services/ticketSettings.js'
+import { COLOURS, assigneeChartRows, dashboardRangeFromRoute, defaultDashboardRange, readTicketRoute, ticketFilterRoute, ticketFiltersFromRoute, ticketRoute, chartRows, emptySettings, isClosed, movedNames, pickerOptions, removalHint, statusLook } from '../src/services/ticketSettings.js'
 
 const settings = { ...emptySettings(), statuses: [
   { name: 'Open', label: 'Open', colour: 'amber', state: 'Open' }, { name: 'Started', label: 'Started', colour: 'red', state: 'Open' },
@@ -120,7 +120,7 @@ test('the Tickets URL holds the view, every list filter and the open ticket', ()
   assert.equal(ticketRoute({ view: 'dashboard', ticket: 'TKT-1' }), '#/tickets?view=dashboard&ticket=TKT-1')
   const filters = { query: 'late parcel', ticket_status: 'Open', mine: 1, state: 'Open', assigned: 1, business_type: 'Customer' }
   const route = ticketRoute({ view: 'tickets', filters, ticket: 'TKT-2' })
-  assert.deepEqual(readTicketRoute(route), { view: 'tickets', ticket: 'TKT-2', filters: { ...filters, assigned: '1' } })
+  assert.deepEqual(readTicketRoute(route), { view: 'tickets', ticket: 'TKT-2', filters: { ...filters, assigned: '1' }, range: defaultDashboardRange() })
   assert.equal(ticketRoute({ view: 'tickets', filters: { query: '', ticket_status: '', mine: 0 } }), '#/tickets')
   assert.equal(ticketRoute({ view: 'dashboard', filters }), '#/tickets?view=dashboard')
 })
@@ -141,6 +141,26 @@ test('empty assignee and type filters survive navigation and differ from all tic
   assert.equal(ticketFiltersFromRoute(ticketFilterRoute({ ticket_type: 'Orders & returns' })).ticket_type, 'Orders & returns')
 })
 
+
+test('dashboard links to the list keep their group, created and resolved windows through the URL', () => {
+  const filters = { state: 'Open', business_type: 'Customer', group: '', created_after: '2026-11-27 00:00:00',
+    created_before: '2026-12-04 00:00:00', resolved_after: '2026-11-27 00:00:00', resolved_before: '2026-12-04 00:00:00' }
+  const read = ticketFiltersFromRoute(ticketFilterRoute(filters))
+  for (const [key, value] of Object.entries(filters)) assert.equal(read[key], value, key)
+  assert.equal(ticketFiltersFromRoute(ticketFilterRoute({ group: 'Retail' })).group, 'Retail')
+  assert.equal(ticketFiltersFromRoute('#/tickets').group, undefined, 'No group differs from the group of records without a value')
+})
+
+test('the dashboard URL keeps its range and an unknown range is seven days', () => {
+  assert.equal(ticketRoute({ view: 'dashboard', range: { period: '30d', start: 'x', end: 'y' } }), '#/tickets?view=dashboard&period=30d')
+  assert.equal(ticketRoute({ view: 'dashboard', range: defaultDashboardRange() }), '#/tickets?view=dashboard', 'Seven days needs no parameter')
+  const custom = ticketRoute({ view: 'dashboard', range: { period: 'custom', start: '2026-11-01', end: '2026-11-30' } })
+  assert.equal(custom, '#/tickets?view=dashboard&period=custom&start=2026-11-01&end=2026-11-30')
+  assert.deepEqual(readTicketRoute(custom).range, { period: 'custom', start: '2026-11-01', end: '2026-11-30' })
+  assert.deepEqual(dashboardRangeFromRoute('#/tickets?view=dashboard&period=today&start=2026-11-01'), { period: 'today', start: '', end: '' })
+  assert.deepEqual(dashboardRangeFromRoute('#/tickets?view=dashboard&period=year'), defaultDashboardRange())
+  assert.equal(ticketRoute({ view: 'tickets', filters: { state: 'Open' }, range: { period: '30d' } }), '#/tickets?state=Open', 'The list URL has no range')
+})
 
 test('legacy amber colours render without rewriting saved settings', () => {
   assert.deepEqual(statusLook(settings, { ticket_status: 'Open' }), { label: 'Open', theme: 'blue' })

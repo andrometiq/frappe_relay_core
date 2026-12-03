@@ -59,7 +59,7 @@ test('a shared read change by any user reloads the chat list and its counts', as
 
 
 test('group browsing receives active filters and keeps filter chips available', () => {
-  assert.match(inbox, /<BusinessDirectory[^>]*:filters="\{ \.\.\.params, medium:/)
+  assert.match(inbox, /<BusinessDirectory[^>]*:filters="\{ \.\.\.browseParams, medium:/, "The record browser takes no reply or group filter")
   assert.match(inbox, /v-if="activeFilters.length" class="inbox-filter-chips"/)
   assert.match(inbox, /params.value.business_type !== 'none'/, 'No-record filters use the unlinked chat directory')
 })

@@ -203,6 +203,8 @@ def after_migrate():
     frappe.db.add_index('Relay Notification', ['user','name'], 'relay_user_notifications')
     frappe.db.add_index('Relay Campaign Recipient', ['campaign','status','name'], 'relay_campaign_pending')
     frappe.db.add_index('Relay Ticket Notification', ['status','next_attempt'], 'relay_ticket_pending')
+    frappe.db.add_index('Relay Ticket', ['ticket_status','assigned_to'], 'relay_ticket_workload')
+    frappe.db.add_index('Relay Ticket', ['business_doctype','business_name'], 'relay_ticket_record')
     frappe.db.add_index('Relay Hub Event', ['projection_status','name'], 'relay_event_projection')
     from relay_core.relay_chats import install_index as install_chat_index
     install_chat_index()

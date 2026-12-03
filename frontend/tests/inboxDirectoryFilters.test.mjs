@@ -10,13 +10,13 @@ import { coreApi } from '../src/services/coreApi.js'
 import { defaultMedium, mediumOptions } from '../src/services/enabledChannels.js'
 import { mergeChangedRows, mergeFirstPage, newestActivity } from '../src/services/inboxRows.js'
 import { heldRefresh, listRefresh } from '../src/services/realtimeRefreshQueue.js'
-import { TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, storageKey, withoutFilter, withoutFilters, VIEWS, listParams } from '../src/services/inboxFilters.js'
+import { TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, storageKey, withoutFilter, withoutFilters, VIEWS, listParams, replyParams, routeFilters } from '../src/services/inboxFilters.js'
 
 const source = await readFile(new URL('../src/components/messages/InboxDirectory.vue', import.meta.url), 'utf8')
 const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*\n/gm, '')
 const make = new Function('useLoadMore','defineProps', 'defineEmits', 'inject', 'onMounted', 'onBeforeUnmount', 'computed', 'ref', 'watch', 'coreApi', 'useRealtimeRefresh', 'mediumOptions', 'useQueueCounts', 'defaultMedium', 'useMobileLayout', 'mergeChangedRows', 'mergeFirstPage', 'newestActivity', 'listRefresh', 'heldRefresh', 'useChatFolders',
   'hasManyNumbers', 'INBOX_ROWS', 'TABS', 'channelOptions', 'filterChips', 'filterParams', 'loadFilters', 'saveFilters', 'withoutFilter', 'withoutFilters', 'VIEWS', 'listParams',
-  'nextTick', 'inboxCache', 'canLinkRow',
+  'nextTick', 'inboxCache', 'canLinkRow', 'replyParams', 'routeFilters',
   script + '\nreturn { mode, view, filters, activeFilters };').bind(null, useLoadMore)
 const capabilities = { enabled_channels: ['WhatsApp'], inbox_channels: [
   { name: 'WA-1', label: 'Sales line', address: '+91 1', medium: 'WhatsApp' }, { name: 'WA-2', label: 'Support line', address: '+91 2', medium: 'WhatsApp' }] }
@@ -37,7 +37,7 @@ test('saved filters, tab and sidebar view drive the list and counts, and every c
     return make(() => ({}), () => () => {}, () => ref(capabilities), fn => mount = fn, () => {}, computed, ref, watch, coreApi, () => {}, mediumOptions,
       (medium, params) => { counted = params; return { counts: ref({}) } }, defaultMedium, () => ref(false), mergeChangedRows, mergeFirstPage, newestActivity, listRefresh, heldRefresh,
       () => ({ folders: ref([]), changes: ref(0), moved: ref(null), move: async () => {} }),
-      () => false, { rows: 'business' }, TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, withoutFilter, withoutFilters, VIEWS, listParams, nextTick, { get() {}, set() {}, scroll() {} }, canLinkRow)
+      () => false, { rows: 'business' }, TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, withoutFilter, withoutFilters, VIEWS, listParams, nextTick, { get() {}, set() {}, scroll() {} }, canLinkRow, replyParams, routeFilters)
   })
   await mount(); await settle()
   assert.deepEqual([state.mode.value, state.view.value], ['read', 'mine'])
@@ -54,5 +54,5 @@ test('saved filters, tab and sidebar view drive the list and counts, and every c
   state.filters.value = withoutFilter(state.filters.value, 'business')
   await nextTick(); await settle()
   assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'unread', query: '', medium: 'WhatsApp', channels: '["WA-2"]', starred: '1', limit: '60' })
-  assert.deepEqual(JSON.parse(store.get(storageKey('ann@example.invalid'))), { tab: 'unread', view: 'starred', channels: ['WA-2', 'TG-9'], businessType: '', businessName: '', businessLabel: '' })
+  assert.deepEqual(JSON.parse(store.get(storageKey('ann@example.invalid'))), { tab: 'unread', view: 'starred', channels: ['WA-2', 'TG-9'], businessType: '', businessName: '', businessLabel: '', reply: '', group: null })
 })

@@ -4,16 +4,23 @@ import { Users } from '@lucide/vue'
 import { Badge } from '@relay/ui'
 import UserAvatar from '../UserAvatar.vue'
 import LoadingRows from '../LoadingRows.vue'
+import DashboardPeople from './dashboard/DashboardPeople.vue'
+import DashboardGroups from './dashboard/DashboardGroups.vue'
+import DashboardMessages from './dashboard/DashboardMessages.vue'
 import { linkedTitle } from '../../services/linkedTitle'
 import { recordTitle } from '../../services/recordTitle'
 import { assigneeChartRows, chartRows, statusLook, ticketFilterRoute } from '../../services/ticketSettings'
+import { RANGE_OPTIONS, duration, rangeFilters } from '../../services/ticketDashboard'
 import { relativeTime } from '../relativeTime'
 
-// The page reads tickets.dashboard once for its sidebar, stat cards and these charts.
-const props = defineProps({ settings: Object, counts: Object })
+// tickets.dashboard gives the sidebar counts, the open-work cards and charts; ticket_dashboard.metrics gives the range sections.
+const props = defineProps({ settings: Object, counts: Object, metrics: Object })
+const range = defineModel('range', { type: Object, required: true })
 const emit = defineEmits(['open'])
 const counts = computed(() => props.counts)
 const person = user => user ? linkedTitle('User', user, user) : 'Unassigned'
+const typeLabel = type => props.settings.types.find(row => row.name === type)?.label || type || 'No type'
+const today = new Date().toLocaleDateString('en-CA')
 const kpis = computed(() => {
   const totals = counts.value.totals
   return [
@@ -21,6 +28,19 @@ const kpis = computed(() => {
     { label: 'Assigned', hint: 'Open tickets with an owner', value: totals.assigned, filters: { state: 'Open', assigned: 1 } },
     { label: 'Unassigned', value: totals.unassigned, filters: { state: 'Open', assigned_to: '' } },
     { label: 'Resolved today', value: totals.resolved_today, filters: { resolved_today: 1 } },
+  ]
+})
+// Figures of the chosen range: created and resolved tickets, and how fast owners answer and resolve.
+const rangeKpis = computed(() => {
+  if (!props.metrics) return []
+  const { totals } = props.metrics
+  const windows = rangeFilters(props.metrics.range)
+  return [
+    { label: 'Created', value: totals.created, filters: windows.created },
+    { label: 'Resolved', value: totals.resolved, filters: windows.resolved },
+    { label: 'Avg first response', value: duration(totals.first_response_avg), hint: totals.first_response_waiting + ' waiting for a first reply',
+      filters: { state: 'Open', assigned: 1 } },
+    { label: 'Avg resolution', value: duration(totals.resolution_avg), hint: 'From creation to closed', filters: windows.resolved },
   ]
 })
 const oldest = computed(() => counts.value.oldest_open)
@@ -31,19 +51,31 @@ const statuses = computed(() => {
   return chartRows(rows, 'ticket_status', status => statusLook(props.settings, { ticket_status: status }).label)
     .map(row => ({ ...row, theme: statusLook(props.settings, { ticket_status: row.key }).theme, filters: { ticket_status: row.key } }))
 })
+const ticketTypes = computed(() => chartRows(counts.value.ticket_types || [], 'ticket_type', typeLabel)
+  .map(row => ({ ...row, filters: { state: 'Open', ticket_type: row.key } })))
 const businessTypes = computed(() => chartRows(counts.value.business_types, 'business_doctype', type => type || 'Not linked')
   .map(row => ({ ...row, filters: row.key ? { state: 'Open', business_type: row.key } : { state: 'Open', unlinked: 1 } })))
 const panels = computed(() => [
   { key: 'assignees', title: 'Open tickets by assignee', rows: assignees.value, avatars: true },
   { key: 'statuses', title: 'Tickets by status', rows: statuses.value },
+  { key: 'types', title: 'Open tickets by ticket type', rows: ticketTypes.value },
   { key: 'business', title: 'Open tickets by business type', rows: businessTypes.value },
 ])
+const pickPeriod = period => { range.value = period === 'custom' ? { period, start: range.value.start || today, end: range.value.end || today } : { period, start: '', end: '' } }
+const pickDate = (key, value) => { range.value = { ...range.value, [key]: value } }
 </script>
 
 <template>
   <div class="ticket-dashboard">
     <LoadingRows v-if="!counts" label="Loading dashboard…" />
     <template v-if="counts">
+      <div class="ticket-range" role="group" aria-label="Date range">
+        <button v-for="[value, label] in RANGE_OPTIONS" :key="value" type="button" class="ticket-range__option" :aria-pressed="range.period === value" @click="pickPeriod(value)">{{ label }}</button>
+        <template v-if="range.period === 'custom'">
+          <input class="ticket-range__date" type="date" aria-label="From" :max="range.end || today" :value="range.start" @change="pickDate('start', $event.target.value)">
+          <input class="ticket-range__date" type="date" aria-label="To" :min="range.start" :max="today" :value="range.end" @change="pickDate('end', $event.target.value)">
+        </template>
+      </div>
       <div class="ticket-kpis">
         <a v-for="kpi in kpis" :key="kpi.label" class="ticket-kpi" :href="ticketFilterRoute(kpi.filters)" :title="kpi.hint" :aria-label="`${kpi.label}: ${kpi.value}. Show these tickets`">
           <span>{{ kpi.label }}</span><strong>{{ kpi.value }}</strong>
@@ -52,6 +84,12 @@ const panels = computed(() => [
           <span>Oldest open</span><strong>{{ relativeTime(oldest.creation).replace(' ago', '') }}</strong>
         </button>
         <div v-else class="ticket-kpi"><span>Oldest open</span><strong>—</strong></div>
+      </div>
+      <LoadingRows v-if="!metrics" class="ticket-range-loading" :count="2" label="Loading range figures…" />
+      <div v-else class="ticket-kpis ticket-kpis--range">
+        <a v-for="kpi in rangeKpis" :key="kpi.label" class="ticket-kpi" :href="ticketFilterRoute(kpi.filters)" :title="kpi.hint" :aria-label="`${kpi.label}: ${kpi.value}. Show these tickets`">
+          <span>{{ kpi.label }}</span><strong>{{ kpi.value }}</strong><small v-if="kpi.hint">{{ kpi.hint }}</small>
+        </a>
       </div>
       <section v-for="panel in panels" :key="panel.key" :class="['workflow-card', 'ticket-panel', 'ticket-panel--' + panel.key]" :aria-label="panel.title">
         <h3>{{ panel.title }}</h3>
@@ -71,6 +109,11 @@ const panels = computed(() => [
           </li>
         </ul>
       </section>
+      <template v-if="metrics">
+        <DashboardPeople class="ticket-panel--people" :people="metrics.people" :range="metrics.range" @open="ticket => emit('open', ticket)" />
+        <DashboardGroups class="ticket-panel--groups" :groups="metrics.groups" :range="metrics.range" :type-label="typeLabel" />
+        <DashboardMessages class="ticket-panel--messages" :messages="metrics.messages" />
+      </template>
       <section class="workflow-card ticket-panel ticket-panel--recent" aria-label="Recent open tickets">
         <h3>Recent open tickets</h3>
         <p v-if="!counts.recent.length" class="ticket-panel__empty">No open tickets.</p>
@@ -88,17 +131,27 @@ const panels = computed(() => [
 </template>
 
 <style scoped>
-.ticket-dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: 'kpis kpis' 'assignees statuses' 'assignees business' 'recent recent'; gap: 12px; align-items: start; }
+.ticket-dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: 'range range' 'kpis kpis' 'rangekpis rangekpis' 'assignees statuses' 'types business' 'people people' 'groups groups' 'messages messages' 'recent recent'; gap: 12px; align-items: start; }
 .ticket-dashboard > :deep(.relay-error), .ticket-dashboard > .loading-rows { grid-column: 1 / -1; }
+.ticket-range { grid-area: range; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ticket-range__option { height: 28px; padding: 0 12px; border-radius: 999px; color: var(--relay-ink-3); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.ticket-range__option:hover { color: var(--relay-ink); background: var(--relay-hover); }
+.ticket-range__option[aria-pressed=true] { background: var(--relay-ink); color: var(--relay-layer); }
+.ticket-range__date { height: 28px; padding: 0 8px; border: 1px solid var(--outline-gray-2); border-radius: 6px; background: var(--surface-white); color: var(--ink-gray-8); font-size: 13px; }
 .ticket-kpis { grid-area: kpis; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.ticket-kpis--range, .ticket-range-loading { grid-area: rangekpis; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .ticket-dashboard .ticket-kpis .ticket-kpi { display: flex; align-items: stretch; min-height: 0; flex-direction: column; gap: 2px; min-width: 0; padding: 12px 14px; border: 1px solid var(--outline-gray-2); border-radius: 8px; background: var(--surface-white); text-align: left; }
 a.ticket-kpi:hover, button.ticket-kpi:hover { background: var(--surface-gray-1); }
-.ticket-kpi span { font-size: 12px; color: var(--ink-gray-6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ticket-kpi span, .ticket-kpi small { font-size: 12px; color: var(--ink-gray-6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ticket-kpi strong { font-size: 22px; line-height: 28px; font-weight: 600; color: var(--ink-gray-9); font-variant-numeric: tabular-nums; }
 .ticket-panel { padding: 16px; gap: 10px; min-width: 0; }
 .ticket-panel--assignees { grid-area: assignees; }
 .ticket-panel--statuses { grid-area: statuses; }
+.ticket-panel--types { grid-area: types; }
 .ticket-panel--business { grid-area: business; }
+.ticket-panel--people { grid-area: people; }
+.ticket-panel--groups { grid-area: groups; }
+.ticket-panel--messages { grid-area: messages; }
 .ticket-panel--recent { grid-area: recent; }
 .ticket-panel h3 { font-size: 13px; font-weight: 600; color: var(--ink-gray-8); }
 .ticket-panel ul { display: flex; flex-direction: column; gap: 2px; }
@@ -118,11 +171,12 @@ a.ticket-kpi:hover, button.ticket-kpi:hover { background: var(--surface-gray-1);
 .ticket-recent__title small, .ticket-recent__time { font-size: 12px; color: var(--ink-gray-6); }
 .ticket-recent__time { flex: none; }
 :is(.ticket-bar, .ticket-recent):hover { background: var(--surface-gray-2); }
-:is(.ticket-kpi, .ticket-bar, .ticket-recent):focus-visible { outline: 2px solid var(--relay-accent); outline-offset: 2px; }
+:is(.ticket-kpi, .ticket-bar, .ticket-recent, .ticket-range__option):focus-visible { outline: 2px solid var(--relay-accent); outline-offset: 2px; }
 @media (max-width: 900px) {
-  .ticket-dashboard { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'kpis' 'assignees' 'statuses' 'business' 'recent'; }
-  .ticket-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ticket-dashboard { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'range' 'kpis' 'rangekpis' 'assignees' 'statuses' 'types' 'business' 'people' 'groups' 'messages' 'recent'; }
+  .ticket-kpis, .ticket-kpis--range { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ticket-kpis > :last-child { grid-column: 1 / -1; }
+  .ticket-kpis--range > :last-child { grid-column: auto; }
   .ticket-dashboard .ticket-panel a.ticket-bar { grid-template-columns: minmax(0, 1fr) 40px; grid-template-areas: 'label value' 'track track'; row-gap: 6px; padding: 6px; }
   .ticket-bar__label { grid-area: label; }
   .ticket-bar__track { grid-area: track; }

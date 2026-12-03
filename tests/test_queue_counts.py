@@ -91,6 +91,18 @@ class QueueCountTests(unittest.TestCase):
             queue_counts.read('WhatsApp', 'WA-1')
         self.assertEqual([call.args for call in compute.call_args_list], [(['WA-2'], None), (['WA-1'], None)])
 
+    def test_reply_and_group_count_business_rows_and_key_the_cache(self):
+        self.fake.cache.get_value.return_value = None
+        with patch.object(queue_counts, 'business_counts', return_value={}) as compute:
+            for values in ({'reply': 'needed'}, {'group': 'Retail'}):
+                with self.subTest(values=values), self.assertRaises(ValueError):
+                    queue_counts.read(**values)
+            queue_counts.read(rows='business', reply='waiting')
+            queue_counts.read(rows='business', reply='needed')
+        self.assertEqual([call.args for call in compute.call_args_list], [(None, None, None, 'waiting', None), (None, None, None, 'needed', None)])
+        keys = [call.args[0] for call in self.fake.cache.set_value.call_args_list]
+        self.assertEqual(len(set(keys)), 2, 'Each reply filter has its own cached counts')
+
     def test_cache_is_per_user_and_dropped_by_a_new_generation(self):
         store = {}
         self.fake.cache.get_value.side_effect = store.get

@@ -61,12 +61,16 @@ export function assigneeChartRows(rows, label) {
 
 const VIEWS = ['dashboard', 'tickets', 'settings']
 const ROUTE_FILTERS = ['query', 'ticket_status', 'mine', 'state', 'assigned', 'resolved_today', 'assigned_to',
-  'ticket_type', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned']
-// An empty value of these is itself a filter: no owner, no type.
-const EMPTY_FILTERS = ['assigned_to', 'ticket_type']
+  'ticket_type', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned', 'group', 'created_after', 'created_before',
+  'resolved_after', 'resolved_before']
+// An empty value of these is itself a filter: no owner, no type, no group value.
+const EMPTY_FILTERS = ['assigned_to', 'ticket_type', 'group']
+// The dashboard's date range: today, 7 or 30 days, or custom dates.
+export const DASHBOARD_PERIODS = ['today', '7d', '30d', 'custom']
+export const defaultDashboardRange = () => ({ period: '7d', start: '', end: '' })
 
-// The Tickets URL: the list is #/tickets with its filters, the dashboard is ?view=dashboard, and an open ticket is added on top.
-export function ticketRoute({ view = 'tickets', filters = {}, ticket = '' } = {}) {
+// The Tickets URL: the list is #/tickets with its filters, the dashboard is ?view=dashboard with its range, and an open ticket is added on top.
+export function ticketRoute({ view = 'tickets', filters = {}, ticket = '', range = null } = {}) {
   const params = new URLSearchParams()
   if (view !== 'tickets') params.set('view', view)
   if (view === 'tickets') {
@@ -75,9 +79,22 @@ export function ticketRoute({ view = 'tickets', filters = {}, ticket = '' } = {}
       if ((value && value !== '0') || (value === '' && EMPTY_FILTERS.includes(key))) params.set(key, value)
     }
   }
+  // Seven days is the default range, so the plain dashboard URL stays as it was.
+  if (view === 'dashboard' && range && range.period !== '7d') {
+    params.set('period', range.period)
+    if (range.period === 'custom') { params.set('start', range.start || ''); params.set('end', range.end || '') }
+  }
   if (ticket) params.set('ticket', ticket)
   const query = params.toString()
   return '#/tickets' + (query ? '?' + query : '')
+}
+
+// The dashboard range of a Tickets URL; an unknown period is the default seven days.
+export function dashboardRangeFromRoute(hash) {
+  const params = new URLSearchParams(hash.split('?')[1] || '')
+  const period = params.get('period')
+  if (!DASHBOARD_PERIODS.includes(period)) return defaultDashboardRange()
+  return period === 'custom' ? { period, start: params.get('start') || '', end: params.get('end') || '' } : { period, start: '', end: '' }
 }
 
 export function ticketFilterRoute(filters) {
@@ -89,7 +106,7 @@ export function readTicketRoute(hash) {
   const params = new URLSearchParams(hash.split('?')[1] || '')
   const ticket = params.get('ticket') || ''
   const view = VIEWS.includes(params.get('view')) ? params.get('view') : 'tickets'
-  return { view, ticket, filters: ticketFiltersFromRoute(hash) }
+  return { view, ticket, filters: ticketFiltersFromRoute(hash), range: dashboardRangeFromRoute(hash) }
 }
 
 export function ticketFiltersFromRoute(hash) {

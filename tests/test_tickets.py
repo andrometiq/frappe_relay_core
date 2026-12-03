@@ -5,6 +5,7 @@ import sys
 import json
 import types
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import Mock, call, patch
 
 
@@ -32,6 +33,7 @@ class TicketTests(unittest.TestCase):
         self.module.require_access = Mock()
         self.module.readable_contact = Mock()
         self.contact_titles, self.module.contact_titles = self.module.contact_titles, Mock()
+        self.group_tickets = self.module.group_tickets
         self.module.ticket_settings = Mock()
         self.module.ticket_settings.is_closed.side_effect = lambda doc: doc.get('ticket_status') == 'Closed'
         self.module.ticket_settings.status_of.side_effect = lambda status_type: status_type
@@ -346,26 +348,32 @@ class TicketTests(unittest.TestCase):
     def statuses(self):
         self.module.ticket_settings.STATUS_TYPES = ('Open', 'Closed')
         self.module.ticket_settings.DOCTYPES = {'status': 'Relay Ticket Status'}
-        versions = [Record(docname='TKT-00007', data='{"changed": [["ticket_status", "Open", "Done"]]}'),
-                    Record(docname='TKT-00008', data='{"changed": [["ticket_status", "Done", "Open"]]}'),
-                    Record(docname='TKT-00002', data='{"changed": [["ticket_status", "Done", "Done"], ["subject", "a", "b"]]}')]
+        self.versions = [Record(docname='TKT-00007', creation='2026-10-30 10:00:00', data='{"changed": [["ticket_status", "Open", "Done"]]}'),
+                         Record(docname='TKT-00008', creation='2026-10-30 11:00:00', data='{"changed": [["ticket_status", "Done", "Open"]]}'),
+                         Record(docname='TKT-00002', creation='2026-10-30 12:00:00',
+                                data='{"changed": [["ticket_status", "Done", "Done"], ["subject", "a", "b"]]}')]
+        self.candidates = [Record(name='TKT-00007', creation='2026-10-01 09:00:00'), Record(name='TKT-00008', creation='2026-10-02 09:00:00'),
+                           Record(name='TKT-00002', creation='2026-10-03 09:00:00'), Record(name='TKT-00009', creation='2026-10-30 08:00:00')]
 
-        def get_all(doctype, filters, pluck=None, fields=None):
+        def get_all(doctype, filters, pluck=None, fields=None, **kwargs):
             if doctype == 'Version':
-                return versions
+                return self.versions
             if doctype == 'Relay Ticket':
-                return ['TKT-00009']
+                return self.candidates
             return {'Open': ['Open', 'Started'], 'Closed': ['Done']}[filters['state']]
         self.f.get_all = Mock(side_effect=get_all)
         self.f.parse_json = __import__('json').loads
         self.f.utils.today = lambda: '2026-10-30'
+        self.f.utils.get_datetime = lambda value: value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+        self.f.utils.add_days = lambda value, days: value + timedelta(days=days)
 
     def test_dashboard_sums_open_workload_from_one_permission_checked_query_set(self):
         self.statuses()
-        groups = [Record(ticket_status='Open', assigned_to='a@example.invalid', business_doctype='Customer', tickets=4),
-                  Record(ticket_status='Started', assigned_to='a@example.invalid', business_doctype=None, tickets=2),
-                  Record(ticket_status='Open', assigned_to=None, business_doctype='Customer', tickets=3),
-                  Record(ticket_status='Done', assigned_to='b@example.invalid', business_doctype='Supplier', tickets=9)]
+        groups = [Record(ticket_status='Open', assigned_to='a@example.invalid', business_doctype='Customer', ticket_type='Delivery', tickets=4),
+                  Record(ticket_status='Started', assigned_to='a@example.invalid', business_doctype=None, ticket_type=None, tickets=2),
+                  Record(ticket_status='Open', assigned_to=None, business_doctype='Customer', ticket_type='Delivery', tickets=1),
+                  Record(ticket_status='Open', assigned_to=None, business_doctype='Customer', ticket_type=None, tickets=2),
+                  Record(ticket_status='Done', assigned_to='b@example.invalid', business_doctype='Supplier', ticket_type='Delivery', tickets=9)]
         recent = [Record(name='TKT-00009')]
         oldest = [Record(name='TKT-00001', subject='Old', creation='2026-10-01')]
         self.f.get_list = Mock(side_effect=[groups, [Record(tickets=5)], recent, oldest, [Record(tickets=1)]])
@@ -379,9 +387,11 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(result['business_types'], [{'business_doctype': 'Customer', 'tickets': 7}, {'business_doctype': '', 'tickets': 2}])
         self.assertEqual(result['statuses'], [{'ticket_status': 'Done', 'tickets': 9}, {'ticket_status': 'Open', 'tickets': 7},
                                               {'ticket_status': 'Started', 'tickets': 2}])
+        self.assertEqual(result['ticket_types'], [{'ticket_type': 'Delivery', 'tickets': 5}, {'ticket_type': '', 'tickets': 4}])
         calls = self.f.get_list.call_args_list
         self.assertEqual(len(calls), 5)
         self.assertEqual(listed(calls[4])['name'], ['in', ['TKT-00009']])
+        self.assertEqual(calls[0].kwargs['group_by'], 'ticket_status, assigned_to, business_doctype, ticket_type')
         self.assertEqual(listed(calls[0]), {})
         self.assertTrue(all(call.args == ('Relay Ticket',) for call in calls))
         self.assertEqual(listed(calls[1]), {'ticket_status': ['in', ['Done']], 'name': ['in', ['TKT-00007', 'TKT-00009']]})
@@ -390,9 +400,26 @@ class TicketTests(unittest.TestCase):
     def test_resolved_today_counts_only_tickets_closed_today(self):
         self.statuses()
         self.assertEqual(self.module._resolved_today(), ['TKT-00007', 'TKT-00009'])
+        today = datetime(2026, 10, 30)
+        ticket_call = next(c for c in self.f.get_all.call_args_list if c.args[0] == 'Relay Ticket')
+        self.assertEqual(ticket_call.kwargs['filters'], {'ticket_status': ['in', ['Done']], 'modified': ['>=', today]})
         version_call = next(c for c in self.f.get_all.call_args_list if c.args[0] == 'Version')
-        self.assertEqual(version_call.kwargs['filters'], {'ref_doctype': 'Relay Ticket', 'creation': ['>=', '2026-10-30'],
-                                                          'data': ['like', '%"ticket_status"%']})
+        self.assertEqual(version_call.kwargs['filters'], [['ref_doctype', '=', 'Relay Ticket'],
+                                                          ['docname', 'in', ['TKT-00007', 'TKT-00008', 'TKT-00002', 'TKT-00009']],
+                                                          ['creation', '>=', today], ['data', 'like', '%"ticket_status"%']])
+
+    def test_resolved_between_keeps_the_latest_close_in_the_range(self):
+        self.statuses()
+        start, end = datetime(2026, 10, 30), datetime(2026, 10, 31)
+        self.versions[:0] = [Record(docname='TKT-00002', creation='2026-10-30 09:00:00', data='{"changed": [["ticket_status", "Open", "Done"]]}')]
+        self.versions.append(Record(docname='TKT-00007', creation='2026-10-31 09:00:00', data='{"changed": [["ticket_status", "Started", "Done"]]}'))
+        found = self.module.resolved_between(start, end)
+        self.assertEqual(found, {'TKT-00002': '2026-10-30 09:00:00', 'TKT-00009': '2026-10-30 08:00:00'},
+                         'TKT-00007 was closed again after the range; TKT-00009 was created closed')
+        self.candidates[:] = []
+        self.assertEqual(self.module.resolved_between(start, end), {})
+        self.assertFalse([c for c in self.f.get_all.call_args_list[-1:] if c.args[0] == 'Version'],
+                         'No candidate ticket reads no Version')
 
     def test_dashboard_links_filter_the_directory_by_state_owner_link_and_resolved_today(self):
         self.statuses()
@@ -406,6 +433,41 @@ class TicketTests(unittest.TestCase):
         self.module.directory(state='Open', ticket_status='Done', assigned='1', assigned_to='')
         self.assertEqual(listed(self.f.get_list.call_args), {'ticket_status': 'Done', 'assigned_to': ['is', 'not set']})
         with self.assertRaises(ValueError): self.module.directory(state='Pending')
+
+    def test_directory_filters_by_creation_and_resolution_time(self):
+        self.statuses()
+        self.f.get_list = Mock(return_value=[])
+        self.module.directory(created_after='2026-10-01 00:00:00', created_before='2026-10-08 00:00:00')
+        self.assertEqual(listed_groups(self.f.get_list.call_args), [])
+        conditions = self.f.get_list.call_args.kwargs['filters'][::2][:-1]
+        self.assertEqual(conditions, [['creation', '>=', datetime(2026, 10, 1)], ['creation', '<', datetime(2026, 10, 8)]])
+        self.module.resolved_between = Mock(return_value={'TKT-00007': '2026-10-30 10:00:00'})
+        self.module.directory(resolved_after='2026-10-30 00:00:00', resolved_before='2026-10-31 00:00:00', assigned_to='a@example.invalid')
+        self.module.resolved_between.assert_called_once_with(datetime(2026, 10, 30), datetime(2026, 10, 31))
+        self.assertEqual(listed(self.f.get_list.call_args), {'ticket_status': ['in', ['Done']], 'assigned_to': 'a@example.invalid',
+                                                             'name': ['in', ['TKT-00007']]})
+        for bad in (dict(created_after='yesterday'), dict(created_before='2026-10-01 00:00:00' + ' ' * 20),
+                    dict(created_after=['2026-10-01']), dict(resolved_after='2026-10-30 00:00:00'),
+                    dict(resolved_before='2026-10-30 00:00:00')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.module.directory(**bad)
+
+    def test_directory_group_needs_a_business_type_and_keeps_its_tickets(self):
+        self.statuses()
+        self.f.get_list = Mock(return_value=[])
+        self.module.group_tickets = Mock(return_value=['TKT-00003'])
+        with patch('relay_core.business_inbox.check_type'), patch('relay_core.business_groups.ticket_values', return_value=[]):
+            self.module.directory(state='Open', business_type='Customer', group='Retail')
+        self.module.group_tickets.assert_called_once_with('Customer', 'Retail')
+        self.assertEqual(listed(self.f.get_list.call_args), {'business_doctype': 'Customer', 'ticket_status': ['in', ['Open', 'Started']],
+                                                             'name': ['in', ['TKT-00003']]})
+        self.module.group_tickets = self.group_tickets
+        for bad in (dict(group='Retail'), dict(group='Retail', unlinked='1')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.module.directory(**bad)
+        with patch('relay_core.business_inbox.check_type'), patch('relay_core.business_groups.group_records',
+                                                                    side_effect=ValueError('Invalid group or search value')):
+            with self.assertRaises(ValueError): self.module.directory(business_type='Customer', group='x' * 141)
 
     def test_linked_drafts_recheck_document_and_scope_without_accounting_fields(self):
         self.doc.name = 'TKT-00001'

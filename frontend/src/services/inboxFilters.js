@@ -12,7 +12,9 @@ export const VIEWS = Object.freeze([
   ['starred', 'Starred', 'star'],
   ['unlinked', 'Not linked', 'link-2'],
 ])
-export const EMPTY_FILTERS = Object.freeze({ tab: 'all', view: 'all', channels: [], businessType: '', businessName: '', businessLabel: '' })
+export const EMPTY_FILTERS = Object.freeze({ tab: 'all', view: 'all', channels: [], businessType: '', businessName: '', businessLabel: '', reply: '', group: null })
+// Reply states the server filters on: the last message is incoming, or it is outgoing and the chat has an open ticket.
+export const REPLY_FILTERS = Object.freeze({ needed: 'Needs reply', waiting: 'Waiting on customer' })
 
 const text = value => typeof value === 'string' ? value.slice(0, 140) : ''
 
@@ -32,6 +34,8 @@ export function loadFilters(storage, user) {
       tab: TABS.some(([value]) => value === saved.tab) ? saved.tab : 'all', view,
       channels: Array.isArray(saved.channels) ? saved.channels.filter(name => typeof name === 'string').slice(0, 50) : [],
       businessType, businessName, businessLabel: businessName ? text(saved.businessLabel) || businessName : '',
+      reply: REPLY_FILTERS[saved.reply] ? saved.reply : '',
+      group: savedGroup(saved.group, businessType),
     }
   } catch {
     return { ...EMPTY_FILTERS, channels: [] }
@@ -59,12 +63,26 @@ export function filterParams(filters, options) {
   }
 }
 
+// The reply state and group parameters of the chat-row list and its counts. The record browser takes neither.
+export function replyParams(filters) {
+  return {
+    ...(REPLY_FILTERS[filters.reply] ? { reply: filters.reply } : {}),
+    ...(hasGroup(filters) ? { group: filters.group.value } : {}),
+  }
+}
+
+// A group is { type, value } of the chosen business type's first grouping field; '' is the records without a value.
+// It applies only while that business type is chosen, so picking another type drops it.
+const hasGroup = filters => Boolean(filters.group) && filters.group.type === filters.businessType && filters.businessType !== NO_RECORD
+const savedGroup = (group, businessType) => group && typeof group.value === 'string' && group.type === businessType && businessType !== NO_RECORD
+  ? { type: businessType, value: text(group.value) } : null
+
 // inbox.directory parameters for the filters and a sidebar view. Not linked is the no-record business filter, so it replaces a chosen record.
 const VIEW_PARAMS = Object.freeze({ mine: { assigned: 'me' }, starred: { starred: 1 } })
 export function listParams(filters, options, view) {
-  const params = filterParams(filters, options)
+  const params = { ...filterParams(filters, options), ...replyParams(filters) }
   if (view !== 'unlinked') return { ...params, ...VIEW_PARAMS[view] }
-  const { business_name: _record, ...rest } = params
+  const { business_name: _record, group: _group, ...rest } = params
   return { ...rest, business_type: NO_RECORD }
 }
 
@@ -77,12 +95,38 @@ export function filterChips(filters, options) {
   return [
     ...(names.length ? [{ key: 'channels', label: names.join(', ') }] : []),
     ...(business ? [{ key: 'business', label: business }] : []),
+    ...(hasGroup(filters) ? [{ key: 'group', label: 'Group: ' + (filters.group.value || 'Not set') }] : []),
+    ...(REPLY_FILTERS[filters.reply] ? [{ key: 'reply', label: REPLY_FILTERS[filters.reply] }] : []),
   ]
 }
 
-// Remove one chip's filter.
+// Remove one chip's filter; the business filter takes its group with it.
 export function withoutFilter(filters, key) {
-  return key === 'channels' ? { ...filters, channels: [] } : { ...filters, businessType: '', businessName: '', businessLabel: '' }
+  if (key === 'channels') return { ...filters, channels: [] }
+  if (key === 'reply') return { ...filters, reply: '' }
+  if (key === 'group') return { ...filters, group: null }
+  return { ...filters, businessType: '', businessName: '', businessLabel: '', group: null }
+}
+
+// Filters that a link puts in the inbox hash, such as the dashboard's #/messages?reply=needed&business_type=Customer&group=Retail.
+// Returns null when the hash names none; `tab` is the tab to show, and the rest replaces the business, reply and group filters.
+export function routeFilters(hash) {
+  const params = new URLSearchParams(hash.split('?')[1] || '')
+  if (hash.split('?')[0] !== '#/messages' || !['reply', 'tab', 'business_type', 'group'].some(key => params.has(key))) return null
+  const businessType = text(params.get('business_type') || '')
+  const tab = TABS.some(([value]) => value === params.get('tab')) ? params.get('tab') : 'all'
+  return {
+    tab,
+    filters: { tab, view: 'all', businessType, businessName: '', businessLabel: '', reply: REPLY_FILTERS[params.get('reply')] ? params.get('reply') : '',
+      group: params.has('group') ? savedGroup({ type: businessType, value: params.get('group') }, businessType) : null },
+    hash: '#/messages' + without(params, ['reply', 'tab', 'business_type', 'group']),
+  }
+}
+
+function without(params, keys) {
+  const rest = new URLSearchParams(params)
+  for (const key of keys) rest.delete(key)
+  return rest.toString() ? '?' + rest.toString() : ''
 }
 
 // Remove every filter and keep the tab and view.

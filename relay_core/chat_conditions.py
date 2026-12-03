@@ -1,0 +1,48 @@
+"""Relay Chat conditions that the inbox and the ticket dashboard share, so both count the same chats."""
+import frappe
+from pypika.functions import Coalesce
+from pypika.terms import Criterion, ExistsCriterion
+
+from relay_core.relay_chats import CHAT, CONTACT
+
+REPLY_FILTERS = (None, '', 'needed', 'waiting')
+
+
+def last_message_is(direction):
+    message = frappe.qb.DocType('Relay Message')
+    last = frappe.qb.from_(message).select(message.name).where(message.direction == direction)
+    return frappe.qb.DocType(CHAT).last_message.isin(last)
+
+
+def needs_reply():
+    """The chat's last message is incoming, so nobody has answered it yet."""
+    return last_message_is('Incoming')
+
+
+def waiting():
+    """The chat's last message is outgoing and it has an open staff ticket: its record's ticket, or for a chat without a
+    record a ticket without a record whose first message is from that contact."""
+    chat, ticket = frappe.qb.DocType(CHAT), frappe.qb.DocType('Relay Ticket')
+    link, message = frappe.qb.DocType('Relay Ticket Message'), frappe.qb.DocType('Relay Message')
+    record = ExistsCriterion(open_tickets(ticket.name).where(ticket.business_doctype == chat.business_doctype)
+                             .where(ticket.business_name == chat.business_name))
+    contacts = (open_tickets(message.relay_contact)
+                .join(link).on((link.parent == ticket.name) & (link.parenttype == 'Relay Ticket') & (link.idx == 1))
+                .join(message).on(message.name == link.message).where(Coalesce(ticket.business_name, '') == ''))
+    has_ticket = ((chat.business_doctype != CONTACT) & record) | ((chat.business_doctype == CONTACT) & chat.business_name.isin(contacts))
+    return Criterion.all([last_message_is('Outgoing'), has_ticket])
+
+
+def open_tickets(column):
+    """`column` of the staff tickets in an Open status; AI-owned episodes, which STAFF_TICKETS hides, are left out."""
+    ticket = frappe.qb.DocType('Relay Ticket')
+    statuses = frappe.get_all('Relay Ticket Status', filters={'state': 'Open'}, pluck='name') or ['']
+    return (frappe.qb.from_(ticket).select(column).where(ticket.ticket_status.isin(statuses))
+            .where((ticket.ai_disabled == 1) | (Coalesce(ticket.active_scope_key, '') == '')))
+
+
+def reply_condition(reply):
+    """The condition of an inbox `reply` filter, or None for no filter."""
+    if reply not in REPLY_FILTERS:
+        frappe.throw('Invalid conversation filter')
+    return {'needed': needs_reply, 'waiting': waiting}.get(reply or '', lambda: None)()

@@ -62,6 +62,17 @@ def path_values(path, fields):
     return path
 
 
+def group_records(doctype, value):
+    """A query for the `doctype` records whose first grouping field is `value` ('' is not set). The caller checks the type."""
+    validate_text(value)
+    field = next(iter(configuration(doctype)), '')
+    if not field:
+        frappe.throw('This business type has no grouping field')
+    record = frappe.qb.DocType(doctype)
+    matches = record[field] == value if value else record[field].isnull() | (record[field] == '')
+    return frappe.qb.from_(record).select(record.name).where(matches)
+
+
 def page_start(start):
     if isinstance(start, bool) or not str(start).isdigit() or not 0 <= int(start) <= 100000:
         frappe.throw('Invalid page')

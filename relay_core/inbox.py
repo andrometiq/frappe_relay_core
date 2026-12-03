@@ -72,7 +72,8 @@ ROWS = ('contact', 'business')
 
 @frappe.whitelist(methods=['GET'])
 def directory(query='', before=None, after=None, starred=0, folder='', mode='all', team=None, medium=None, since=None, channel=None,
-              channels=None, business_type=None, business_name=None, rows='contact', assigned=None, limit=30, with_total=0):
+              channels=None, business_type=None, business_name=None, rows='contact', assigned=None, limit=30, with_total=0,
+              reply=None, group=None):
     """Filter before pagination and expose only accessible conversation previews.
 
     `since` returns only conversations active at or after that time, so a live client can update the changed rows.
@@ -85,11 +86,14 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
     A search matches every word of the name in any order, or a mobile number or email of the chat.
     `rows='business'` gives the Relay Chat rows: one per readable business record and one per chat whose messages name
     no record. Star, folder and team keep the rows whose last writer is such a chat. Its cursor is opaque and it pages
-    forward only."""
+    forward only. Only these rows take `reply` (`needed`: the last message is incoming; `waiting`: it is outgoing and the
+    chat has an open ticket) and `group` (the records of `business_type` whose first grouping field has that value)."""
     require_access()
     if not isinstance(query,str) or len(query)>80 or any(ord(c)<32 for c in query) or not isinstance(folder,str) or len(folder)>140 or bool(before)+bool(after)+bool(since)>1:
         frappe.throw('Invalid conversation search')
     if str(starred) not in ('0','1') or mode not in MODES or rows not in ROWS or rows=='business' and before or assigned not in (None,'','me'):
+        frappe.throw('Invalid conversation filter')
+    if rows=='contact' and (reply or group is not None):
         frappe.throw('Invalid conversation filter')
     limit=page_size(limit)
     from pypika import Order
@@ -103,7 +107,7 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
         from relay_core import inbox_records
         return inbox_records.page(query=query, mode=mode, after=after, since=activity_time(since) if since else None,
                                   channels=channel_names, business_type=business_type, business_name=business_name,
-                                  contacts=chosen_contacts(starred, folder, team, assigned), limit=limit)
+                                  contacts=chosen_contacts(starred, folder, team, assigned), limit=limit, reply=reply, group=group)
     activity=Coalesce(contact.last_message_at,contact.creation)
     search=frappe.qb.get_query('Relay Contact',fields=['name','contact','display_name','last_message_at','creation'],filters={},
                                ignore_permissions=False,order_by='')

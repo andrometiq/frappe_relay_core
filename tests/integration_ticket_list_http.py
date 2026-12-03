@@ -28,6 +28,7 @@ class Quiet(WSGIRequestHandler):
 
 class TicketListHttpTests(unittest.TestCase):
     MANAGER, OUTSIDER = 'relay-ticket-list-manager@example.invalid', 'relay-ticket-list-outsider@example.invalid'
+    NO_ROLE = 'relay-ticket-list-no-role@example.invalid'
 
     @classmethod
     def setUpClass(cls):
@@ -37,6 +38,7 @@ class TicketListHttpTests(unittest.TestCase):
         connect()
         cls.manager = user_with_key(cls.MANAGER, 'Local ticket list manager', ['Relay Communication Manager'])
         cls.outsider = user_with_key(cls.OUTSIDER, 'Local ticket list outsider', ['Relay Communication User'])
+        cls.no_role = user_with_key(cls.NO_ROLE, 'Local ticket list user without Relay', [])
         remove_from_types(cls.OUTSIDER)
         link = frappe.get_all('Relay Ticket Message', filters={'parenttype': 'Relay Ticket', 'idx': 1}, fields=['parent', 'message'], limit=1)
         if not link:
@@ -59,7 +61,7 @@ class TicketListHttpTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown(); cls.server.server_close(); cls.thread.join(timeout=5)
         connect()
-        for email in (cls.MANAGER, cls.OUTSIDER):
+        for email in (cls.MANAGER, cls.OUTSIDER, cls.NO_ROLE):
             user = frappe.get_doc('User', email)
             user.api_key = user.api_secret = None
             user.enabled = 0
@@ -87,6 +89,30 @@ class TicketListHttpTests(unittest.TestCase):
 
     def test_guest_is_denied(self):
         self.assertEqual(requests.get(self.url, timeout=30).status_code, 403)
+
+    def metrics(self, headers=None, **params):
+        url = self.url.replace('relay_core.tickets.directory', 'relay_core.ticket_dashboard.metrics')
+        return requests.get(url, params=params, headers=headers or {}, timeout=60)
+
+    def test_dashboard_metrics_return_every_section_to_a_relay_user(self):
+        response = self.metrics(self.manager, period='30d')
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()['message']
+        self.assertEqual(set(result), {'range', 'totals', 'people', 'groups', 'messages'})
+        self.assertEqual(set(result['totals']), {'created', 'resolved', 'first_response_avg', 'first_response_waiting', 'resolution_avg'})
+        self.assertEqual(set(result['messages']), {'totals', 'types', 'oldest_needs_reply'})
+        self.assertEqual(result['range']['period'], '30d')
+        outsider = self.metrics(self.outsider).json()['message']
+        self.assertFalse([group for group in outsider['groups'] if group['business_doctype']], 'No business type is visible to the outsider')
+
+    def test_dashboard_metrics_deny_guests_and_users_without_relay_and_refuse_a_bad_range(self):
+        self.assertEqual(self.metrics().status_code, 403)
+        self.assertEqual(self.metrics(self.no_role).status_code, 403)
+        for params in ({'period': 'year'}, {'period': 'custom', 'start': '2020-01-01', 'end': '2020-12-31'}, {'period': 'custom'}):
+            with self.subTest(params=params):
+                response = self.metrics(self.manager, **params)
+                self.assertEqual(response.status_code, 417, response.text)
+                self.assertIn('Invalid dashboard range', response.text)
 
 
 if __name__ == '__main__':

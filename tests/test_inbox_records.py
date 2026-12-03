@@ -186,5 +186,38 @@ class InboxRecordTests(unittest.TestCase):
         self.assertEqual(self.fake.get_list.call_count, 0, 'No assigned chat needs no count query')
 
 
+    def test_reply_states_and_groups_narrow_the_rows_and_every_count(self):
+        self.enterContext(patch('relay_core.chat_conditions.frappe', self.fake))
+        self.enterContext(patch('relay_core.business_groups.frappe', self.fake))
+        self.enterContext(patch('relay_core.business_groups.configuration', return_value=['customer_group']))
+        self.fake.get_all.side_effect = lambda doctype, **kwargs: ['Open', 'Waiting'] if doctype == 'Relay Ticket Status' else []
+        needed = inbox_records.scope_filters(reply='needed')[0].get_sql(quote_char='`')
+        self.assertEqual(needed, "`last_message` IN (SELECT `name` FROM `tabRelay Message` WHERE `direction`='Incoming')")
+        waiting = inbox_records.scope_filters(reply='waiting')[0].get_sql(quote_char='`')
+        self.assertIn("`direction`='Outgoing'", waiting)
+        self.assertIn("`tabRelay Ticket`.`business_doctype`=`tabRelay Chat`.`business_doctype`", waiting)
+        self.assertIn("`ticket_status` IN ('Open','Waiting')", waiting)
+        self.assertIn("`tabRelay Ticket Message`.`idx`=1", waiting, 'A chat without a record has the ticket of its first message')
+        self.assertIn("`ai_disabled`=1", waiting, 'Episodes AI still owns do not make a chat wait')
+        group = inbox_records.scope_filters(business_type='Customer', group='Retail')
+        self.assertEqual(group[0], [CHAT, 'business_doctype', '=', 'Customer'])
+        self.assertEqual(group[1].get_sql(quote_char='`'), "`business_name` IN (SELECT `name` FROM `tabCustomer` WHERE `customer_group`='Retail')")
+        unset = inbox_records.scope_filters(business_type='Customer', group='')[1].get_sql(quote_char='`')
+        self.assertIn("`customer_group` IS NULL OR `customer_group`=''", unset)
+        for bad in (dict(reply='later'), dict(group='Retail'), dict(business_type='none', group='Retail'),
+                    dict(business_type='Customer', group='x' * 141)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                inbox_records.scope_filters(**bad)
+        self.chats = []
+        inbox_records.page(reply='needed', business_type='Customer', group='Retail')
+        self.assertEqual(len(self.chat_call().kwargs['filters']), 3)
+        self.fake.get_list.reset_mock()
+        with patch.object(inbox_records, 'assigned_count', return_value=0) as assigned:
+            inbox_records.counts(None, 'Customer', reply='waiting', group='Retail')
+        assigned.assert_called_once_with(None, 'Customer', None, reply='waiting', group='Retail')
+        for call in [call for call in self.fake.get_list.call_args_list if call.args[0] == CHAT]:
+            self.assertIn("`direction`='Outgoing'", call.kwargs['filters'][1].get_sql(quote_char='`'))
+
+
 if __name__ == '__main__':
     unittest.main()

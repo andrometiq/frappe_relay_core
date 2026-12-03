@@ -171,6 +171,16 @@ class DirectoryQueryTests(unittest.TestCase):
         self.assertEqual(page.call_args_list[0].kwargs['limit'], '60')
         self.assertNotIn('limit', page.call_args_list[1].kwargs)
 
+    def test_reply_and_group_filter_business_rows_only(self):
+        with patch.object(inbox, 'require_access'), patch.object(inbox, 'chosen_contacts', return_value=None), \
+                patch('relay_core.inbox_records.page', return_value={'items': []}) as page:
+            inbox.directory(rows='business', reply='needed')
+            for bad in (dict(reply='needed'), dict(group='Retail'), dict(group='')):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    inbox.directory(**bad)
+        self.assertEqual((page.call_args.kwargs['reply'], page.call_args.kwargs['group']), ('needed', None))
+        self.assertEqual(page.call_count, 1)
+
     def test_business_filter_keeps_chats_of_one_type_record_or_none(self):
         self.fake.get_all.return_value = ['Customer', 'Supplier']
         with patch.object(inbox, 'require_access'), patch.object(inbox, 'directory_items', return_value=[]), \

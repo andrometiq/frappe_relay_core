@@ -35,3 +35,60 @@ test('the second press of a double-click on the mask does not close the ticket',
   assert.match(dialog, /addEventListener\('mousedown', keepOpenOnDoubleClick, true\)/)
   assert.match(dialog, /removeEventListener\('mousedown', keepOpenOnDoubleClick, true\)/)
 })
+
+test('every range, people, group and message number is a link to its filtered list or chat', () => {
+  const dashboard = read('tickets/TicketDashboard.vue')
+  assert.match(dashboard, /v-for="kpi in rangeKpis"[^>]*class="ticket-kpi" :href="ticketFilterRoute\(kpi\.filters\)"/)
+  assert.match(dashboard, /'Open tickets by ticket type'/)
+  assert.match(dashboard, /filters: \{ state: 'Open', ticket_type: row\.key \}/)
+  const people = read('tickets/dashboard/DashboardPeople.vue')
+  for (const value of ['row.open', 'row.overdue', 'row.resolved', 'duration(row.resolution_avg)', 'duration(row.first_response.avg)']) {
+    assert.match(people, new RegExp(`<a :href="row\\.routes\\.\\w+"[^>]*>\\{\\{ ${value.replace(/[.()]/g, '\\$&')} \\}\\}</a>`), value)
+  }
+  assert.match(people, /@click="emit\('open', row\.oldest_open\)"/)
+  const groups = read('tickets/dashboard/DashboardGroups.vue')
+  for (const value of ['group.open', 'group.created', 'row.open', 'row.created']) {
+    assert.match(groups, new RegExp(`<a :href="routes\\([^"]*\\)\\.\\w+"[^>]*>\\{\\{ ${value.replace('.', '\\.')} \\}\\}`), value)
+  }
+  assert.match(groups, /v-for="kind in row\.types"[^>]*:href="routes\(group, row, kind\)\.open"/)
+  const messages = read('tickets/dashboard/DashboardMessages.vue')
+  assert.match(messages, /class="dashboard-tile" :href="tile\.route"/)
+  assert.match(messages, /<a :href="link\.route"[^>]*>\{\{ row\.counts\[link\.key\] \}\}<\/a>/)
+  assert.match(messages, /class="dashboard-chat" :href="chatRoute\(chat\)"/)
+})
+
+test('the range control offers today, 7 days, 30 days and custom dates', async () => {
+  const { RANGE_OPTIONS } = await import('../src/services/ticketDashboard.js')
+  assert.deepEqual(RANGE_OPTIONS.map(([value]) => value), ['today', '7d', '30d', 'custom'])
+  const dashboard = read('tickets/TicketDashboard.vue')
+  assert.match(dashboard, /v-for="\[value, label\] in RANGE_OPTIONS"[^>]*:aria-pressed="range\.period === value"/)
+  assert.equal((dashboard.match(/type="date"/g) || []).length, 2)
+})
+
+test('the phone layout stacks every table into cards without a fixed width', () => {
+  for (const file of ['tickets/dashboard/DashboardPeople.vue', 'tickets/dashboard/DashboardMessages.vue']) {
+    const source = read(file)
+    assert.match(source, /@media \(max-width: 900px\)[\s\S]*\.dashboard-table thead \{ display: none; \}[\s\S]*\.dashboard-table tr \{ display: grid;/, file)
+    assert.doesNotMatch(source, /(^|[^-])width: \d{3,}px|min-width: \d{3,}px/m, file)
+  }
+  assert.match(read('tickets/TicketDashboard.vue'), /@media \(max-width: 900px\)[\s\S]*grid-template-areas: 'range' 'kpis' 'rangekpis'/)
+})
+
+test('dashboard routes land on the counted rows', async () => {
+  const { chatRoute, duration, groupRoutes, inboxRoute, messageLinks, personRoutes } = await import('../src/services/ticketDashboard.js')
+  const { ticketFiltersFromRoute } = await import('../src/services/ticketSettings.js')
+  const range = { start: '2026-11-27 00:00:00', end: '2026-12-04 00:00:00', overdue_before: '2026-12-01 12:00:00' }
+  const routes = personRoutes({ user: '' }, range)
+  assert.deepEqual(ticketFiltersFromRoute(routes.overdue), { query: '', ticket_status: '', mine: 0, state: 'Open', assigned_to: '', created_before: range.overdue_before })
+  assert.deepEqual(ticketFiltersFromRoute(routes.resolved), { query: '', ticket_status: '', mine: 0, assigned_to: '', resolved_after: range.start, resolved_before: range.end })
+  const group = groupRoutes(range, 'Customer', '', 'Complaint')
+  assert.deepEqual(ticketFiltersFromRoute(group.open), { query: '', ticket_status: '', mine: 0, state: 'Open', business_type: 'Customer', group: '', ticket_type: 'Complaint' })
+  assert.equal(ticketFiltersFromRoute(groupRoutes(range, '').open).unlinked, '1', 'Not linked is the unlinked list')
+  assert.equal(inboxRoute({ reply: 'needed', businessType: '', group: undefined }), '#/messages?reply=needed&business_type=none')
+  assert.deepEqual(messageLinks({ businessType: 'Customer', group: 'Retail' }).map(link => link.route), [
+    '#/messages?reply=needed&business_type=Customer&group=Retail', '#/messages?reply=waiting&business_type=Customer&group=Retail',
+    '#/messages?tab=unread&business_type=Customer&group=Retail', '#/messages?tab=unread&business_type=Customer&group=Retail'])
+  assert.equal(chatRoute({ kind: 'contact', contact: 'RELAY-CON-1' }), '#/messages?contact=RELAY-CON-1')
+  assert.equal(chatRoute({ kind: 'business', doctype: 'Customer', record: 'C 1' }), '#/messages?business_doctype=Customer&business_name=C+1')
+  assert.deepEqual([duration(null), duration(30), duration(1500), duration(5400), duration(172800)], ['—', '1 min', '25 min', '1.5 h', '2 d'])
+})

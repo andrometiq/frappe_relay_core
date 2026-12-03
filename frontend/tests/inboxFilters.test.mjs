@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EMPTY_FILTERS, NO_RECORD, TABS, VIEWS, channelOptions, filterChips, filterParams, listParams, loadFilters, saveFilters, storageKey, withoutFilter, withoutFilters } from '../src/services/inboxFilters.js'
+import { EMPTY_FILTERS, NO_RECORD, TABS, VIEWS, channelOptions, filterChips, filterParams, listParams, loadFilters, replyParams, routeFilters, saveFilters, storageKey, withoutFilter, withoutFilters } from '../src/services/inboxFilters.js'
 
 const CHANNELS = [
   { name: 'WA-1', label: 'Sales line', address: '+91 1', medium: 'WhatsApp' },
@@ -31,7 +31,8 @@ test('each sidebar view adds its server filter; Not linked replaces a chosen rec
 
 test('filters persist per user and survive a blocked or damaged store', () => {
   const storage = memory()
-  const filters = { tab: 'unread', view: 'starred', channels: ['WA-2'], businessType: 'Customer', businessName: 'CUST-1', businessLabel: 'Acme' }
+  const filters = { tab: 'unread', view: 'starred', channels: ['WA-2'], businessType: 'Customer', businessName: 'CUST-1', businessLabel: 'Acme',
+    reply: 'waiting', group: { type: 'Customer', value: 'Retail' } }
   saveFilters(storage, 'ann@x', filters)
   assert.deepEqual(loadFilters(storage, 'ann@x'), filters)
   assert.deepEqual(loadFilters(storage, 'bob@x'), EMPTY_FILTERS, 'Another user starts with no filters')
@@ -69,6 +70,38 @@ test('active filters show as removable chips', () => {
   assert.deepEqual(filterChips({ ...EMPTY_FILTERS, businessType: NO_RECORD }, CHANNELS), [{ key: 'business', label: 'No business record' }])
   assert.deepEqual(filterChips(EMPTY_FILTERS, CHANNELS), [])
   assert.deepEqual(withoutFilter(filters, 'channels'), { ...filters, channels: [] })
-  assert.deepEqual(withoutFilter(filters, 'business'), { ...filters, businessType: '', businessName: '', businessLabel: '' })
+  assert.deepEqual(withoutFilter(filters, 'business'), { ...filters, businessType: '', businessName: '', businessLabel: '', group: null })
   assert.deepEqual(withoutFilters(filters), { ...EMPTY_FILTERS, tab: 'unread', view: 'mine' })
+})
+
+test('reply state and group reach the chat list and counts, not the record browser', () => {
+  const filters = { ...EMPTY_FILTERS, businessType: 'Customer', reply: 'needed', group: { type: 'Customer', value: '' } }
+  assert.deepEqual(filterParams(filters, []), { business_type: 'Customer' })
+  assert.deepEqual(replyParams(filters), { reply: 'needed', group: '' }, 'An empty group is the records without a value')
+  assert.deepEqual(listParams(filters, [], 'all'), { business_type: 'Customer', reply: 'needed', group: '' })
+  assert.deepEqual(listParams(filters, [], 'unlinked'), { business_type: NO_RECORD, reply: 'needed' }, 'Not linked has no group')
+  assert.deepEqual(replyParams({ ...filters, businessType: 'Supplier' }), { reply: 'needed' }, 'Another business type drops the group')
+  assert.deepEqual(replyParams({ ...filters, reply: 'later' }), { group: '' })
+})
+
+test('reply and group chips name the filter and remove only it', () => {
+  const filters = { ...EMPTY_FILTERS, businessType: 'Customer', reply: 'waiting', group: { type: 'Customer', value: 'Retail' } }
+  assert.deepEqual(filterChips(filters, []), [{ key: 'business', label: 'Any Customer' }, { key: 'group', label: 'Group: Retail' },
+    { key: 'reply', label: 'Waiting on customer' }])
+  assert.deepEqual(filterChips({ ...filters, reply: 'needed', group: { type: 'Customer', value: '' } }, []).slice(1).map(chip => chip.label), ['Group: Not set', 'Needs reply'])
+  assert.deepEqual(withoutFilter(filters, 'reply'), { ...filters, reply: '' })
+  assert.deepEqual(withoutFilter(filters, 'group'), { ...filters, group: null })
+  assert.deepEqual(withoutFilter(filters, 'business'), { ...filters, businessType: '', businessName: '', businessLabel: '', group: null })
+})
+
+test('a dashboard link puts its filters on the inbox and leaves the hash', () => {
+  assert.equal(routeFilters('#/messages'), null)
+  assert.equal(routeFilters('#/messages?contact=RELAY-CON-1'), null, 'A chat link is not a filter link')
+  const routed = routeFilters('#/messages?reply=needed&business_type=Customer&group=Retail&contact=RELAY-CON-1')
+  assert.deepEqual(routed, { tab: 'all', hash: '#/messages?contact=RELAY-CON-1', filters: { tab: 'all', view: 'all', businessType: 'Customer',
+    businessName: '', businessLabel: '', reply: 'needed', group: { type: 'Customer', value: 'Retail' } } })
+  const unread = routeFilters('#/messages?tab=unread&business_type=none&group=x')
+  assert.deepEqual([unread.tab, unread.filters.businessType, unread.filters.group, unread.hash], ['unread', NO_RECORD, null, '#/messages'])
+  assert.equal(routeFilters('#/messages?reply=later&tab=bad').filters.reply, '')
+  assert.equal(routeFilters('#/messages?reply=later&tab=bad').tab, 'all')
 })

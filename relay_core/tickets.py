@@ -1019,12 +1019,16 @@ def mentioned_tickets():
 @frappe.whitelist(methods=['GET'])
 def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=None, ticket_type=None,
               exclude_assignees=None, business_type=None, state=None, assigned=None, unlinked=None,
-              resolved_today=None, mentioned=None, contact=None, limit=30, with_total=0):
+              resolved_today=None, mentioned=None, contact=None, limit=30, with_total=0, group=None,
+              created_after=None, created_before=None, resolved_after=None, resolved_before=None):
     """Newest tickets first, `limit` (at most 200) per page; `after` continues below the given ticket.
 
     Every word of `query` is in the subject or the brief. `ticket_status` is one status or a JSON list of them.
     `state` limits to statuses of that type unless `ticket_status` is given; `resolved_today` is
     tickets closed today; `mentioned` is tickets that mention the user; `contact` is the tickets of that Relay Contact.
+    `group` keeps the records of `business_type` whose first grouping field has that value ('' is not set).
+    `created_after`/`created_before` bound the creation time; `resolved_after` and `resolved_before` keep the tickets
+    resolved in that time, as resolved_between finds them.
     `with_total` adds `total`, the tickets that match the filters on every page."""
     require_access()
     if not isinstance(query, str) or len(query) > 80:
@@ -1040,6 +1044,9 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     if frappe.utils.cint(resolved_today):
         state = 'Closed'
         filters['name'] = ['in', _resolved_today() or ['']]
+    resolved = resolved_window(resolved_after, resolved_before)
+    if resolved is not None:
+        state = 'Closed'
     if state and not ticket_status:
         filters['ticket_status'] = ['in', _status_names(state) or ['']]
     if ticket_status:
@@ -1047,6 +1054,7 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     words = query.split()[:8]
     groups = [[['subject', 'like', pattern], 'or', ['brief', 'like', pattern]]
               for pattern in ('%' + word.replace('%', '\\%').replace('_', '\\_') + '%' for word in words)]
+    groups += creation_window(created_after, created_before)
     for field, value in (('assigned_to', assigned_to), ('ticket_type', ticket_type)):
         if value is not None:
             if not isinstance(value, str) or len(value) > 140:
@@ -1069,6 +1077,10 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     scopes = [mentioned_tickets()] if frappe.utils.cint(mentioned) else []
     if contact:
         scopes.append(contact_tickets(contact))
+    if resolved is not None:
+        scopes.append(resolved_between(*resolved))
+    if group is not None:
+        scopes.append(group_tickets(business_type, group))
     for scope in scopes:
         names = set(scope)
         if 'name' in filters:
@@ -1105,6 +1117,41 @@ def status_filter(value):
     return ['in', statuses]
 
 
+def filter_time(value):
+    """A datetime filter value: at most 32 characters that Frappe reads as a datetime."""
+    try:
+        if not isinstance(value, str) or len(value) > 32:
+            raise ValueError
+        return frappe.utils.get_datetime(value)
+    except (TypeError, ValueError):
+        frappe.throw('Invalid ticket filter')
+
+
+def creation_window(after=None, before=None):
+    """Filter groups for `creation >= after` and `creation < before`."""
+    return ([['creation', '>=', filter_time(after)]] if after else []) + ([['creation', '<', filter_time(before)]] if before else [])
+
+
+def resolved_window(after=None, before=None):
+    """The (start, end) of a resolved filter, or None; both ends are required."""
+    if not after and not before:
+        return None
+    if not (after and before):
+        frappe.throw('Invalid ticket filter')
+    return filter_time(after), filter_time(before)
+
+
+def group_tickets(business_type, group):
+    """Tickets of the `business_type` records whose first grouping field is `group`, as the dashboard counts them."""
+    if not business_type or business_type == 'none':
+        frappe.throw('Choose a business type for the group')
+    from relay_core.business_groups import group_records
+    records = group_records(business_type, group)
+    ticket = frappe.qb.DocType('Relay Ticket')
+    return (frappe.qb.from_(ticket).select(ticket.name).where(ticket.business_doctype == business_type)
+            .where(ticket.business_name.isin(records)).run(pluck=True))
+
+
 def contact_tickets(contact):
     """Tickets whose first linked message is the contact's: the `contact` that read() shows."""
     validate_reference(contact, 'CON')
@@ -1139,8 +1186,8 @@ def dashboard():
     require_access()
     open_statuses = _status_names('Open')
     groups = frappe.get_list('Relay Ticket', filters=staff_filters({}), fields=['ticket_status', 'assigned_to', 'business_doctype',
-                             {'COUNT': 'name', 'as': 'tickets'}],
-                             group_by='ticket_status, assigned_to, business_doctype', order_by='',
+                             'ticket_type', {'COUNT': 'name', 'as': 'tickets'}],
+                             group_by='ticket_status, assigned_to, business_doctype, ticket_type', order_by='',
                              limit_page_length=0)
     open_groups = [row for row in groups if row.ticket_status in open_statuses]
     resolved = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', _status_names('Closed') or ['']],
@@ -1166,25 +1213,44 @@ def dashboard():
         'statuses': _counted(groups, 'ticket_status'),
         'assignees': _counted(open_groups, 'assigned_to'),
         'business_types': _counted(open_groups, 'business_doctype'),
+        'ticket_types': _counted(open_groups, 'ticket_type'),
         'recent': recent,
     }
 
 
 def _resolved_today():
-    """Tickets moved from an open to a closed status today, read from the ticket's change history.
+    """Tickets moved from an open to a closed status today; the caller keeps only tickets that are still closed."""
+    today = frappe.utils.get_datetime(frappe.utils.today())
+    return sorted(resolved_between(today, frappe.utils.add_days(today, 1)))
 
-    A later edit of a ticket closed earlier does not count. The caller keeps only tickets that are still closed."""
+
+def resolved_between(start, end):
+    """{ticket: closed at} of the tickets in a Closed status whose latest open-to-closed change is in [start, end), read
+    from the ticket's change history. A ticket created closed in the range is closed at its creation.
+
+    Closing a ticket updates `modified`, so only tickets modified since `start` are candidates, and Version is read by
+    their names. A later edit of a ticket closed earlier does not count."""
     closed = set(_status_names('Closed'))
-    today = frappe.utils.today()
-    names = set(frappe.get_all('Relay Ticket', filters={'creation': ['>=', today], 'ticket_status': ['in', list(closed) or ['']]},
-                               pluck='name'))
-    versions = frappe.get_all('Version', filters={'ref_doctype': 'Relay Ticket', 'creation': ['>=', today],
-                              'data': ['like', '%"ticket_status"%']}, fields=['docname', 'data'])
+    candidates = {row.name: row.creation for row in frappe.get_all(
+        'Relay Ticket', filters={'ticket_status': ['in', list(closed) or ['']], 'modified': ['>=', start]},
+        fields=['name', 'creation'], limit_page_length=0)}
+    if not candidates:
+        return {}
+    versions = frappe.get_all('Version', filters=[['ref_doctype', '=', 'Relay Ticket'], ['docname', 'in', list(candidates)],
+                              ['creation', '>=', start], ['data', 'like', '%"ticket_status"%']],
+                              fields=['docname', 'data', 'creation'], order_by='creation asc', limit_page_length=0)
+    latest = {}
     for version in versions:
         for field, old, new in frappe.parse_json(version.data).get('changed') or []:
             if field == 'ticket_status' and new in closed and old not in closed:
-                names.add(version.docname)
-    return sorted(names)
+                latest[version.docname] = version.creation
+    start, end = frappe.utils.get_datetime(start), frappe.utils.get_datetime(end)
+    found = {}
+    for name, created in candidates.items():
+        closed_at = latest.get(name) or created
+        if start <= frappe.utils.get_datetime(closed_at) < end:
+            found[name] = closed_at
+    return found
 
 
 def _counted(rows, field):

@@ -21,7 +21,7 @@ import InboxRowActions from './InboxRowActions.vue'
 import { useChatFolders } from '../../composables/useChatFolders'
 import { folderLabel } from '../../services/chatFolders'
 import { hasManyNumbers } from '../../services/whatsappNumbers'
-import { TABS, VIEWS, channelOptions, filterChips, filterParams, listParams, loadFilters, saveFilters, withoutFilter, withoutFilters } from '../../services/inboxFilters'
+import { TABS, VIEWS, channelOptions, filterChips, filterParams, listParams, loadFilters, replyParams, routeFilters, saveFilters, withoutFilter, withoutFilters } from '../../services/inboxFilters'
 const props = defineProps({ selected: String, businessName: String, businessType: String, busy: Boolean })
 const PAGE_SIZE = 60, APPEND_SLICE = 3
 const emit = defineEmits(['select', 'business', 'start', 'navigate'])
@@ -37,7 +37,9 @@ const manyNumbers = computed(() => hasManyNumbers(capabilities.value))
 const user = globalThis.frappe?.session?.user, storage = globalThis.localStorage
 const filters = ref(loadFilters(storage, user))
 const options = computed(() => channelOptions(capabilities.value, medium.value))
-const params = computed(() => filterParams(filters.value, options.value))
+// The record browser takes the business and channel filters; the chat rows and counts also take the reply state and group.
+const browseParams = computed(() => filterParams(filters.value, options.value))
+const params = computed(() => ({ ...browseParams.value, ...replyParams(filters.value) }))
 const activeFilters = computed(() => filterChips(filters.value, options.value))
 // Each readable business record is one row; chats that no readable record covers stay contact rows.
 const { counts } = useQueueCounts(medium, computed(() => ({ ...params.value, ...INBOX_ROWS })))
@@ -57,6 +59,18 @@ watch([view, folder], ([value]) => {
   if (mode.value === 'business') mode.value = filters.value.tab
 })
 watch(filters, value => saveFilters(storage, user, value))
+// A dashboard link names its filters in the hash; they replace the saved ones on the All chats view and leave the hash.
+function readRouteFilters() {
+  const routed = routeFilters(globalThis.location?.hash || '')
+  if (!routed) return
+  history.replaceState(null, '', routed.hash)
+  folder.value = ''; view.value = 'all'
+  filters.value = { ...filters.value, ...routed.filters }
+  mode.value = routed.tab
+}
+readRouteFilters()
+onMounted(() => globalThis.addEventListener?.('hashchange', readRouteFilters))
+onBeforeUnmount(() => globalThis.removeEventListener?.('hashchange', readRouteFilters))
 function browse() { mode.value = 'business' }
 let generation = 0, searchTimer
 function directoryPage(cursor) {
@@ -230,7 +244,7 @@ useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads',
       <span v-for="item in activeFilters" :key="item.key" class="inbox-filter-chip">{{ item.label }}<button type="button" :aria-label="'Remove filter ' + item.label" @click="filters = withoutFilter(filters, item.key)"><FeatherIcon name="x" :size="12" /></button></span>
     </div>
     <InboxFilterPanel v-model="filters" v-model:open="filtersOpen" v-model:medium="medium" :mediums="manyMediums ? chips : []" :anchor="isMobile ? mobileFilterButton : filterButton" :options="options" @browse="browse" />
-    <BusinessDirectory v-if="groupingView" :filters="{ ...params, medium: medium === 'all' ? undefined : medium }" :selected="businessName" :selected-doctype="businessType" :busy="busy" @navigate="emit('navigate')" @select="(doctype, record) => emit('business', doctype, record)" @chat="name => emit('select', name)" />
+    <BusinessDirectory v-if="groupingView" :filters="{ ...browseParams, medium: medium === 'all' ? undefined : medium }" :selected="businessName" :selected-doctype="businessType" :busy="busy" @navigate="emit('navigate')" @select="(doctype, record) => emit('business', doctype, record)" @chat="name => emit('select', name)" />
     <template v-else>
       <div v-if="error" class="px-4 py-3"><ErrorMessage :message="error" /><Button label="Retry" @click="load()" /></div>
       <div ref="rowList" class="directory-rows" :aria-busy="loading" @scroll.passive="onScroll">
