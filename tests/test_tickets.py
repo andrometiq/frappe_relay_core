@@ -458,7 +458,7 @@ class TicketTests(unittest.TestCase):
         self.module.group_tickets = Mock(return_value=['TKT-00003'])
         with patch('relay_core.business_inbox.check_type'), patch('relay_core.business_groups.ticket_values', return_value=[]):
             self.module.directory(state='Open', business_type='Customer', group='Retail')
-        self.module.group_tickets.assert_called_once_with('Customer', 'Retail')
+        self.module.group_tickets.assert_called_once_with('Customer', 'Retail', ['in', ['Open', 'Started']], None, None)
         self.assertEqual(listed(self.f.get_list.call_args), {'business_doctype': 'Customer', 'ticket_status': ['in', ['Open', 'Started']],
                                                              'name': ['in', ['TKT-00003']]})
         self.module.group_tickets = self.group_tickets
@@ -468,6 +468,22 @@ class TicketTests(unittest.TestCase):
         with patch('relay_core.business_inbox.check_type'), patch('relay_core.business_groups.group_records',
                                                                     side_effect=ValueError('Invalid group or search value')):
             with self.assertRaises(ValueError): self.module.directory(business_type='Customer', group='x' * 141)
+
+    def test_group_tickets_read_only_the_status_and_creation_window_of_the_list(self):
+        from frappe.query_builder.utils import get_query_builder
+        self.f.qb = get_query_builder('mariadb')
+        self.f.utils = types.SimpleNamespace(get_datetime=str)
+        records = self.f.qb.from_('tabCustomer').select('name').where(self.f.qb.Field('customer_group') == 'Retail')
+        ran = []
+        with patch('relay_core.business_groups.group_records', return_value=records), \
+                patch.object(type(records), 'run', lambda query, **kwargs: ran.append(query.get_sql(quote_char='`')) or ['TKT-00003'], create=True):
+            self.assertEqual(self.module.group_tickets('Customer', 'Retail', ['in', ['Open', 'Started']],
+                                                       '2026-10-01 00:00:00', '2026-10-08 00:00:00'), ['TKT-00003'])
+            self.module.group_tickets('Customer', 'Retail', 'Closed')
+        self.assertIn("`ticket_status` IN ('Open','Started')", ran[0])
+        self.assertIn("`creation`>='2026-10-01 00:00:00' AND `creation`<'2026-10-08 00:00:00'", ran[0])
+        self.assertIn("`ticket_status`='Closed'", ran[1])
+        self.assertNotIn('`creation`', ran[1])
 
     def test_linked_drafts_recheck_document_and_scope_without_accounting_fields(self):
         self.doc.name = 'TKT-00001'

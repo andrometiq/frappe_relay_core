@@ -20,8 +20,8 @@ def needs_reply():
 
 
 def waiting():
-    """The chat's last message is outgoing and it has an open staff ticket: its record's ticket, or for a chat without a
-    record a ticket without a record whose first message is from that contact."""
+    """The chat's last message is outgoing and it has an open staff ticket that the user reads: its record's ticket, or
+    for a chat without a record a ticket without a record whose first message is from that contact."""
     chat, ticket = frappe.qb.DocType(CHAT), frappe.qb.DocType('Relay Ticket')
     link, message = frappe.qb.DocType('Relay Ticket Message'), frappe.qb.DocType('Relay Message')
     record = ExistsCriterion(open_tickets(ticket.name).where(ticket.business_doctype == chat.business_doctype)
@@ -34,11 +34,14 @@ def waiting():
 
 
 def open_tickets(column):
-    """`column` of the staff tickets in an Open status; AI-owned episodes, which STAFF_TICKETS hides, are left out."""
+    """`column` of the staff tickets in an Open status that the user may read; AI-owned episodes, which STAFF_TICKETS
+    hides, are left out."""
     ticket = frappe.qb.DocType('Relay Ticket')
     statuses = frappe.get_all('Relay Ticket Status', filters={'state': 'Open'}, pluck='name') or ['']
+    readable = frappe.qb.get_query('Relay Ticket', fields=['name'], ignore_permissions=False, order_by='')
     return (frappe.qb.from_(ticket).select(column).where(ticket.ticket_status.isin(statuses))
-            .where((ticket.ai_disabled == 1) | (Coalesce(ticket.active_scope_key, '') == '')))
+            .where((ticket.ai_disabled == 1) | (Coalesce(ticket.active_scope_key, '') == ''))
+            .where(ticket.name.isin(readable)))
 
 
 def reply_condition(reply):

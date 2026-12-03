@@ -33,7 +33,7 @@ const rows = computed(() => props.people.map(person => ({ ...person, label: pers
           <td data-label="Resolved"><a :href="row.routes.resolved" :aria-label="`${row.resolved} tickets resolved by ${row.label}`">{{ row.resolved }}</a></td>
           <td data-label="Avg resolution"><a :href="row.routes.resolved" :aria-label="`Average resolution ${duration(row.resolution_avg)}`">{{ duration(row.resolution_avg) }}</a></td>
           <td data-label="First response">
-            <a :href="row.routes.open" :aria-label="`Average first response ${duration(row.first_response.avg)}`">{{ duration(row.first_response.avg) }}</a>
+            <span>{{ duration(row.first_response.avg) }}</span>
             <small v-if="row.first_response.waiting" class="dashboard-muted"> · {{ row.first_response.waiting }} waiting</small>
           </td>
         </tr>

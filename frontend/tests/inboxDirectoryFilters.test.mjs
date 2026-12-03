@@ -56,3 +56,26 @@ test('saved filters, tab and sidebar view drive the list and counts, and every c
   assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'unread', query: '', medium: 'WhatsApp', channels: '["WA-2"]', starred: '1', limit: '60' })
   assert.deepEqual(JSON.parse(store.get(storageKey('ann@example.invalid'))), { tab: 'unread', view: 'starred', channels: ['WA-2', 'TG-9'], businessType: '', businessName: '', businessLabel: '', reply: '', group: null })
 })
+
+test('a dashboard link shows the chats it counted: every channel and medium, no search, its own filters', { timeout: 3000 }, async t => {
+  const store = new Map(), requests = []
+  const original = { fetch: globalThis.fetch, window: globalThis.window, frappe: globalThis.frappe, localStorage: globalThis.localStorage, location: globalThis.location, history: globalThis.history }
+  globalThis.window = { frappe: { csrf_token: 'local-fixture' } }
+  globalThis.frappe = { session: { user: 'ann@example.invalid' } }
+  globalThis.localStorage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) }
+  globalThis.location = { hash: '#/messages?reply=needed&business_type=Customer' }
+  globalThis.history = { replaceState: (data, title, hash) => { globalThis.location.hash = hash } }
+  store.set(storageKey('ann@example.invalid'), JSON.stringify({ tab: 'read', view: 'mine', channels: ['WA-2'], businessType: 'Supplier', businessName: 'SUP-1' }))
+  globalThis.fetch = async url => { requests.push(Object.fromEntries(new URL(url, 'http://local').searchParams)); return Response.json({ message: { items: [], next: null } }) }
+  const scope = effectScope()
+  t.after(() => { scope.stop(); Object.assign(globalThis, original) })
+  let mount, counted
+  scope.run(() => make(() => ({}), () => () => {}, () => ref(capabilities), fn => mount = fn, () => {}, computed, ref, watch, coreApi, () => {}, mediumOptions,
+    (medium, params) => { counted = [medium, params]; return { counts: ref({}) } }, defaultMedium, () => ref(false), mergeChangedRows, mergeFirstPage, newestActivity, listRefresh, heldRefresh,
+    () => ({ folders: ref([]), changes: ref(0), moved: ref(null), move: async () => {} }),
+    () => false, { rows: 'business' }, TABS, channelOptions, filterChips, filterParams, loadFilters, saveFilters, withoutFilter, withoutFilters, VIEWS, listParams, nextTick, { get() {}, set() {}, scroll() {} }, canLinkRow, replyParams, routeFilters))
+  await mount(); await settle()
+  assert.equal(globalThis.location.hash, '#/messages')
+  assert.deepEqual(requests.at(-1), { rows: 'business', mode: 'all', query: '', business_type: 'Customer', reply: 'needed', limit: '60' })
+  assert.deepEqual([counted[0].value, counted[1].value], ['all', { business_type: 'Customer', reply: 'needed', rows: 'business' }], 'The counts drop the saved channel and medium too')
+})

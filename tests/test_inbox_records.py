@@ -1,7 +1,7 @@
 """Inbox rows by business record from Relay Chat: one permission-checked list query, plain search and a stable cursor."""
 import datetime
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import frappe.utils
 from frappe import _dict
@@ -191,6 +191,9 @@ class InboxRecordTests(unittest.TestCase):
         self.enterContext(patch('relay_core.business_groups.frappe', self.fake))
         self.enterContext(patch('relay_core.business_groups.configuration', return_value=['customer_group']))
         self.fake.get_all.side_effect = lambda doctype, **kwargs: ['Open', 'Waiting'] if doctype == 'Relay Ticket Status' else []
+        readable = get_query_builder('mariadb').DocType('Relay Ticket')
+        self.fake.qb.get_query = Mock(return_value=get_query_builder('mariadb').from_(readable).select(readable.name)
+                                      .where(readable.assigned_to == 'reader@example.invalid'))
         needed = inbox_records.scope_filters(reply='needed')[0].get_sql(quote_char='`')
         self.assertEqual(needed, "`last_message` IN (SELECT `name` FROM `tabRelay Message` WHERE `direction`='Incoming')")
         waiting = inbox_records.scope_filters(reply='waiting')[0].get_sql(quote_char='`')
@@ -199,6 +202,8 @@ class InboxRecordTests(unittest.TestCase):
         self.assertIn("`ticket_status` IN ('Open','Waiting')", waiting)
         self.assertIn("`tabRelay Ticket Message`.`idx`=1", waiting, 'A chat without a record has the ticket of its first message')
         self.assertIn("`ai_disabled`=1", waiting, 'Episodes AI still owns do not make a chat wait')
+        self.assertEqual(waiting.count("`assigned_to`='reader@example.invalid'"), 2, 'Only tickets the user reads make a chat wait')
+        self.fake.qb.get_query.assert_called_with('Relay Ticket', fields=['name'], ignore_permissions=False, order_by='')
         group = inbox_records.scope_filters(business_type='Customer', group='Retail')
         self.assertEqual(group[0], [CHAT, 'business_doctype', '=', 'Customer'])
         self.assertEqual(group[1].get_sql(quote_char='`'), "`business_name` IN (SELECT `name` FROM `tabCustomer` WHERE `customer_group`='Retail')")

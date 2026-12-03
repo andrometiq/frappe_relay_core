@@ -20,7 +20,8 @@ const emit = defineEmits(['open'])
 const counts = computed(() => props.counts)
 const person = user => user ? linkedTitle('User', user, user) : 'Unassigned'
 const typeLabel = type => props.settings.types.find(row => row.name === type)?.label || type || 'No type'
-const today = new Date().toLocaleDateString('en-CA')
+// The server's date bounds a custom range; the browser's stands in until the first figures arrive.
+const today = computed(() => props.metrics?.range.today || new Date().toLocaleDateString('en-CA'))
 const kpis = computed(() => {
   const totals = counts.value.totals
   return [
@@ -38,8 +39,8 @@ const rangeKpis = computed(() => {
   return [
     { label: 'Created', value: totals.created, filters: windows.created },
     { label: 'Resolved', value: totals.resolved, filters: windows.resolved },
-    { label: 'Avg first response', value: duration(totals.first_response_avg), hint: totals.first_response_waiting + ' waiting for a first reply',
-      filters: { state: 'Open', assigned: 1 } },
+    // Tickets whose current assignment began in the range; no ticket list has that filter, so it opens none.
+    { label: 'Avg first response', value: duration(totals.first_response_avg), hint: totals.first_response_waiting + ' waiting for a first reply' },
     { label: 'Avg resolution', value: duration(totals.resolution_avg), hint: 'From creation to closed', filters: windows.resolved },
   ]
 })
@@ -61,7 +62,7 @@ const panels = computed(() => [
   { key: 'types', title: 'Open tickets by ticket type', rows: ticketTypes.value },
   { key: 'business', title: 'Open tickets by business type', rows: businessTypes.value },
 ])
-const pickPeriod = period => { range.value = period === 'custom' ? { period, start: range.value.start || today, end: range.value.end || today } : { period, start: '', end: '' } }
+const pickPeriod = period => { range.value = period === 'custom' ? { period, start: range.value.start || today.value, end: range.value.end || today.value } : { period, start: '', end: '' } }
 const pickDate = (key, value) => { range.value = { ...range.value, [key]: value } }
 </script>
 
@@ -87,9 +88,12 @@ const pickDate = (key, value) => { range.value = { ...range.value, [key]: value 
       </div>
       <LoadingRows v-if="!metrics" class="ticket-range-loading" :count="2" label="Loading range figures…" />
       <div v-else class="ticket-kpis ticket-kpis--range">
-        <a v-for="kpi in rangeKpis" :key="kpi.label" class="ticket-kpi" :href="ticketFilterRoute(kpi.filters)" :title="kpi.hint" :aria-label="`${kpi.label}: ${kpi.value}. Show these tickets`">
-          <span>{{ kpi.label }}</span><strong>{{ kpi.value }}</strong><small v-if="kpi.hint">{{ kpi.hint }}</small>
-        </a>
+        <template v-for="kpi in rangeKpis" :key="kpi.label">
+          <a v-if="kpi.filters" class="ticket-kpi" :href="ticketFilterRoute(kpi.filters)" :title="kpi.hint" :aria-label="`${kpi.label}: ${kpi.value}. Show these tickets`">
+            <span>{{ kpi.label }}</span><strong>{{ kpi.value }}</strong><small v-if="kpi.hint">{{ kpi.hint }}</small>
+          </a>
+          <div v-else class="ticket-kpi" :title="kpi.hint"><span>{{ kpi.label }}</span><strong>{{ kpi.value }}</strong><small>{{ kpi.hint }}</small></div>
+        </template>
       </div>
       <section v-for="panel in panels" :key="panel.key" :class="['workflow-card', 'ticket-panel', 'ticket-panel--' + panel.key]" :aria-label="panel.title">
         <h3>{{ panel.title }}</h3>

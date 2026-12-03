@@ -101,6 +101,23 @@ class DashboardTests(unittest.TestCase):
         opens = [row['open'] for row in rows]
         self.assertEqual(opens, sorted(opens, reverse=True))
 
+    def test_types_the_user_cannot_browse_fold_into_one_group_without_links(self):
+        rows = [Record(dt='Customer', ticket_type='', open=2, created=1), Record(dt='Supplier', ticket_type='Complaint', open=1, created=0),
+                Record(dt='Lead', ticket_type='Complaint', open=3, created=2), Record(dt='', ticket_type='', open=1, created=1)]
+        self.f.db = types.SimpleNamespace(sql=Mock(return_value=rows))
+        tickets = types.ModuleType('relay_core.tickets')
+        tickets._status_names = Mock(return_value=['Open'])
+        groups_module = types.ModuleType('relay_core.business_groups')
+        groups_module.identifier = lambda value: value
+        self.module.business_types = Mock(return_value=[('Customer', 'Customers', '')])
+        self.module.field_label = Mock(return_value='')
+        with patch.dict(sys.modules, {'relay_core.tickets': tickets, 'relay_core.business_groups': groups_module}):
+            groups = self.module.ticket_groups('SELECT name FROM `tabRelay Ticket`', {'start': 1, 'end': 2})
+        self.assertEqual([(group['business_doctype'], group['label'], group['linked'], group['open'], group['created']) for group in groups],
+                         [('Customer', 'Customers', True, 2, 1), (None, 'Other business types', False, 4, 2), ('', 'Not linked', True, 1, 1)])
+        self.assertEqual(groups[1]['types'], [{'ticket_type': 'Complaint', 'open': 4, 'created': 2}], 'One row per ticket type')
+        self.assertEqual(self.f.db.sql.call_count, 1, 'No grouping query for a type without a grouping field')
+
     def test_averages_round_and_are_null_without_samples(self):
         self.assertIsNone(self.module.average([]))
         self.assertEqual(self.module.average([1, 2]), 2)

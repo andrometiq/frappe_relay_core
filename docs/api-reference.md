@@ -289,13 +289,15 @@ gets 403.
   records whose first grouping field has that value (`''` is not set).
 - `GET relay_core.tickets.dashboard`: open-ticket counts for the sidebar and dashboard, including `ticket_types`.
 - `GET relay_core.ticket_dashboard.metrics`: `period` is `today`, `7d` (default), `30d` or `custom` with `start` and
-  `end` dates (at most 92 days, ending by today). Returns `range`, `totals` (created, resolved, average first response
-  and resolution in seconds), `people` (open, open more than 2 days, oldest, resolved and response figures per assignee),
-  `groups` (open and created tickets by business type, group and ticket type) and `messages` (chats that need a reply,
-  wait on the customer or are unread, by business type and group). Each figure equals the ticket list or inbox
-  that its filters give, under the same permissions.
+  `end` dates (at most 92 days, ending by today in system time). Returns `range` (with the system `today`), `totals`
+  (created, resolved, average first response and resolution in seconds), `people` (open, open more than 2 days, oldest,
+  resolved and response figures per assignee), `groups` (open and created tickets by business type, group and ticket
+  type) and `messages` (chats that need a reply, wait on the customer or are unread, by business type and group). Each
+  count equals the ticket list or inbox that its filters give, under the same permissions. Tickets of business types the
+  user cannot browse are one group with `linked` false and no list. First-response averages have no list.
 - `GET relay_core.inbox.directory` and `GET relay_core.queue_counts.read` with `rows='business'` take `reply`
-  (`needed`: the last message is incoming; `waiting`: it is outgoing and the chat has an open ticket) and `group`
+  (`needed`: the last message is incoming; `waiting`: it is outgoing and the chat has an open ticket that the user
+  reads) and `group`
   (with a `business_type`). Contact rows refuse both.
 - `GET relay_core.api.business_records`: `doctype` and optional `query`; returns
   up to 30 permission-filtered record names. Unconfigured DocTypes are rejected.

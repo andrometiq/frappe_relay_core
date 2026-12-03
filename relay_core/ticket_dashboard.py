@@ -12,6 +12,7 @@ MAX_DAYS = 92
 OVERDUE_HOURS = 48
 MAX_GROUPS = 30
 OLDEST_CHATS = 10
+OTHER_TYPES = 'Other business types'
 
 
 @frappe.whitelist(methods=['GET'])
@@ -27,7 +28,8 @@ def metrics(period='7d', start=None, end=None):
     responses = first_responses(permitted, values)
     groups = ticket_groups(permitted, values)
     return {
-        'range': {'period': period, 'start': str(first), 'end': str(last), 'overdue_before': str(overdue_before)},
+        'range': {'period': period, 'start': str(first), 'end': str(last), 'today': frappe.utils.today(),
+                  'overdue_before': str(overdue_before)},
         'totals': {'created': sum(group['created'] for group in groups), 'resolved': len(resolved),
                    'first_response_avg': average(reply_seconds(responses)),
                    'first_response_waiting': sum(1 for row in responses if not row.first_reply),
@@ -188,7 +190,9 @@ def field_label(doctype, field):
 def ticket_groups(permitted, values):
     """Open and created tickets by business type and ticket type, and inside each type by its first grouping field.
 
-    "Not linked" is business type ''. One statement for the types and one per type that has a grouping field."""
+    "Not linked" is business type ''. Tickets of types the user may not browse, which an assignee or watcher can still
+    read, add up in one unlinked "Other business types" group. One statement for the types and one per type that has a
+    grouping field."""
     from relay_core.business_groups import identifier
     from relay_core.tickets import _status_names
     values['open'] = tuple(_status_names('Open')) or ('',)
@@ -200,9 +204,11 @@ def ticket_groups(permitted, values):
     types = {doctype: (label, field) for doctype, label, field in business_types()}
     groups = {}
     for row in rows:
-        label, field = types.get(row.dt, ('Not linked' if not row.dt else row.dt, ''))
-        group = groups.setdefault(row.dt, {'business_doctype': row.dt, 'label': label, 'field': field,
-                                           'field_label': field_label(row.dt, field), 'open': 0, 'created': 0, 'types': [], 'rows': []})
+        linked = not row.dt or row.dt in types
+        doctype = row.dt if linked else None
+        label, field = types.get(row.dt, ('Not linked' if not row.dt else OTHER_TYPES, ''))
+        group = groups.setdefault(doctype, {'business_doctype': doctype, 'label': label, 'field': field, 'linked': linked,
+                                            'field_label': field_label(row.dt, field), 'open': 0, 'created': 0, 'types': [], 'rows': []})
         add_type(group, row)
     for doctype, group in groups.items():
         if not group['field']:
@@ -220,7 +226,12 @@ def add_type(target, row):
     open_count, created = int(row.open or 0), int(row.created or 0)
     target['open'] += open_count
     target['created'] += created
-    target['types'].append({'ticket_type': row.ticket_type, 'open': open_count, 'created': created})
+    kind = next((kind for kind in target['types'] if kind['ticket_type'] == row.ticket_type), None)
+    if kind is None:
+        kind = {'ticket_type': row.ticket_type, 'open': 0, 'created': 0}
+        target['types'].append(kind)
+    kind['open'] += open_count
+    kind['created'] += created
     target['types'].sort(key=lambda item: (-item['open'], -item['created'], item['ticket_type']))
 
 

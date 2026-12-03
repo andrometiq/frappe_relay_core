@@ -131,6 +131,8 @@ def check_ticket_links(result):
         assert person['overdue'] == directory_total(state='Open', assigned_to=user, created_before=cutoff), ('overdue', user)
         assert person['resolved'] == directory_total(assigned_to=user, **resolved), ('resolved', user)
     for group in result['groups']:
+        if not group['linked']:
+            continue
         scope = {'business_type': group['business_doctype']} if group['business_doctype'] else {'unlinked': 1}
         assert group['open'] == directory_total(state='Open', **scope), ('group open', group['business_doctype'])
         assert group['created'] == directory_total(**scope, **window), ('group created', group['business_doctype'])

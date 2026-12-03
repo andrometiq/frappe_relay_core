@@ -1080,7 +1080,7 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     if resolved is not None:
         scopes.append(resolved_between(*resolved))
     if group is not None:
-        scopes.append(group_tickets(business_type, group))
+        scopes.append(group_tickets(business_type, group, filters.get('ticket_status'), created_after, created_before))
     for scope in scopes:
         names = set(scope)
         if 'name' in filters:
@@ -1141,15 +1141,24 @@ def resolved_window(after=None, before=None):
     return filter_time(after), filter_time(before)
 
 
-def group_tickets(business_type, group):
-    """Tickets of the `business_type` records whose first grouping field is `group`, as the dashboard counts them."""
+def group_tickets(business_type, group, ticket_status=None, created_after=None, created_before=None):
+    """Tickets of the `business_type` records whose first grouping field is `group`, as the dashboard counts them, in the
+    list's `ticket_status` filter and creation window, so a group reads only the tickets the list can show."""
     if not business_type or business_type == 'none':
         frappe.throw('Choose a business type for the group')
     from relay_core.business_groups import group_records
     records = group_records(business_type, group)
     ticket = frappe.qb.DocType('Relay Ticket')
-    return (frappe.qb.from_(ticket).select(ticket.name).where(ticket.business_doctype == business_type)
-            .where(ticket.business_name.isin(records)).run(pluck=True))
+    query = (frappe.qb.from_(ticket).select(ticket.name).where(ticket.business_doctype == business_type)
+             .where(ticket.business_name.isin(records)))
+    if ticket_status:
+        query = query.where(ticket.ticket_status.isin(ticket_status[1]) if isinstance(ticket_status, list)
+                            else ticket.ticket_status == ticket_status)
+    if created_after:
+        query = query.where(ticket.creation >= filter_time(created_after))
+    if created_before:
+        query = query.where(ticket.creation < filter_time(created_before))
+    return query.run(pluck=True)
 
 
 def contact_tickets(contact):

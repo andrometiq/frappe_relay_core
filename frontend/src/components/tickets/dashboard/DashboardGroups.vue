@@ -3,7 +3,8 @@ import { ref } from 'vue'
 import { Badge } from '@relay/ui'
 import { groupRoutes } from '../../../services/ticketDashboard'
 
-// One card per business type: its groups' open and created tickets; a group opens to its ticket types.
+// One card per business type: its groups' open and created tickets; a group opens to its ticket types. Types the user
+// cannot browse come as one group that is not linked, since the ticket list refuses them.
 const props = defineProps({ groups: Array, range: Object, typeLabel: Function })
 const opened = ref(new Set())
 const key = (group, row) => group.business_doctype + '\u0000' + row.value
@@ -13,22 +14,24 @@ function toggle(group, row) {
   opened.value = next
 }
 const routes = (group, row, kind) => groupRoutes(props.range, group.business_doctype, row?.value, kind?.ticket_type)
+const tag = group => group.linked ? 'a' : 'span'
+const link = (group, list, row, ticketType) => group.linked ? routes(group, row, ticketType)[list] : undefined
 </script>
 
 <template>
   <section class="workflow-card ticket-panel dashboard-groups" aria-label="Groups">
     <h3>Groups</h3>
     <p v-if="!groups.length" class="dashboard-empty">No open or new tickets in this range.</p>
-    <article v-for="group in groups" :key="group.business_doctype" class="dashboard-group">
+    <article v-for="group in groups" :key="group.business_doctype ?? 'other'" class="dashboard-group">
       <header>
         <strong>{{ group.label }}</strong>
-        <a :href="routes(group).open" :aria-label="`${group.open} open ${group.label} tickets`">{{ group.open }} open</a>
-        <a :href="routes(group).created" :aria-label="`${group.created} ${group.label} tickets created in the range`">{{ group.created }} created</a>
+        <component :is="tag(group)" :href="link(group, 'open')" :aria-label="`${group.open} open ${group.label} tickets`">{{ group.open }} open</component>
+        <component :is="tag(group)" :href="link(group, 'created')" :aria-label="`${group.created} ${group.label} tickets created in the range`">{{ group.created }} created</component>
       </header>
       <div v-if="group.types.length" class="dashboard-chips" role="list" :aria-label="group.label + ' by ticket type'">
-        <a v-for="kind in group.types" :key="kind.ticket_type" role="listitem" :href="routes(group, undefined, kind).open" :aria-label="`${kind.open} open ${typeLabel(kind.ticket_type)} tickets`">
+        <component :is="tag(group)" v-for="kind in group.types" :key="kind.ticket_type" role="listitem" :href="link(group, 'open', undefined, kind)" :aria-label="`${kind.open} open ${typeLabel(kind.ticket_type)} tickets`">
           <Badge :label="`${typeLabel(kind.ticket_type)} · ${kind.open}`" theme="gray" />
-        </a>
+        </component>
       </div>
       <ul v-if="group.rows.length" class="dashboard-group-rows" :aria-label="group.field_label">
         <li v-for="row in group.rows" :key="row.value">

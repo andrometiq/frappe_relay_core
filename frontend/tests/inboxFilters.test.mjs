@@ -98,7 +98,7 @@ test('a dashboard link puts its filters on the inbox and leaves the hash', () =>
   assert.equal(routeFilters('#/messages'), null)
   assert.equal(routeFilters('#/messages?contact=RELAY-CON-1'), null, 'A chat link is not a filter link')
   const routed = routeFilters('#/messages?reply=needed&business_type=Customer&group=Retail&contact=RELAY-CON-1')
-  assert.deepEqual(routed, { tab: 'all', hash: '#/messages?contact=RELAY-CON-1', filters: { tab: 'all', view: 'all', businessType: 'Customer',
+  assert.deepEqual(routed, { tab: 'all', hash: '#/messages?contact=RELAY-CON-1', filters: { tab: 'all', view: 'all', channels: [], businessType: 'Customer',
     businessName: '', businessLabel: '', reply: 'needed', group: { type: 'Customer', value: 'Retail' } } })
   const unread = routeFilters('#/messages?tab=unread&business_type=none&group=x')
   assert.deepEqual([unread.tab, unread.filters.businessType, unread.filters.group, unread.hash], ['unread', NO_RECORD, null, '#/messages'])

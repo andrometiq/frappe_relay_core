@@ -38,23 +38,47 @@ test('the second press of a double-click on the mask does not close the ticket',
 
 test('every range, people, group and message number is a link to its filtered list or chat', () => {
   const dashboard = read('tickets/TicketDashboard.vue')
-  assert.match(dashboard, /v-for="kpi in rangeKpis"[^>]*class="ticket-kpi" :href="ticketFilterRoute\(kpi\.filters\)"/)
+  assert.match(dashboard, /<a v-if="kpi\.filters" class="ticket-kpi" :href="ticketFilterRoute\(kpi\.filters\)"/)
   assert.match(dashboard, /'Open tickets by ticket type'/)
   assert.match(dashboard, /filters: \{ state: 'Open', ticket_type: row\.key \}/)
   const people = read('tickets/dashboard/DashboardPeople.vue')
-  for (const value of ['row.open', 'row.overdue', 'row.resolved', 'duration(row.resolution_avg)', 'duration(row.first_response.avg)']) {
+  for (const value of ['row.open', 'row.overdue', 'row.resolved', 'duration(row.resolution_avg)']) {
     assert.match(people, new RegExp(`<a :href="row\\.routes\\.\\w+"[^>]*>\\{\\{ ${value.replace(/[.()]/g, '\\$&')} \\}\\}</a>`), value)
   }
   assert.match(people, /@click="emit\('open', row\.oldest_open\)"/)
   const groups = read('tickets/dashboard/DashboardGroups.vue')
-  for (const value of ['group.open', 'group.created', 'row.open', 'row.created']) {
+  for (const value of ['row.open', 'row.created']) {
     assert.match(groups, new RegExp(`<a :href="routes\\([^"]*\\)\\.\\w+"[^>]*>\\{\\{ ${value.replace('.', '\\.')} \\}\\}`), value)
+  }
+  for (const value of ['group.open', 'group.created']) {
+    assert.match(groups, new RegExp(`<component :is="tag\\(group\\)" :href="link\\(group, '\\w+'\\)"[^>]*>\\{\\{ ${value.replace('.', '\\.')} \\}\\}`), value)
   }
   assert.match(groups, /v-for="kind in row\.types"[^>]*:href="routes\(group, row, kind\)\.open"/)
   const messages = read('tickets/dashboard/DashboardMessages.vue')
   assert.match(messages, /class="dashboard-tile" :href="tile\.route"/)
   assert.match(messages, /<a :href="link\.route"[^>]*>\{\{ row\.counts\[link\.key\] \}\}<\/a>/)
   assert.match(messages, /class="dashboard-chat" :href="chatRoute\(chat\)"/)
+})
+
+test('first-response averages count a cohort no ticket list filters, so they are plain text', () => {
+  const dashboard = read('tickets/TicketDashboard.vue')
+  assert.match(dashboard, /\{ label: 'Avg first response', value: duration\(totals\.first_response_avg\), hint: [^}]*' waiting for a first reply' \},/)
+  assert.match(dashboard, /<div v-else class="ticket-kpi"/)
+  assert.match(read('tickets/dashboard/DashboardPeople.vue'), /<span>\{\{ duration\(row\.first_response\.avg\) \}\}<\/span>/)
+})
+
+test('a business type the user cannot browse is a group without links', () => {
+  const groups = read('tickets/dashboard/DashboardGroups.vue')
+  const tag = new Function('group', 'return ' + groups.match(/const tag = group => (.*)\n/)[1])
+  assert.deepEqual([tag({ linked: true }), tag({ linked: false })], ['a', 'span'])
+  assert.match(groups, /const link = \(group, list, row, ticketType\) => group\.linked \? routes\(group, row, ticketType\)\[list\] : undefined/)
+  assert.match(groups, /<component :is="tag\(group\)" v-for="kind in group\.types"[^>]*:href="link\(group, 'open', undefined, kind\)"/)
+})
+
+test('a custom range ends by the server date once the figures arrive', () => {
+  const dashboard = read('tickets/TicketDashboard.vue')
+  assert.match(dashboard, /const today = computed\(\(\) => props\.metrics\?\.range\.today \|\| new Date\(\)\.toLocaleDateString\('en-CA'\)\)/)
+  assert.match(dashboard, /aria-label="To" :min="range\.start" :max="today"/)
 })
 
 test('the range control offers today, 7 days, 30 days and custom dates', async () => {

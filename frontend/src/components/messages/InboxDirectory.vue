@@ -59,12 +59,13 @@ watch([view, folder], ([value]) => {
   if (mode.value === 'business') mode.value = filters.value.tab
 })
 watch(filters, value => saveFilters(storage, user, value))
-// A dashboard link names its filters in the hash; they replace the saved ones on the All chats view and leave the hash.
+// A dashboard link names its filters in the hash; they replace the saved ones on the All chats view of every channel, with no
+// search, and leave the hash, so the list shows the chats the dashboard counted.
 function readRouteFilters() {
   const routed = routeFilters(globalThis.location?.hash || '')
   if (!routed) return
   history.replaceState(null, '', routed.hash)
-  folder.value = ''; view.value = 'all'
+  folder.value = ''; view.value = 'all'; medium.value = 'all'; query.value = ''
   filters.value = { ...filters.value, ...routed.filters }
   mode.value = routed.tab
 }

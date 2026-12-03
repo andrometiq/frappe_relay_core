@@ -109,7 +109,7 @@ export function withoutFilter(filters, key) {
 }
 
 // Filters that a link puts in the inbox hash, such as the dashboard's #/messages?reply=needed&business_type=Customer&group=Retail.
-// Returns null when the hash names none; `tab` is the tab to show, and the rest replaces the business, reply and group filters.
+// Returns null when the hash names none; `tab` is the tab to show, and the rest replaces the channel, business, reply and group filters.
 export function routeFilters(hash) {
   const params = new URLSearchParams(hash.split('?')[1] || '')
   if (hash.split('?')[0] !== '#/messages' || !['reply', 'tab', 'business_type', 'group'].some(key => params.has(key))) return null
@@ -117,7 +117,7 @@ export function routeFilters(hash) {
   const tab = TABS.some(([value]) => value === params.get('tab')) ? params.get('tab') : 'all'
   return {
     tab,
-    filters: { tab, view: 'all', businessType, businessName: '', businessLabel: '', reply: REPLY_FILTERS[params.get('reply')] ? params.get('reply') : '',
+    filters: { tab, view: 'all', channels: [], businessType, businessName: '', businessLabel: '', reply: REPLY_FILTERS[params.get('reply')] ? params.get('reply') : '',
       group: params.has('group') ? savedGroup({ type: businessType, value: params.get('group') }, businessType) : null },
     hash: '#/messages' + without(params, ['reply', 'tab', 'business_type', 'group']),
   }
