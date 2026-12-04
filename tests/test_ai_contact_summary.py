@@ -378,10 +378,12 @@ class RunTests(unittest.TestCase):
     def test_only_picked_chats_are_queued_and_the_daily_run_queues_rolls(self):
         with patch.object(contact_summary, 'memory_model', return_value='Model'), \
                 patch.object(contact_summary, 'candidates', return_value=[(CHAT, KEY)]) as candidates, \
-                patch.object(contact_summary, 'queue_rolls') as rolls, patch.object(frappe, 'enqueue') as enqueue:
+                patch.object(contact_summary, 'queue_rolls') as rolls, \
+                patch.object(contact_summary, 'resume_backfill') as resume, patch.object(frappe, 'enqueue') as enqueue:
             contact_summary.run_daily()
         candidates.assert_called_once_with('daily')
         rolls.assert_called_once_with()
+        resume.assert_called_once_with()
         kwargs = enqueue.call_args.kwargs
         self.assertEqual((kwargs['contact'], kwargs['business_doctype'], kwargs['business_name']), (CHAT, *KEY))
         self.assertEqual(kwargs['job_id'], contact_summary.job_id(CHAT, KEY))

@@ -22,6 +22,7 @@ from functools import cached_property
 import frappe
 from frappe.utils import add_days, add_months, add_to_date, cint, get_datetime, get_first_day, get_last_day, \
     getdate, now_datetime
+from frappe.utils.background_jobs import is_job_enqueued
 from redis.exceptions import LockError
 
 from relay_core import ai_features, locks
@@ -52,8 +53,9 @@ MODES = {'recent': (2, QUIET_MINUTES, 50), 'daily': (8, 0, 300)}
 MODEL_TIMEOUT = 60
 MAX_ROLLS_PER_RUN = 2000
 MAX_BACKFILL_CALLS_PER_CHAT = 40
-BACKFILL_BATCH = 25
-BACKFILL_SECONDS = 3000
+BACKFILL_SECONDS = 240
+BACKFILL_JOB = 'relay-contact-summary-backfill'
+BACKFILL_PENDING = ('Queued', 'Partial')
 MAX_UNSUMMARISED = 100
 FOLD_AFTER = 40
 PAGE_LIMIT = 12
@@ -591,10 +593,11 @@ def run(mode: str = 'recent') -> None:
 
 
 def run_daily() -> None:
-    """The daily catch-up of week folds, then the roll-ups."""
+    """The daily catch-up of week folds, then the roll-ups, and a restart of a backfill chain that was lost."""
     run('daily')
     if memory_model():
         queue_rolls()
+        resume_backfill()
 
 
 @ai_features.when_enabled
@@ -667,9 +670,9 @@ def roll(contact: str, business_doctype: str, business_name: str, limit: int = M
 @ai_features.required
 def backfill(days: int = 90, dry_run: int = 1, limit: int = 0) -> dict:
     """One-time build of every layer of the chats with an incoming message in the last `days`, oldest message
-    first. A dry run only counts. A real run skips chats backfilled up to their newest message and queues the rest
-    in long jobs of BACKFILL_BATCH chats; a chat that uses MAX_BACKFILL_CALLS_PER_CHAT calls continues in a new job
-    from its cursors. `limit` caps the chats. Never runs by itself:
+    first. A dry run only counts. A real run skips chats backfilled up to their newest message, marks the rest
+    Queued and starts the one backfill job chain, which works through the Queued and Partial chats. `limit` caps the
+    chats. Never runs by itself:
     bench --site <site> execute relay_core.ai.contact_summary.backfill --kwargs "{'days': 90, 'dry_run': 0}" """
     frappe.only_for('System Manager')
     if not memory_model():
@@ -686,9 +689,11 @@ def backfill(days: int = 90, dry_run: int = 1, limit: int = 0) -> dict:
     counts = {'chats': len(pending), 'already_done': len(chats) - len(pending)}
     if cint(dry_run):
         return {**counts, **estimate(pending)}
-    for start in range(0, len(pending), BACKFILL_BATCH):
-        queue_backfill(pending[start:start + BACKFILL_BATCH], {chat: row.name for chat, row in saved.items()})
-    return {**counts, 'jobs': math.ceil(len(pending) / BACKFILL_BATCH)}
+    heads = {chat: row.name for chat, row in saved.items()}
+    for contact, key in pending:
+        mark_queued(contact, key, heads.get((contact, key)))
+    frappe.db.commit()
+    return {**counts, 'jobs': int(bool(pending) and queue_backfill())}
 
 
 def estimate(chats: list) -> dict:
@@ -719,19 +724,32 @@ def estimate(chats: list) -> dict:
     return {'messages': messages, 'estimated_calls': calls}
 
 
-def queue_backfill(chats: list, heads: dict | None = None, part: int = 0) -> None:
-    """Mark the chats Queued and queue one long job for them. `heads` maps a chat to its head row name; without it
-    the rows are read. `part` counts the follow-up jobs, so a running job can queue its own follow-up."""
-    for contact, key in chats:
-        name = heads.get((contact, key)) if heads is not None else ContactSummary(contact, key).row.get('name')
-        mark_queued(contact, key, name)
-    frappe.db.commit()
-    batch = [[contact, *key] for contact, key in chats]
-    digest = hashlib.sha256(json.dumps([batch, cint(part)]).encode()).hexdigest()[:32]
+def queue_backfill(step: int = 0) -> bool:
+    """Queue the next job of the backfill chain. The chain alternates two job IDs, because the running job's own ID
+    still counts as queued and deduplication would drop its follow-up. Step 0 starts a chain only when no chain job
+    is queued or running. Returns whether a job was queued."""
+    if not step and any(is_job_enqueued(f'{BACKFILL_JOB}-{slot}') for slot in (0, 1)):
+        return False
     frappe.enqueue('relay_core.ai.contact_summary.backfill_chats', queue='long',
                    timeout=BACKFILL_SECONDS + MODEL_TIMEOUT * (MAX_BACKFILL_CALLS_PER_CHAT + 5),
-                   job_id='relay-contact-summary-backfill-' + digest,
-                   deduplicate=True, chats=batch, part=cint(part))
+                   job_id=f'{BACKFILL_JOB}-{step % 2}', deduplicate=True, step=step)
+    return True
+
+
+def resume_backfill() -> None:
+    """Restart the backfill chain when chats still wait and no chain job is queued, as after a lost queue."""
+    if frappe.db.exists(DOCTYPE, {'backfill_status': ['in', BACKFILL_PENDING]}):
+        queue_backfill()
+
+
+def next_backfill_head(skipped: set) -> frappe._dict | None:
+    """The first Queued or Partial head row by name, other than `skipped`."""
+    filters = {'backfill_status': ['in', BACKFILL_PENDING]}
+    if skipped:
+        filters['name'] = ['not in', list(skipped)]
+    rows = frappe.get_all(DOCTYPE, filters=filters, fields=['name', 'relay_contact', 'business_doctype',
+                                                             'business_name'], order_by='name asc', limit=1)
+    return rows[0] if rows else None
 
 
 def mark_queued(contact: str, key: tuple, name: str | None) -> None:
@@ -751,26 +769,30 @@ def mark_queued(contact: str, key: tuple, name: str | None) -> None:
 
 
 @ai_features.when_enabled
-def backfill_chats(chats: list, part: int = 0) -> None:
-    """Backfill each [contact, doctype, name] under its chat lock. A Partial chat goes to a new job of its own; after
-    BACKFILL_SECONDS the chats not started go to a new job."""
+def backfill_chats(step: int = 0, chats: list | None = None, part: int = 0) -> None:
+    """One job of the backfill chain: backfill the Queued and Partial chats one at a time under their chat lock, a
+    Partial chat again until it is Done or Failed. After BACKFILL_SECONDS the next job of the chain continues. A
+    chat still busy is left for the next start of the chain. `chats` and `part` are the arguments of jobs queued
+    before the chain; such a job only starts the chain."""
     model = memory_model()
     if not model:
         return
-    started = time.monotonic()
-    for index, (contact, *key) in enumerate(chats):
+    if chats is not None:
+        queue_backfill()
+        return
+    started, skipped = time.monotonic(), set()
+    while head := next_backfill_head(skipped):
         if time.monotonic() - started > BACKFILL_SECONDS:
-            queue_backfill([(row[0], tuple(row[1:])) for row in chats[index:]], part=cint(part) + 1)
+            queue_backfill(cint(step) + 1)
             return
-        key = tuple(key)
+        key = (head.business_doctype, head.business_name)
         try:
-            with chat_lock(contact, key, MODEL_TIMEOUT * (MAX_BACKFILL_CALLS_PER_CHAT + 5)):
-                status = ContactSummary(contact, key, budget=MAX_BACKFILL_CALLS_PER_CHAT).backfill(model)
+            with chat_lock(head.relay_contact, key, MODEL_TIMEOUT * (MAX_BACKFILL_CALLS_PER_CHAT + 5),
+                           wait=MODEL_TIMEOUT * 3):
+                ContactSummary(head.relay_contact, key, budget=MAX_BACKFILL_CALLS_PER_CHAT).backfill(model)
         except Exception as error:
-            frappe.logger('relay_core').warning(f'Backfill of {contact} {key} could not start: {error!r}')
-            continue
-        if status == 'Partial':
-            queue_backfill([(contact, key)], part=cint(part) + 1)
+            frappe.logger('relay_core').warning(f'Backfill of {head.relay_contact} {key} could not start: {error!r}')
+            skipped.add(head.name)
 
 
 def covered_until(contact: str, key: tuple, head: str | None) -> str:

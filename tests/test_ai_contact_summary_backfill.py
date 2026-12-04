@@ -1,4 +1,4 @@
-"""Chat summary backfill: System Manager only, a dry run that counts, batches of 25 in long jobs, the per-chat call
+"""Chat summary backfill: System Manager only, a dry run that counts, one job chain at a time, the per-chat call
 limit and resume, a rerun that makes no call, and each raw message read once."""
 import datetime
 import unittest
@@ -62,24 +62,32 @@ class EntryPointTests(unittest.TestCase):
         self.enqueue.assert_not_called()
         self.database.set_value.assert_not_called()
 
-    def test_a_real_run_queues_batches_of_25_and_marks_the_chats_queued(self):
-        result = contact_summary.backfill(days=90, dry_run=0)
-        self.assertEqual(result, {'chats': 60, 'already_done': 1, 'jobs': 3})
-        self.assertEqual([len(call.kwargs['chats']) for call in self.enqueue.call_args_list], [25, 25, 10])
-        for call in self.enqueue.call_args_list:
-            self.assertEqual((call.kwargs['queue'], call.kwargs['deduplicate']), ('long', True))
-            self.assertTrue(call.kwargs['job_id'].startswith('relay-contact-summary-backfill-'))
+    def test_a_real_run_marks_the_chats_queued_and_queues_one_job(self):
+        with patch.object(contact_summary, 'is_job_enqueued', return_value=False):
+            result = contact_summary.backfill(days=90, dry_run=0)
+        self.assertEqual(result, {'chats': 60, 'already_done': 1, 'jobs': 1})
+        self.enqueue.assert_called_once()
+        kwargs = self.enqueue.call_args.kwargs
+        self.assertEqual((kwargs['queue'], kwargs['deduplicate'], kwargs['job_id'], kwargs['step']),
+                         ('long', True, contact_summary.BACKFILL_JOB + '-0', 0))
+        self.assertNotIn('chats', kwargs, 'The chain reads its chats from the head rows')
         self.database.set_value.assert_called_once_with(contact_summary.DOCTYPE, 'HEAD-1', 'backfill_status', 'Queued',
                                                         update_modified=False)
         self.assertEqual(self.summary.return_value.save.call_count, 59)
         self.assertEqual(self.lock.call_count, 59, 'A new head row is only made under the chat lock')
-        self.assertNotIn([chat_key(61)[0], *chat_key(61)[1]],
-                         [chat for call in self.enqueue.call_args_list for chat in call.kwargs['chats']])
+
+    def test_a_real_run_while_a_chain_job_waits_queues_no_second_job(self):
+        with patch.object(contact_summary, 'is_job_enqueued', side_effect=lambda job: job.endswith('-1')):
+            result = contact_summary.backfill(days=90, dry_run=0)
+        self.assertEqual(result['jobs'], 0)
+        self.enqueue.assert_not_called()
+        self.assertEqual(self.summary.return_value.save.call_count, 59, 'The running chain picks the chats up')
 
     def test_a_limit_takes_the_newest_chats(self):
-        contact_summary.backfill(days=90, dry_run=0, limit=2)
-        self.assertEqual(self.enqueue.call_args.kwargs['chats'], [[*chat_key(60)[:1], *chat_key(60)[1]],
-                                                                   [*chat_key(59)[:1], *chat_key(59)[1]]])
+        with patch.object(contact_summary, 'mark_queued') as mark, \
+                patch.object(contact_summary, 'is_job_enqueued', return_value=False):
+            contact_summary.backfill(days=90, dry_run=0, limit=2)
+        self.assertEqual([call.args[:2] for call in mark.call_args_list], [chat_key(60), chat_key(59)])
 
 
 class ChatBackfillTests(unittest.TestCase):
@@ -191,38 +199,98 @@ class MarkQueuedTests(unittest.TestCase):
         self.database.set_value.assert_not_called()
 
 
+def head(number, status='Queued'):
+    contact, key = chat_key(number)
+    return _dict(name=f'HEAD-{number}', relay_contact=contact, business_doctype=key[0], business_name=key[1],
+                 backfill_status=status)
+
+
 class BackfillJobTests(unittest.TestCase):
-    def test_a_partial_chat_goes_to_a_job_of_its_own(self):
-        chat = MagicMock(**{'backfill.return_value': 'Partial'})
-        with patch.object(contact_summary, 'memory_model', return_value='Model'), \
-                patch.object(contact_summary.ai_features, 'is_enabled', return_value=True), \
-                patch.object(contact_summary, 'chat_lock'), \
-                patch.object(contact_summary, 'ContactSummary', return_value=chat) as summary, \
-                patch.object(contact_summary, 'queue_backfill') as queue:
-            contact_summary.backfill_chats([[CHAT, *KEY]])
-        self.assertEqual(summary.call_args.kwargs['budget'], contact_summary.MAX_BACKFILL_CALLS_PER_CHAT)
-        queue.assert_called_once_with([(CHAT, KEY)], part=1)
+    """The chain job reads the next Queued or Partial head row after each chat, so the rows stand in for the DB."""
 
-    def test_a_follow_up_job_gets_a_new_id_so_the_running_job_can_queue_it(self):
-        with patch.object(contact_summary, 'mark_queued'), patch.object(frappe, 'db', MagicMock()), \
-                patch.object(contact_summary, 'ContactSummary'), patch.object(frappe, 'enqueue') as enqueue:
-            contact_summary.queue_backfill([(CHAT, KEY)])
-            contact_summary.queue_backfill([(CHAT, KEY)], part=1)
-        first, follow_up = (call.kwargs for call in enqueue.call_args_list)
-        self.assertNotEqual(first['job_id'], follow_up['job_id'])
-        self.assertEqual((first['part'], follow_up['part']), (0, 1))
+    def setUp(self):
+        self.enterContext(patch.object(contact_summary, 'memory_model', return_value='Model'))
+        self.enterContext(patch.object(contact_summary.ai_features, 'is_enabled', return_value=True))
+        self.lock = self.enterContext(patch.object(contact_summary, 'chat_lock'))
+        self.enqueue = self.enterContext(patch.object(frappe, 'enqueue', create=True))
+        self.running = self.enterContext(patch.object(contact_summary, 'is_job_enqueued', return_value=False))
+        self.heads = [head(1), head(2)]
+        self.enterContext(patch.object(frappe, 'get_all', create=True, side_effect=self.pending))
+        self.results = {}
+        self.summary = self.enterContext(patch.object(contact_summary, 'ContactSummary', side_effect=self.chat))
+        self.ran = []
 
-    def test_chats_not_started_in_time_go_to_a_new_job(self):
-        chat = MagicMock(**{'backfill.return_value': 'Done'})
+    def pending(self, doctype, filters, fields, order_by, limit):
+        skipped = filters.get('name', ['not in', []])[1]
+        rows = sorted((row for row in self.heads if row.backfill_status in filters['backfill_status'][1]
+                       and row.name not in skipped), key=lambda row: row.name)
+        return rows[:limit]
+
+    def chat(self, contact, key, budget=None):
+        row = next(row for row in self.heads if row.relay_contact == contact)
+
+        def backfill(model):
+            self.ran.append(row.name)
+            row.backfill_status = self.results.get(row.name, ['Done']).pop(0)
+            return row.backfill_status
+        return MagicMock(**{'backfill.side_effect': backfill})
+
+    def test_chats_run_one_at_a_time_and_a_partial_chat_continues_in_the_same_job(self):
+        self.results = {'HEAD-1': ['Partial', 'Partial', 'Done']}
+        contact_summary.backfill_chats()
+        self.assertEqual(self.ran, ['HEAD-1', 'HEAD-1', 'HEAD-1', 'HEAD-2'])
+        self.assertEqual(self.summary.call_args.kwargs['budget'], contact_summary.MAX_BACKFILL_CALLS_PER_CHAT)
+        self.enqueue.assert_not_called()
+
+    def test_after_its_time_the_job_queues_the_next_one_under_the_other_id(self):
         clock = iter([0, 1, contact_summary.BACKFILL_SECONDS + 1])
-        with patch.object(contact_summary, 'memory_model', return_value='Model'), \
-                patch.object(contact_summary.ai_features, 'is_enabled', return_value=True), \
-                patch.object(contact_summary, 'chat_lock'), \
-                patch.object(contact_summary, 'ContactSummary', return_value=chat), \
-                patch.object(contact_summary.time, 'monotonic', side_effect=lambda: next(clock)), \
-                patch.object(contact_summary, 'queue_backfill') as queue:
-            contact_summary.backfill_chats([[CHAT, *KEY], [*chat_key(2)[:1], *chat_key(2)[1]]])
-        queue.assert_called_once_with([chat_key(2)], part=1)
+        with patch.object(contact_summary.time, 'monotonic', side_effect=lambda: next(clock)):
+            contact_summary.backfill_chats(step=4)
+        self.assertEqual(self.ran, ['HEAD-1'])
+        self.enqueue.assert_called_once()
+        kwargs = self.enqueue.call_args.kwargs
+        self.assertEqual((kwargs['job_id'], kwargs['step'], kwargs['deduplicate']),
+                         (contact_summary.BACKFILL_JOB + '-1', 5, True))
+        self.running.assert_not_called()
+
+    def test_a_busy_chat_is_skipped_and_the_rest_still_run(self):
+        self.lock.side_effect = [contact_summary.LockError, MagicMock()]
+        with patch.object(frappe, 'logger', create=True):
+            contact_summary.backfill_chats()
+        self.assertEqual(self.ran, ['HEAD-2'])
+        self.assertEqual(self.heads[0].backfill_status, 'Queued', 'The next start of the chain retries it')
+        self.enqueue.assert_not_called()
+
+    def test_a_job_queued_before_the_chain_only_starts_the_chain(self):
+        contact_summary.backfill_chats(chats=[[CHAT, *KEY]], part=2)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.enqueue.call_args.kwargs['job_id'], contact_summary.BACKFILL_JOB + '-0')
+
+
+class ResumeTests(unittest.TestCase):
+    def setUp(self):
+        self.database = self.enterContext(patch.object(frappe, 'db', MagicMock()))
+        self.enqueue = self.enterContext(patch.object(frappe, 'enqueue', create=True))
+        self.running = self.enterContext(patch.object(contact_summary, 'is_job_enqueued', return_value=False))
+
+    def test_waiting_chats_without_a_chain_job_restart_the_chain(self):
+        self.database.exists.return_value = 'HEAD-1'
+        contact_summary.resume_backfill()
+        self.assertEqual(self.database.exists.call_args.args[1],
+                         {'backfill_status': ['in', contact_summary.BACKFILL_PENDING]})
+        self.assertEqual(self.enqueue.call_args.kwargs['job_id'], contact_summary.BACKFILL_JOB + '-0')
+
+    def test_a_queued_or_running_chain_job_is_left_alone(self):
+        self.database.exists.return_value = 'HEAD-1'
+        for slot in (0, 1):
+            self.running.side_effect = lambda job, slot=slot: job == f'{contact_summary.BACKFILL_JOB}-{slot}'
+            contact_summary.resume_backfill()
+        self.enqueue.assert_not_called()
+
+    def test_no_waiting_chat_queues_nothing(self):
+        self.database.exists.return_value = None
+        contact_summary.resume_backfill()
+        self.enqueue.assert_not_called()
 
 
 if __name__ == '__main__':
