@@ -51,6 +51,8 @@ CASES = {
                                          ('relay_core.identity', 'sender_user', {'channel': 'WhatsApp', 'linked_user': None})],
                       ((CON, 20), {})),
     'chat_mark_read': ({'contact': CON, 'read': 1}, [('relay_core.message_reads', 'mark_chat', {})], ((), {'contact': CON, 'read': 1})),
+    'chat_typing': ({'contact': CON, 'message': MSG}, [('relay_core.inbox', 'show_typing', {'ok': True, 'shown': True, 'channel': 'WhatsApp'})],
+                    ((CON, True, MSG), {})),
     'message_feedback_add': ({'message': MSG, 'text': 'Too formal', 'request_key': 'k' * 16},
                              [('relay_core.message_feedback', 'add', {'name': 'RELAY-FBK-0000000001'})],
                              ((MSG, 'k' * 16), {'text': 'Too formal'})),
@@ -367,6 +369,56 @@ class WrappedCallTests(unittest.TestCase):
             result = registry.call('chat_start', {'contact': 'Ravi', 'channel': CH, 'business_doctype': 'Customer',
                                                   'business_name': 'C1', 'kind': 'text', 'request_key': KEY})
         self.assertEqual(result['content'][0]['text'], 'kind text needs the text argument')
+
+
+class Row(dict):
+    __getattr__ = dict.get
+
+
+class TypingTests(unittest.TestCase):
+    SHOWN = {'ok': True, 'shown': True, 'channel': 'WhatsApp'}
+
+    def test_typing_defaults_to_the_newest_incoming_message(self):
+        with patch('relay_core.permissions.readable_contact') as readable, \
+                patch('relay_core.timeline.newest', return_value=Row(name=MSG)) as newest, \
+                patch('relay_core.inbox.show_typing', return_value=self.SHOWN) as show:
+            self.assertEqual(registry.TOOLS['chat_typing'].handler(contact=CON), self.SHOWN)
+        readable.assert_called_once_with(CON)
+        newest.assert_called_once_with({'relay_contact': CON, 'direction': 'Incoming'})
+        show.assert_called_once_with(CON, True, MSG)
+
+    def test_typing_without_an_incoming_message_only_marks_staff_presence(self):
+        with patch('relay_core.permissions.readable_contact'), patch('relay_core.timeline.newest', return_value=None), \
+                patch('relay_core.inbox.show_typing', return_value={'ok': True, 'shown': False, 'channel': None}) as show:
+            registry.TOOLS['chat_typing'].handler(contact=CON)
+        show.assert_called_once_with(CON, True, None)
+
+    def test_typing_is_denied_for_an_unreadable_chat(self):
+        import frappe
+        with patch('relay_core.permissions.readable_contact', side_effect=frappe.PermissionError), \
+                patch('relay_core.inbox.show_typing') as show, patch.object(frappe, 'log_error'):
+            result = registry.call('chat_typing', {'contact': CON})
+        self.assertTrue(result['isError'])
+        self.assertTrue(result['content'][0]['text'].startswith('Not permitted'))
+        show.assert_not_called()
+
+    def test_claim_shows_typing_once_and_survives_a_typing_failure(self):
+        import frappe
+        from relay_core.mcp_tools import chats
+        claim = {'contact': CON, 'claimed_by': 'agent', 'until': 'T', 'ai_paused': True}
+        for failure in (None, RuntimeError('hub down')):
+            with self.subTest(failure=failure), patch.object(coordination, 'claim_chat', return_value=claim), \
+                    patch.object(chats, 'show_typing', side_effect=failure) as show, patch.object(frappe, 'log_error') as log:
+                self.assertEqual(chats.chat_claim(CON, 5), claim)
+            show.assert_called_once_with(CON)
+            self.assertEqual(log.call_count, 1 if failure else 0)
+
+    def test_claim_with_typing_false_skips_the_indicator(self):
+        from relay_core.mcp_tools import chats
+        with patch.object(coordination, 'claim_chat', return_value={'contact': CON}), patch.object(chats, 'show_typing') as show:
+            chats.chat_claim(CON, 5, typing=False)
+        show.assert_not_called()
+        self.assertIsNone(check(registry.TOOLS['chat_claim'].schema, {'contact': CON, 'minutes': 5, 'typing': False}))
 
 
 class ChoiceSendTests(unittest.TestCase):

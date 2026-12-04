@@ -38,13 +38,14 @@ The older `relay.*` tool names still work but are not listed.
 - **Several actors**: staff in the portal, the Relay automation and AI, and other MCP agents can work on the same chats. Each MCP agent is its own Frappe user. Replies show `sent_by` and `via` (`mcp`, `automation`, `staff` or `system`).
 - **Read state is yours**: `chat_mark_read` changes only your user's unread count. It sends no read receipt and hides nothing from staff or other agents.
 - **Claims**: `chat_claim` holds a chat for up to 30 minutes. Other MCP agents then get "Chat claimed by X until T" on every send to it, and the Relay automation and AI stop replying (when your user has the Relay Communication Manager role). `chat_release`, or the end of the claim, resumes them. Staff in the portal can still reply.
+- **Typing indicator**: a successful `chat_claim` shows the customer the typing indicator once. Call `chat_typing` about every 20 seconds while you build a long answer or file. WhatsApp shows it for up to 25 seconds or until you reply, and also marks the message read (blue ticks).
 - **Reply guard**: pass `after_message` (the newest message you read) on every send. When a newer message or send exists, the send is refused with "Chat changed: ..."; read the chat again before you answer. A repeat with the request_key of your own earlier send skips the guard and returns the first result.
 
 ## Workflows
 **Safe polling loop (several agents)**
 1. `changes_since` with your saved cursor. Save the new cursor at once. The first call, without a cursor, gives the current cursor.
 2. For each chat with an `inbound` event that you will answer: `chat_claim` (skip the chat if it is claimed by another agent).
-3. `reply_context` to read the chat, the persona, the facts and the reply window.
+3. `reply_context` to read the chat, the persona, the facts and the reply window. For a long answer, call `chat_typing` about every 20 seconds.
 4. `chat_send_text` (or `chat_send_template`) with a new request_key and `after_message` set to the newest message you read. On "Chat changed", go back to step 3.
 5. `chat_mark_read`, then `chat_release`.
 
@@ -119,6 +120,7 @@ Tools with a scope target:
 - `chat_send_template`: `number` on `channel` is a verified endpoint of the scope chat; `business_doctype` and `business_name`, when given, are a scope record.
 - `chat_send_text`: `message` is a message of the scope chat.
 - `chat_start`: `contact` is the Frappe Contact of the scope chat; `business_doctype` and `business_name`, when given, are a scope record.
+- `chat_typing`: `contact` is the scope chat.
 - `contacts_read`: `contact` is the scope chat.
 - `memory_read`: `contact`, when given, is the scope chat; else `record_doctype` and `record_name` are a scope record.
 - `message_feedback_add`: `message` is a message of the scope chat.
@@ -309,13 +311,13 @@ List the Relay Channels (WhatsApp numbers, Telegram bots, mailboxes) of this sit
 
 ### `chat_claim` (W)
 
-Claim a chat for up to 30 minutes so other MCP agents cannot send to it, and pause the Relay automation and AI.
+Claim a chat for up to 30 minutes so other MCP agents cannot send to it, and pause the Relay automation and AI. A successful claim also shows the customer the typing indicator once, as chat_typing does; pass typing false to skip it.
 
 - **Use when:** before you read and answer a chat, in a loop shared with other agents. Claim again to extend.
 - **Do not use when:** you only read; reads never need a claim.
 - **Returns:** {contact, claimed_by, until (UTC), ai_paused}. ai_paused is false when your user cannot pause automation (it needs the Relay Communication Manager role).
 - **Common errors:** "Chat claimed by <user> until <time>" when another agent holds it.
-- **Arguments:** `contact`, `minutes`
+- **Arguments:** `contact`, `minutes`, `typing`?
 
 ### `chat_comment_add` (W)
 
@@ -436,6 +438,16 @@ Start a chat with a Frappe Contact linked to a business record, from a chosen ch
 - **Returns:** {name: action, status, message}.
 - **Common errors:** kind text needs text and an open window; kind template needs template {name, language, components?}; kind email needs email {subject, body}; "Choose one verified endpoint for this business".
 - **Arguments:** `contact`, `channel`, `business_doctype`, `business_name`, `kind`, `text`?, `template`?, `email`?, `request_key`, `after_message`?
+
+### `chat_typing` (W)
+
+Show the customer the typing indicator in a WhatsApp or Telegram chat. WhatsApp shows it for up to 25 seconds or until you reply, and Meta then also marks the message read (blue ticks).
+
+- **Use when:** you start working on a reply that takes more than a few seconds; call again about every 20 seconds while you build a long answer or file.
+- **Do not use when:** you will not answer the chat; the customer sees the indicator and, on WhatsApp, blue ticks.
+- **Returns:** {ok, shown, channel}. shown is false when the provider indicator was not sent: the settings turn WhatsApp typing or read receipts off, the message is not a one-to-one chat, the provider failed, or another agent showed it a few seconds ago. Provider failures never return an error.
+- **Common errors:** "Not permitted" for a chat you cannot read; "Typing source belongs to another contact" when message is from another chat.
+- **Arguments:** `contact`, `message`?
 
 ### `chat_update` (W)
 

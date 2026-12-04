@@ -37,13 +37,14 @@ GUIDE = """# Relay guide
 - **Several actors**: staff in the portal, the Relay automation and AI, and other MCP agents can work on the same chats. Each MCP agent is its own Frappe user. Replies show `sent_by` and `via` (`mcp`, `automation`, `staff` or `system`).
 - **Read state is yours**: `chat_mark_read` changes only your user's unread count. It sends no read receipt and hides nothing from staff or other agents.
 - **Claims**: `chat_claim` holds a chat for up to 30 minutes. Other MCP agents then get "Chat claimed by X until T" on every send to it, and the Relay automation and AI stop replying (when your user has the Relay Communication Manager role). `chat_release`, or the end of the claim, resumes them. Staff in the portal can still reply.
+- **Typing indicator**: a successful `chat_claim` shows the customer the typing indicator once. Call `chat_typing` about every 20 seconds while you build a long answer or file. WhatsApp shows it for up to 25 seconds or until you reply, and also marks the message read (blue ticks).
 - **Reply guard**: pass `after_message` (the newest message you read) on every send. When a newer message or send exists, the send is refused with "Chat changed: ..."; read the chat again before you answer. A repeat with the request_key of your own earlier send skips the guard and returns the first result.
 
 ## Workflows
 **Safe polling loop (several agents)**
 1. `changes_since` with your saved cursor. Save the new cursor at once. The first call, without a cursor, gives the current cursor.
 2. For each chat with an `inbound` event that you will answer: `chat_claim` (skip the chat if it is claimed by another agent).
-3. `reply_context` to read the chat, the persona, the facts and the reply window.
+3. `reply_context` to read the chat, the persona, the facts and the reply window. For a long answer, call `chat_typing` about every 20 seconds.
 4. `chat_send_text` (or `chat_send_template`) with a new request_key and `after_message` set to the newest message you read. On "Chat changed", go back to step 3.
 5. `chat_mark_read`, then `chat_release`.
 

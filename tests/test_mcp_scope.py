@@ -88,6 +88,7 @@ FAMILIES = {
     'contacts_read': ({'contact': CHAT}, {'contact': OTHER_CHAT}),
     'chat_claim': ({'contact': CHAT, 'minutes': 5}, {'contact': OTHER_CHAT, 'minutes': 5}),
     'chat_release': ({'contact': CHAT}, {'contact': OTHER_CHAT}),
+    'chat_typing': ({'contact': CHAT}, {'contact': OTHER_CHAT}),
     'chat_mark_read': ({'contact': CHAT, 'read': 1}, {'contact': OTHER_CHAT, 'read': 1}),
     'chat_comment_add': ({'contact': CHAT, 'body': 'note', 'request_key': NOTE_KEY, 'messages': [OWN]},
                          {'contact': CHAT, 'body': 'note', 'request_key': NOTE_KEY, 'messages': [OWN, FOREIGN]}),

@@ -298,10 +298,16 @@ def rebuild_activity(contact):
 
 @frappe.whitelist(methods=['POST'])
 def typing(contact, active=1, message=None):
-    require_access(); readable_contact(contact)
     if str(active) not in ('0','1','True','False'):
         frappe.throw('Invalid typing state')
-    target=whatsapp_channel=None
+    return show_typing(contact, str(active) in ('1','True'), message)
+
+
+def show_typing(contact, active=True, message=None):
+    """Show staff that the user types in the chat and, for a source message, show the customer the provider indicator.
+    Provider failures never raise: the indicator is ephemeral."""
+    require_access(); readable_contact(contact)
+    target=whatsapp_channel=channel=None
     if message:
         from relay_core.messaging import readable_source
         source,channel,context=readable_source(message)
@@ -313,24 +319,25 @@ def typing(contact, active=1, message=None):
             target={'chat_id':integer(context.get('chat_id')),'message_thread_id':integer(context['message_thread_id'],positive=True) if context.get('message_thread_id') else 0}
             target_key='relay-provider-typing:'+channel.name+':'+str(target['chat_id'])+':'+str(target['message_thread_id'])
     key = 'relay-typing-' + state_key(contact)
-    if str(active) in ('1','True'):
+    if active:
         frappe.cache.set_value(key, True, expires_in_sec=8)
     else:
         frappe.cache.delete_value(key)
     from relay_core.realtime import contact_changed
     contact_changed(contact, 'presence')
-    if target and str(active) in ('1','True'):
+    shown=False
+    if target and active:
         # A shared NX lease coalesces agents and browser tabs for this destination.
         if frappe.cache.set(frappe.cache.make_key(target_key),'1',nx=True,ex=4):
             from relay_core import whatsapp
             from relay_core.hub_channels import hub_arguments
-            try:whatsapp.client().call_tool('telegram.typing',hub_arguments(channel,target))
+            try:whatsapp.client().call_tool('telegram.typing',hub_arguments(channel,target));shown=True
             except Exception:pass  # Ephemeral feedback must never block composing or retry.
-    if whatsapp_channel and str(active) in ('1','True'):
+    if whatsapp_channel and active:
         from relay_core import whatsapp_presence
-        try:whatsapp_presence.typing(contact,whatsapp_channel)
+        try:shown=bool(whatsapp_presence.typing(contact,whatsapp_channel))
         except Exception:frappe.log_error('WhatsApp typing indicator was not queued')
-    return {'ok': True}
+    return {'ok': True, 'shown': shown, 'channel': channel.channel if channel else None}
 
 
 READ_FIELDS = ['exact_reads','last_read','read_baseline']

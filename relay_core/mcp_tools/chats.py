@@ -11,16 +11,53 @@ EVENT_FIELDS = ['name', 'relay_contact', 'direction', 'content', 'message_type',
                 'business_doctype', 'business_name']
 
 
-@tool('chat_claim', WRITE, obj({'contact': CONTACT, 'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 30}},
+@tool('chat_claim', WRITE, obj({'contact': CONTACT, 'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 30},
+                                'typing': {'type': 'boolean', 'default': True,
+                                           'description': 'Show the typing indicator once on success (default true).'}},
                                ('contact', 'minutes')), {
-    'summary': 'Claim a chat for up to 30 minutes so other MCP agents cannot send to it, and pause the Relay automation and AI.',
+    'summary': 'Claim a chat for up to 30 minutes so other MCP agents cannot send to it, and pause the Relay automation and AI. '
+               'A successful claim also shows the customer the typing indicator once, as chat_typing does; pass typing false to skip it.',
     'use_when': 'before you read and answer a chat, in a loop shared with other agents. Claim again to extend.',
     'avoid_when': 'you only read; reads never need a claim.',
     'returns': '{contact, claimed_by, until (UTC), ai_paused}. ai_paused is false when your user cannot pause automation '
                '(it needs the Relay Communication Manager role).',
     'errors': '"Chat claimed by <user> until <time>" when another agent holds it.'})
-def chat_claim(contact, minutes):
-    return coordination.claim_chat(contact, minutes)
+def chat_claim(contact, minutes, typing=True):
+    claim = coordination.claim_chat(contact, minutes)
+    if typing:
+        try:
+            show_typing(contact)
+        except Exception:
+            frappe.log_error('Relay MCP claim could not show typing')  # Best effort: the claim stands.
+    return claim
+
+
+@tool('chat_typing', WRITE, obj({'contact': CONTACT, 'message': {
+    **MESSAGE, 'description': 'The incoming message you answer. Default: the newest incoming message of the chat.'}}, ('contact',)), {
+    'summary': 'Show the customer the typing indicator in a WhatsApp or Telegram chat. WhatsApp shows it for up to 25 seconds '
+               'or until you reply, and Meta then also marks the message read (blue ticks).',
+    'use_when': 'you start working on a reply that takes more than a few seconds; call again about every 20 seconds while you '
+                'build a long answer or file.',
+    'avoid_when': 'you will not answer the chat; the customer sees the indicator and, on WhatsApp, blue ticks.',
+    'returns': '{ok, shown, channel}. shown is false when the provider indicator was not sent: the settings turn WhatsApp '
+               'typing or read receipts off, the message is not a one-to-one chat, the provider failed, or another agent '
+               'showed it a few seconds ago. Provider failures never return an error.',
+    'errors': '"Not permitted" for a chat you cannot read; "Typing source belongs to another contact" when message is from '
+              'another chat.'})
+def chat_typing(contact, message=None):
+    return show_typing(contact, message)
+
+
+def show_typing(contact, message=None):
+    """The shared desk typing on the given or the newest incoming message of the chat."""
+    from relay_core import inbox
+    from relay_core.permissions import readable_contact
+    from relay_core.timeline import newest
+    if not message:
+        readable_contact(contact)
+        row = newest({'relay_contact': contact, 'direction': 'Incoming'})
+        message = row.name if row else None
+    return inbox.show_typing(contact, True, message)
 
 
 @tool('chat_release', WRITE, obj({'contact': CONTACT}, ('contact',)), {

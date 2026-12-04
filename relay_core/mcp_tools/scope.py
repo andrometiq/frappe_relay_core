@@ -22,7 +22,7 @@ RULES: dict[str, tuple[str, ...]] = {
     GUIDE: (), 'persona_read': (), 'knowledge_list': (), 'knowledge_read': (), 'events_list': (), 'events_read': (),
     'templates_list': (), 'business_lookup_types': (), 'business_lookup': (),
     'reply_context': ('chat',), 'messages_list': ('chat',), 'contacts_read': ('chat',), 'chat_mark_read': ('chat',),
-    'chat_claim': ('chat',), 'chat_release': ('chat',), 'tickets_list': ('chat',), 'chat_comment_add': ('chat', 'messages'),
+    'chat_claim': ('chat',), 'chat_release': ('chat',), 'chat_typing': ('chat',), 'tickets_list': ('chat',), 'chat_comment_add': ('chat', 'messages'),
     'messages_read_one': ('message',), 'messages_media_read': ('message',), 'messages_document_read': ('message',),
     'message_feedback_list': ('message',), 'message_feedback_add': ('message',), 'send_status': ('message',),
     'send_retry': ('message',), 'chat_send_text': ('message',), 'chat_send_choices': ('message',),
