@@ -5,7 +5,7 @@ backlog; none runs per ticket or per chat."""
 import datetime
 
 import frappe
-from relay_core.permissions import require_access
+from relay_core.permissions import can_manage, require_access
 
 PERIOD_DAYS = {'today': 1, '7d': 7, '30d': 30}
 MAX_DAYS = 92
@@ -14,6 +14,7 @@ TODO_OVERDUE_HOURS = 24
 MAX_GROUPS = 30
 OLDEST_CHATS = 10
 OTHER_TYPES = 'Other business types'
+NO_WORK = {'open': 0, 'overdue': 0, 'oldest_open': None}
 
 
 @frappe.whitelist(methods=['GET'])
@@ -46,7 +47,6 @@ def todo():
     """The to-do board: open, overdue and oldest open ticket per ticket type and per assignee, today's created and closed
     tickets per type, and the session user's own queue. Overdue is open for more than TODO_OVERDUE_HOURS. The table per
     assignee is for managers."""
-    from relay_core.permissions import can_manage
     require_access()
     overdue_before = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-TODO_OVERDUE_HOURS)
     start, end = date_range('today')
@@ -60,9 +60,6 @@ def todo():
         'assignees': sorted((dict(row, user=user) for user, row in work.items()),
                             key=lambda row: (not row['user'], -row['open'], -row['overdue'], row['user'])) if manager else [],
     }
-
-
-NO_WORK = {'open': 0, 'overdue': 0, 'oldest_open': None}
 
 
 def todo_types(work, created, closed):
