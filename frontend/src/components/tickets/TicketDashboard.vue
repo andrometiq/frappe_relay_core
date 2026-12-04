@@ -4,6 +4,7 @@ import { Users } from '@lucide/vue'
 import { Badge } from '@relay/ui'
 import UserAvatar from '../UserAvatar.vue'
 import LoadingRows from '../LoadingRows.vue'
+import DashboardTodo from './dashboard/DashboardTodo.vue'
 import DashboardPeople from './dashboard/DashboardPeople.vue'
 import DashboardGroups from './dashboard/DashboardGroups.vue'
 import DashboardMessages from './dashboard/DashboardMessages.vue'
@@ -13,8 +14,9 @@ import { assigneeChartRows, chartRows, statusLook, ticketFilterRoute } from '../
 import { RANGE_OPTIONS, duration, rangeFilters } from '../../services/ticketDashboard'
 import { relativeTime } from '../relativeTime'
 
-// tickets.dashboard gives the sidebar counts, the open-work cards and charts; ticket_dashboard.metrics gives the range sections.
-const props = defineProps({ settings: Object, counts: Object, metrics: Object })
+// tickets.dashboard gives the sidebar counts, the open-work cards and charts; ticket_dashboard.todo gives the to-do board and
+// ticket_dashboard.metrics the range sections.
+const props = defineProps({ settings: Object, counts: Object, metrics: Object, todo: Object })
 const range = defineModel('range', { type: Object, required: true })
 const emit = defineEmits(['open'])
 const counts = computed(() => props.counts)
@@ -70,6 +72,8 @@ const pickDate = (key, value) => { range.value = { ...range.value, [key]: value 
   <div class="ticket-dashboard">
     <LoadingRows v-if="!counts" label="Loading dashboard…" />
     <template v-if="counts">
+      <LoadingRows v-if="!todo" class="ticket-todo-loading" :count="2" label="Loading to-do board…" />
+      <DashboardTodo v-else class="ticket-panel--todo" :todo="todo" @open="ticket => emit('open', ticket)" />
       <div class="ticket-range" role="group" aria-label="Date range">
         <button v-for="[value, label] in RANGE_OPTIONS" :key="value" type="button" class="ticket-range__option" :aria-pressed="range.period === value" @click="pickPeriod(value)">{{ label }}</button>
         <template v-if="range.period === 'custom'">
@@ -135,7 +139,7 @@ const pickDate = (key, value) => { range.value = { ...range.value, [key]: value 
 </template>
 
 <style scoped>
-.ticket-dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: 'range range' 'kpis kpis' 'rangekpis rangekpis' 'assignees statuses' 'types business' 'people people' 'groups groups' 'messages messages' 'recent recent'; gap: 12px; align-items: start; }
+.ticket-dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: 'todo todo' 'range range' 'kpis kpis' 'rangekpis rangekpis' 'assignees statuses' 'types business' 'people people' 'groups groups' 'messages messages' 'recent recent'; gap: 12px; align-items: start; }
 .ticket-dashboard > :deep(.relay-error), .ticket-dashboard > .loading-rows { grid-column: 1 / -1; }
 .ticket-range { grid-area: range; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .ticket-range__option { height: 28px; padding: 0 12px; border-radius: 999px; color: var(--relay-ink-3); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
@@ -153,6 +157,7 @@ a.ticket-kpi:hover, button.ticket-kpi:hover { background: var(--surface-gray-1);
 .ticket-panel--statuses { grid-area: statuses; }
 .ticket-panel--types { grid-area: types; }
 .ticket-panel--business { grid-area: business; }
+.ticket-panel--todo, .ticket-todo-loading { grid-area: todo; }
 .ticket-panel--people { grid-area: people; }
 .ticket-panel--groups { grid-area: groups; }
 .ticket-panel--messages { grid-area: messages; }
@@ -177,7 +182,7 @@ a.ticket-kpi:hover, button.ticket-kpi:hover { background: var(--surface-gray-1);
 :is(.ticket-bar, .ticket-recent):hover { background: var(--surface-gray-2); }
 :is(.ticket-kpi, .ticket-bar, .ticket-recent, .ticket-range__option):focus-visible { outline: 2px solid var(--relay-accent); outline-offset: 2px; }
 @media (max-width: 900px) {
-  .ticket-dashboard { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'range' 'kpis' 'rangekpis' 'assignees' 'statuses' 'types' 'business' 'people' 'groups' 'messages' 'recent'; }
+  .ticket-dashboard { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'todo' 'range' 'kpis' 'rangekpis' 'assignees' 'statuses' 'types' 'business' 'people' 'groups' 'messages' 'recent'; }
   .ticket-kpis, .ticket-kpis--range { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ticket-kpis > :last-child { grid-column: 1 / -1; }
   .ticket-kpis--range > :last-child { grid-column: auto; }

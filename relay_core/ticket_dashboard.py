@@ -1,4 +1,4 @@
-"""Range metrics of the ticket dashboard: people, business groups and chats.
+"""Range metrics of the ticket dashboard: people, business groups and chats, and the to-do board by ticket type.
 
 Every metric is one grouped query under the user's ticket or chat permissions, bounded by the range or by the open
 backlog; none runs per ticket or per chat."""
@@ -10,6 +10,7 @@ from relay_core.permissions import require_access
 PERIOD_DAYS = {'today': 1, '7d': 7, '30d': 30}
 MAX_DAYS = 92
 OVERDUE_HOURS = 48
+TODO_OVERDUE_HOURS = 24
 MAX_GROUPS = 30
 OLDEST_CHATS = 10
 OTHER_TYPES = 'Other business types'
@@ -38,6 +39,61 @@ def metrics(period='7d', start=None, end=None):
         'groups': groups,
         'messages': messages(),
     }
+
+
+@frappe.whitelist(methods=['GET'])
+def todo():
+    """The to-do board: open, overdue and oldest open ticket per ticket type and per assignee, today's created and closed
+    tickets per type, and the session user's own queue. Overdue is open for more than TODO_OVERDUE_HOURS. The table per
+    assignee is for managers."""
+    from relay_core.permissions import can_manage
+    require_access()
+    overdue_before = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-TODO_OVERDUE_HOURS)
+    start, end = date_range('today')
+    work = open_work(overdue_before)
+    manager = can_manage()
+    return {
+        'overdue_before': str(overdue_before), 'overdue_hours': TODO_OVERDUE_HOURS, 'today': {'start': str(start), 'end': str(end)},
+        'types': todo_types(open_work(overdue_before, 'ticket_type'), created_by_type(start, end), closed_by_type(start, end)),
+        'mine': work.get(frappe.session.user, NO_WORK),
+        'manager': manager,
+        'assignees': sorted((dict(row, user=user) for user, row in work.items()),
+                            key=lambda row: (not row['user'], -row['open'], -row['overdue'], row['user'])) if manager else [],
+    }
+
+
+NO_WORK = {'open': 0, 'overdue': 0, 'oldest_open': None}
+
+
+def todo_types(work, created, closed):
+    """One card per ticket type in sort order, then "No type" when it has tickets, each with its open work and today's figures."""
+    types = frappe.get_all('Relay Ticket Type', fields=['name', 'label', 'colour'], order_by='sort_order asc, name asc', limit_page_length=0)
+    rows = [{'ticket_type': row.name, 'label': row.label or row.name, 'colour': row.colour or 'gray'} for row in types]
+    rows.append({'ticket_type': '', 'label': 'No type', 'colour': 'gray'})
+    cards = []
+    for row in rows:
+        card = dict(row, **work.get(row['ticket_type'], NO_WORK), created_today=created.get(row['ticket_type'], 0),
+                    closed_today=closed.get(row['ticket_type'], 0))
+        if row['ticket_type'] or card['open'] or card['created_today'] or card['closed_today']:
+            cards.append(card)
+    return cards
+
+
+def created_by_type(start, end):
+    """{ticket_type: tickets} of the readable tickets created in [start, end), in one grouped query."""
+    from relay_core.tickets import staff_filters
+    rows = frappe.get_list('Relay Ticket', filters=staff_filters({}, ['creation', '>=', start], ['creation', '<', end]),
+                           fields=['ticket_type', {'COUNT': 'name', 'as': 'tickets'}], group_by='ticket_type', order_by='',
+                           limit_page_length=0)
+    return {row.ticket_type or '': int(row.tickets) for row in rows}
+
+
+def closed_by_type(start, end):
+    """{ticket_type: tickets} of the readable tickets resolved in [start, end)."""
+    counts = {}
+    for row in resolved_tickets(start, end):
+        counts[row['ticket_type'] or ''] = counts.get(row['ticket_type'] or '', 0) + 1
+    return counts
 
 
 def date_range(period='7d', start=None, end=None):
@@ -82,13 +138,13 @@ def seconds(start, end):
 
 
 def resolved_tickets(start, end):
-    """[{name, assigned_to, creation, closed_at}] of the readable tickets resolved in the range."""
+    """[{name, assigned_to, ticket_type, creation, closed_at}] of the readable tickets resolved in the range."""
     from relay_core.tickets import resolved_between, staff_filters
     closed = resolved_between(start, end)
     if not closed:
         return []
     rows = frappe.get_list('Relay Ticket', filters=staff_filters({'name': ['in', list(closed)]}),
-                           fields=['name', 'assigned_to', 'creation'], order_by='', limit_page_length=0)
+                           fields=['name', 'assigned_to', 'ticket_type', 'creation'], order_by='', limit_page_length=0)
     return [dict(row, closed_at=closed[row.name]) for row in rows]
 
 
@@ -130,29 +186,29 @@ def first_responses(permitted, values):
             HAVING since>=%(start)s AND since<%(end)s) s""", values, as_dict=True)
 
 
-def open_work(overdue_before):
-    """{assigned_to: {open, overdue, oldest_open}} of the open tickets, in three permission-checked queries. Overdue
-    tickets were created before `overdue_before`."""
+def open_work(overdue_before, field='assigned_to'):
+    """{field value: {open, overdue, oldest_open}} of the open tickets by assignee or ticket type, in three
+    permission-checked queries. Overdue tickets were created before `overdue_before`; '' is no value."""
     from relay_core.tickets import _status_names, staff_filters
     statuses = {'ticket_status': ['in', _status_names('Open') or ['']]}
-    counts = frappe.get_list('Relay Ticket', filters=staff_filters(statuses), group_by='assigned_to', order_by='',
-                             fields=['assigned_to', {'COUNT': 'name', 'as': 'tickets'}, {'MIN': 'creation', 'as': 'oldest'}],
+    counts = frappe.get_list('Relay Ticket', filters=staff_filters(statuses), group_by=field, order_by='',
+                             fields=[field, {'COUNT': 'name', 'as': 'tickets'}, {'MIN': 'creation', 'as': 'oldest'}],
                              limit_page_length=0)
     if not counts:
         return {}
-    overdue = frappe.get_list('Relay Ticket', filters=staff_filters(dict(statuses, creation=['<', overdue_before])), group_by='assigned_to',
-                              fields=['assigned_to', {'COUNT': 'name', 'as': 'tickets'}], order_by='', limit_page_length=0)
+    overdue = frappe.get_list('Relay Ticket', filters=staff_filters(dict(statuses, creation=['<', overdue_before])), group_by=field,
+                              fields=[field, {'COUNT': 'name', 'as': 'tickets'}], order_by='', limit_page_length=0)
     oldest = frappe.get_list('Relay Ticket', filters=staff_filters(dict(statuses, creation=['in', [row.oldest for row in counts]])),
-                             fields=['name', 'subject', 'creation', 'assigned_to'], order_by='creation asc, name asc',
+                             fields=['name', 'subject', 'creation', field], order_by='creation asc, name asc',
                              limit_page_length=0)
-    late = {row.assigned_to or '': row.tickets for row in overdue}
-    work = {row.assigned_to or '': {'open': row.tickets, 'overdue': late.get(row.assigned_to or '', 0), 'oldest_open': None,
-                                    'since': row.oldest} for row in counts}
+    late = {row[field] or '': row.tickets for row in overdue}
+    work = {row[field] or '': {'open': row.tickets, 'overdue': late.get(row[field] or '', 0), 'oldest_open': None,
+                               'since': row.oldest} for row in counts}
     for ticket in oldest:
-        person = work.get(ticket.assigned_to or '')
-        if person and not person['oldest_open'] and frappe.utils.get_datetime(ticket.creation) == frappe.utils.get_datetime(person['since']):
-            person['oldest_open'] = {'name': ticket.name, 'subject': ticket.subject, 'creation': ticket.creation}
-    return {user: {key: value for key, value in row.items() if key != 'since'} for user, row in work.items()}
+        group = work.get(ticket[field] or '')
+        if group and not group['oldest_open'] and frappe.utils.get_datetime(ticket.creation) == frappe.utils.get_datetime(group['since']):
+            group['oldest_open'] = {'name': ticket.name, 'subject': ticket.subject, 'creation': ticket.creation}
+    return {key: {name: value for name, value in row.items() if name != 'since'} for key, row in work.items()}
 
 
 def people(work, resolved, responses):

@@ -90,12 +90,12 @@ test('the range control offers today, 7 days, 30 days and custom dates', async (
 })
 
 test('the phone layout stacks every table into cards without a fixed width', () => {
-  for (const file of ['tickets/dashboard/DashboardPeople.vue', 'tickets/dashboard/DashboardMessages.vue']) {
+  for (const file of ['tickets/dashboard/DashboardPeople.vue', 'tickets/dashboard/DashboardMessages.vue', 'tickets/dashboard/DashboardTodo.vue']) {
     const source = read(file)
     assert.match(source, /@media \(max-width: 900px\)[\s\S]*\.dashboard-table thead \{ display: none; \}[\s\S]*\.dashboard-table tr \{ display: grid;/, file)
     assert.doesNotMatch(source, /(^|[^-])width: \d{3,}px|min-width: \d{3,}px/m, file)
   }
-  assert.match(read('tickets/TicketDashboard.vue'), /@media \(max-width: 900px\)[\s\S]*grid-template-areas: 'range' 'kpis' 'rangekpis'/)
+  assert.match(read('tickets/TicketDashboard.vue'), /@media \(max-width: 900px\)[\s\S]*grid-template-areas: 'todo' 'range' 'kpis' 'rangekpis'/)
 })
 
 test('dashboard routes land on the counted rows', async () => {
@@ -115,4 +115,29 @@ test('dashboard routes land on the counted rows', async () => {
   assert.equal(chatRoute({ kind: 'contact', contact: 'RELAY-CON-1' }), '#/messages?contact=RELAY-CON-1')
   assert.equal(chatRoute({ kind: 'business', doctype: 'Customer', record: 'C 1' }), '#/messages?business_doctype=Customer&business_name=C+1')
   assert.deepEqual([duration(null), duration(30), duration(1500), duration(5400), duration(172800)], ['—', '1 min', '25 min', '1.5 h', '2 d'])
+})
+
+test('the to-do board links every number to the list it counts, overdue in red, and keeps the assignee table for managers', async () => {
+  const { todoRoutes } = await import('../src/services/ticketDashboard.js')
+  const todo = { overdue_before: '2026-12-02 15:00:00', today: { start: '2026-12-03 00:00:00', end: '2026-12-04 00:00:00' } }
+  const routes = todoRoutes({ ticket_type: 'Complaint' }, todo)
+  assert.equal(routes.open, '#/tickets?state=Open&ticket_type=Complaint')
+  assert.equal(routes.overdue, '#/tickets?state=Open&ticket_type=Complaint&created_before=2026-12-02+15%3A00%3A00')
+  assert.equal(routes.created, '#/tickets?ticket_type=Complaint&created_after=2026-12-03+00%3A00%3A00&created_before=2026-12-04+00%3A00%3A00')
+  assert.equal(routes.closed, '#/tickets?ticket_type=Complaint&resolved_after=2026-12-03+00%3A00%3A00&resolved_before=2026-12-04+00%3A00%3A00')
+  assert.equal(todoRoutes({ ticket_type: '' }, todo).open, '#/tickets?state=Open&ticket_type=', 'No type is a filter of its own')
+  assert.equal(todoRoutes({ mine: 1 }, todo).overdue, '#/tickets?mine=1&state=Open&created_before=2026-12-02+15%3A00%3A00')
+  const board = read('tickets/dashboard/DashboardTodo.vue')
+  assert.match(board, /<Badge :label="card\.label" :theme="card\.theme" \/>/)
+  assert.match(board, /theme: ticketColour\(type\)/)
+  for (const list of ['open', 'overdue', 'created', 'closed']) assert.match(board, new RegExp(`:href="card\\.routes\\.${list}"`), list)
+  assert.match(board, /class="dashboard-todo__overdue" :class="\{ 'dashboard-alert': card\.overdue \}"/)
+  assert.match(board, /\.dashboard-alert, \.dashboard-alert strong \{ color: var\(--ink-red-4/)
+  assert.match(board, /<table v-if="todo\.manager && assignees\.length"/)
+  assert.match(board, /:href="mine\.open"[\s\S]*:href="mine\.overdue"/)
+  const dashboard = read('tickets/TicketDashboard.vue')
+  assert.match(dashboard, /grid-template-areas: 'todo todo' 'range range'/, 'The board sits at the top')
+  const workspace = read('TicketsWorkspace.vue')
+  assert.match(workspace, /coreApi\('ticket_dashboard\.todo'\)/)
+  assert.match(workspace, /Promise\.all\(\[loadCounts\(\), loadMetrics\(\), loadTodo\(\)\]\)/, 'Ticket events refresh the board')
 })

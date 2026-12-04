@@ -37,8 +37,8 @@ const look = ticket => statusLook(settings.value, ticket)
 const hasFilters = computed(() => Object.entries(filters.value).some(([key, value]) => ['assigned_to', 'ticket_type', 'group'].includes(key) || Boolean(value)))
 // The dashboard numbers count the sidebar views and the stat cards; they refresh with ticket events.
 const counts = ref(null)
-// The dashboard's range metrics, read for the range in the URL while the dashboard shows.
-const range = ref(defaultDashboardRange()), metrics = ref(null)
+// The dashboard's range metrics, read for the range in the URL while the dashboard shows, and its to-do board.
+const range = ref(defaultDashboardRange()), metrics = ref(null), todo = ref(null)
 const sections = computed(() => ticketViews(counts.value, settings.value, me, typeOptions.value))
 const activeView = computed(() => ticketViewKey(sections.value, filters.value))
 const activeItem = computed(() => sections.value.flatMap(section => section.items).find(item => item.key === activeView.value))
@@ -61,7 +61,7 @@ const filterLabel = computed(() => {
     created_after, created_before, resolved_after, resolved_before } = filters.value
   const overdue = created_before && !created_after
   return [resolved_today && 'Resolved today', resolved_after && 'Resolved ' + windowLabel(resolved_after, resolved_before),
-    !resolved_today && !resolved_after && !overdue && state && state + ' tickets', overdue && 'Open > 2 days', Number(mine) && 'Assigned to me',
+    !resolved_today && !resolved_after && !overdue && state && state + ' tickets', overdue && 'Open since before ' + dateTime(created_before), Number(mine) && 'Assigned to me',
     business_type && 'Business type: ' + typeLabel(business_type), group !== undefined && 'Group: ' + (group || 'Not set'), assigned && 'With an owner',
     exclude_assignees && 'Other assignees', assigned_to === '' ? 'Unassigned' : assigned_to && 'Assigned to: ' + linkedTitle('User', assigned_to),
     ticket_type !== undefined && 'Type: ' + (ticket_type || 'No type'), unlinked && 'Not linked to a business record',
@@ -70,7 +70,7 @@ const filterLabel = computed(() => {
 const resetFilters = () => { filters.value = emptyTicketFilters() }
 const listRoute = () => ticketRoute({ view: view.value, filters: filters.value, range: range.value })
 watch(listRoute, route => { if (location.hash.startsWith('#/tickets') && !selected.value) openRoute(route, true) })
-let generation = 0, detailGeneration = 0, countGeneration = 0, metricGeneration = 0
+let generation = 0, detailGeneration = 0, countGeneration = 0, metricGeneration = 0, todoGeneration = 0
 async function loadCounts() {
   const request = ++countGeneration
   try { const result = await coreApi('tickets.dashboard'); if (request === countGeneration) counts.value = result }
@@ -86,8 +86,15 @@ async function loadMetrics() {
     if (request === metricGeneration) metrics.value = result
   } catch (e) { if (request === metricGeneration) error.value = e.message }
 }
+async function loadTodo() {
+  if (view.value !== 'dashboard') return
+  const request = ++todoGeneration
+  try { const result = await coreApi('ticket_dashboard.todo'); if (request === todoGeneration) todo.value = result }
+  catch (e) { if (request === todoGeneration) error.value = e.message }
+}
 watch(() => JSON.stringify(range.value), () => { metrics.value = null })
 watch([view, () => JSON.stringify(range.value)], () => { error.value = ''; loadMetrics() })
+watch(view, () => loadTodo())
 async function detail(name) {
   const request = ++detailGeneration; detailBusy.value = true
   try {
@@ -176,7 +183,7 @@ onBeforeUnmount(() => { window.removeEventListener('popstate', readRoute); windo
 let listStale = false
 function refreshView() {
   listStale = view.value !== 'tickets'
-  return listStale ? Promise.all([loadCounts(), loadMetrics()]) : Promise.all([load(), loadCounts()])
+  return listStale ? Promise.all([loadCounts(), loadMetrics(), loadTodo()]) : Promise.all([load(), loadCounts()])
 }
 watch(view, value => { if (value === 'tickets' && listStale) { listStale = false; load() } })
 useRealtimeRefresh(['Relay Ticket'], ['tickets'], refreshView)
@@ -194,7 +201,7 @@ const ticketSentinel = useLoadMore({ loading: busy, hasMore: () => page.value.ne
         <header class="page-head">
           <Button variant="ghost" icon="chevron-left" aria-label="Back to tickets" @click="view = 'tickets'" /><h2>Ticket dashboard</h2>
         </header>
-        <div class="ticket-dashboard-wrap"><ErrorMessage :message="error" /><TicketDashboard v-model:range="range" :settings="settings" :counts="counts" :metrics="metrics" @open="select" /></div>
+        <div class="ticket-dashboard-wrap"><ErrorMessage :message="error" /><TicketDashboard v-model:range="range" :settings="settings" :counts="counts" :metrics="metrics" :todo="todo" @open="select" /></div>
       </template>
       <template v-else>
         <header class="page-head">

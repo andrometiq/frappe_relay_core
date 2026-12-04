@@ -29,6 +29,18 @@ export function personRoutes(person, range) {
   }
 }
 
+// The ticket lists behind one to-do card: `scope` is a ticket type ('' is No type), an owner ('' is Unassigned) or
+// { mine: 1 }; overdue is open since before the board's cutoff, created and closed are today's.
+export function todoRoutes(scope, todo) {
+  const open = { state: 'Open', ...scope }
+  return {
+    open: ticketFilterRoute(open),
+    overdue: ticketFilterRoute({ ...open, created_before: todo.overdue_before }),
+    created: ticketFilterRoute({ ...scope, created_after: todo.today.start, created_before: todo.today.end }),
+    closed: ticketFilterRoute({ ...scope, resolved_after: todo.today.start, resolved_before: todo.today.end }),
+  }
+}
+
 // Open and created ticket lists of a business type ('' is Not linked), a group value and a ticket type.
 export function groupRoutes(range, businessType, group, ticketType) {
   const scope = businessType ? { business_type: businessType } : { unlinked: 1 }
