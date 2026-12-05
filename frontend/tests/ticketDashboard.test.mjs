@@ -21,21 +21,6 @@ test('bars show a visible track and give phone names the full row width', () => 
   assert.match(dashboard, /@media \(max-width: 900px\)[\s\S]*grid-template-areas: 'label value' 'track track'/)
 })
 
-test('the second press of a double-click on the mask does not close the ticket', () => {
-  const dialog = read('tickets/TicketDialog.vue')
-  const handler = new Function('event', dialog.match(/const keepOpenOnDoubleClick = event => \{ (.*) \}\n/)[1])
-  const press = (detail, mask) => {
-    let stopped = false
-    handler({ detail, target: { classList: { contains: name => mask && name === 'relay-dialog-mask' } }, stopPropagation: () => { stopped = true } })
-    return stopped
-  }
-  assert.equal(press(2, true), true)
-  assert.equal(press(1, true), false)
-  assert.equal(press(2, false), false)
-  assert.match(dialog, /addEventListener\('mousedown', keepOpenOnDoubleClick, true\)/)
-  assert.match(dialog, /removeEventListener\('mousedown', keepOpenOnDoubleClick, true\)/)
-})
-
 test('every range, people, group and message number is a link to its filtered list or chat', () => {
   const dashboard = read('tickets/TicketDashboard.vue')
   assert.match(dashboard, /<a v-if="kpi\.filters" class="ticket-kpi" :href="ticketFilterRoute\(kpi\.filters\)"/)

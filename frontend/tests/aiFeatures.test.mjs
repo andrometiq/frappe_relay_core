@@ -21,9 +21,10 @@ test('conversation summary and ticket AI controls follow the AI flag', async () 
   const messages = await read('components/ConnectedMessages.vue')
   assert.match(messages, /<ConversationSummary v-if="[^"]*capabilities\.ai"/)
   const tickets = await read('components/TicketsWorkspace.vue')
-  assert.match(tickets, /<TicketDialog [^>]*:ai-enabled="aiEnabled"/)
-  const dialog = await read('components/tickets/TicketDialog.vue')
-  assert.match(dialog, /<section v-if="aiEnabled && ticket\.conversation_key/)
+  assert.match(tickets, /<TicketPanel [^>]*:ai-enabled="aiEnabled"/)
+  const panel = await read('components/tickets/TicketPanel.vue')
+  assert.match(panel, /const aiShown = computed\(\(\) => Boolean\(props\.aiEnabled && props\.ticket\.conversation_key/)
+  assert.match(panel, /<div v-if="aiShown" class="ticket-panel__ai">/)
 })
 
 test('only a System Manager sees the AI switch in Settings', async () => {
