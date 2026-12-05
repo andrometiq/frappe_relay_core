@@ -829,7 +829,7 @@ strong,b,h1,h2,h3,h4,th{font-weight:600}
 .relay-control:focus,.relay-input:focus,.relay-control:focus-within,.relay-input-shell:focus-within{border-color:var(--relay-accent);background:var(--relay-layer);box-shadow:0 0 0 3px var(--relay-accent-soft);outline:0}
 .relay-input-shell .relay-input:focus{border:0}
 .relay-field{gap:5px;color:var(--relay-ink);font-size:13.5px}.relay-field__label{color:var(--relay-ink-3);font-size:12px;font-weight:500}
-.relay-badge{display:inline-flex;align-items:center;min-height:20px;padding:1px 7px;border:0;border-radius:4px;background:var(--surface-gray-2);color:var(--ink-gray-6);font-size:11.5px;font-weight:500;line-height:16px;white-space:nowrap}
+.relay-badge{display:inline-flex;align-items:center;min-height:20px;padding:1px 8px;border:0;border-radius:999px;background:var(--surface-gray-2);color:var(--ink-gray-6);font-size:11.5px;font-weight:500;line-height:16px;white-space:nowrap}
 .relay-badge--blue{background:var(--surface-blue-1);color:var(--ink-blue-3)}
 .relay-badge--green{background:var(--surface-green-1);color:var(--relay-green)}
 .relay-badge--amber{background:var(--surface-gray-2);color:var(--ink-gray-6)}

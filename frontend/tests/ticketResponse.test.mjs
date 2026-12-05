@@ -48,10 +48,11 @@ test('only a submitted or queued send closes the dialog; other outcomes explain 
   assert.equal(responseNotice({ status: 'Failed', error: 'Number blocked' }), 'Number blocked')
 })
 
-test('the ticket dialog offers Give response to editors of a ticket with a chat, on the shared template picker', async () => {
+test('the ticket panel offers Reply on WhatsApp to editors of a ticket with a chat, on the shared template picker', async () => {
   const read = path => readFile(new URL('../src/components/' + path, import.meta.url), 'utf8')
-  const ticket = await read('tickets/TicketDialog.vue'), dialog = await read('tickets/TicketResponseDialog.vue')
-  assert.match(ticket, /<Button v-if="ticket\.can_edit && ticket\.messages\?\.length" label="Give response"/)
+  const ticket = await read('tickets/TicketPanel.vue'), dialog = await read('tickets/TicketResponseDialog.vue')
+  assert.match(ticket, /<template v-if="ticket\.can_edit && \(ticket\.messages\?\.length \|\| !closed\)" #footer>/)
+  assert.match(ticket, /<Button v-if="ticket\.messages\?\.length" label="Reply on WhatsApp"/)
   assert.match(dialog, /coreApi\('ticket_responses\.send'/)
   assert.match(dialog, /<TemplateFields /)
   assert.match(dialog, /useApprovedTemplates\(/)

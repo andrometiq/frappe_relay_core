@@ -9,13 +9,14 @@ import UserAvatar from './UserAvatar.vue'
 import TicketSettings from './TicketSettings.vue'
 import PageSidebar from './shell/PageSidebar.vue'
 import TicketDashboard from './tickets/TicketDashboard.vue'
-import TicketDialog from './tickets/TicketDialog.vue'
+import TicketPanel from './tickets/TicketPanel.vue'
 import NewTicketDialog from './tickets/NewTicketDialog.vue'
 import { useTicketSettings } from '../composables/useTicketSettings'
-import { defaultDashboardRange, emptyTicketFilters, pickerOptions, readTicketRoute, statusLook, ticketRoute, ticketViewFilters, ticketViewKey, ticketViews } from '../services/ticketSettings'
+import { defaultDashboardRange, emptyTicketFilters, isClosed, pickerOptions, readTicketRoute, statusLook, ticketRoute, ticketViewFilters, ticketViewKey, ticketViews } from '../services/ticketSettings'
 import { windowLabel } from '../services/ticketDashboard'
 import { coreApi } from '../services/coreApi'
 import { businessTypeOptions } from '../services/ticketForm'
+import { customerCell, ticketAge } from '../services/ticketPanel'
 import { useRealtimeRefresh } from '../composables/useRealtimeRefresh'
 import LoadingRows from './LoadingRows.vue'
 import { dateTime, listTime, relativeTime } from './relativeTime'
@@ -34,6 +35,11 @@ const listBusy = ref(false), detailBusy = ref(false), saving = ref(false)
 const busy = computed(() => listBusy.value || detailBusy.value || saving.value)
 const statusOptions = computed(() => pickerOptions(settings.value.statuses, 'All statuses'))
 const look = ticket => statusLook(settings.value, ticket)
+// List rows with their customer column and age; an open ticket older than two days shows its age in red.
+const rows = computed(() => page.value.items.map(row => {
+  const age = ticketAge(row.creation)
+  return { ...row, customer: customerCell(row, typeLabel), age: age.label, stale: age.stale && !isClosed(settings.value, row) }
+}))
 const hasFilters = computed(() => Object.entries(filters.value).some(([key, value]) => ['assigned_to', 'ticket_type', 'group'].includes(key) || Boolean(value)))
 // The dashboard numbers count the sidebar views and the stat cards; they refresh with ticket events.
 const counts = ref(null)
@@ -190,7 +196,7 @@ useRealtimeRefresh(['Relay Ticket'], ['tickets'], refreshView)
 const ticketSentinel = useLoadMore({ loading: busy, hasMore: () => page.value.next, error, load: () => load(page.value.next) })
 </script>
 <template>
-  <div class="relay-page ticket-page">
+  <div class="relay-page ticket-page" :class="{ 'has-panel': selected }">
     <PageSidebar title="Tickets" label="Ticket views" :sections="sections" :active="view === 'tickets' ? activeView : ''" @select="pickView" />
     <main class="page-main" aria-label="Tickets">
       <template v-if="view === 'settings' && settings.can_manage">
@@ -227,16 +233,16 @@ const ticketSentinel = useLoadMore({ loading: busy, hasMore: () => page.value.ne
         <div v-if="error" class="page-feedback"><ErrorMessage :message="error" /></div>
         <LoadingRows v-if="busy && !page.items.length" label="Loading tickets…" />
         <table v-if="page.items.length" class="page-table ticket-table">
-          <thead><tr><th>Ticket</th><th>Contact</th><th>Linked record</th><th v-for="field in page.group_fields" :key="field.fieldname">{{ field.label }}</th><th>Assignee</th><th>Status</th><th>Updated</th></tr></thead>
+          <thead><tr><th>Ticket</th><th>Customer</th><th v-for="field in page.group_fields" :key="field.fieldname" class="col-optional">{{ field.label }}</th><th>Status</th><th class="col-optional">Assignee</th><th>Age</th><th class="col-optional">Updated</th></tr></thead>
           <tbody>
-            <tr v-for="row in page.items" :key="row.name" :class="{ selected: selected?.name === row.name }" tabindex="0" @click="select(row)" @keydown.enter.prevent="select(row)">
-              <td class="cell-main"><b class="cell-title" :title="recordTitle(row, 'Ticket')">{{ recordTitle(row, 'Ticket') }}</b><small>{{ row.name }} · {{ dateTime(row.creation) }}</small></td>
-              <td data-label="Contact"><span v-if="row.contact_title || row.business_title"><span class="ticket-contact">{{ row.contact_title || row.business_title }}</span><small>{{ row.contact_title && row.business_title ? row.business_title : row.business_doctype ? typeLabel(row.business_doctype) : 'Not linked' }}</small></span><span v-else class="muted">—</span></td>
-              <td data-label="Linked record"><span v-if="row.business_name"><span class="page-mono ticket-record" :title="row.business_name">{{ row.business_name }}</span><small>{{ typeLabel(row.business_doctype) }}</small></span><span v-else class="muted">—</span></td>
-              <td v-for="field in page.group_fields" :key="field.fieldname" :data-label="field.label">{{ row.group_values?.[field.fieldname] || 'Not set' }}</td>
-              <td data-label="Assignee"><span class="page-person" :class="{ muted: !row.assigned_to }"><UserAvatar v-if="row.assigned_to" :user="row.assigned_to" :label="linkedTitle('User', row.assigned_to)" size="sm" />{{ linkedTitle('User', row.assigned_to, 'Unassigned') }}</span></td>
+            <tr v-for="row in rows" :key="row.name" :class="{ selected: selected?.name === row.name }" tabindex="0" :aria-selected="selected?.name === row.name" @click="select(row)" @keydown.enter.prevent="select(row)">
+              <td class="cell-main"><b class="cell-title" :title="recordTitle(row, 'Ticket')">{{ recordTitle(row, 'Ticket') }}</b><small>{{ row.name }} · {{ row.ticket_type || 'No type' }}</small></td>
+              <td data-label="Customer"><span v-if="row.customer.name" class="ticket-customer"><span class="ticket-customer__name" :title="row.customer.name">{{ row.customer.name }}</span><small>{{ row.customer.note }}</small></span><span v-else class="muted">—</span></td>
+              <td v-for="field in page.group_fields" :key="field.fieldname" :data-label="field.label" class="col-optional">{{ row.group_values?.[field.fieldname] || 'Not set' }}</td>
               <td data-label="Status"><Badge :label="look(row).label" :theme="look(row).theme" /></td>
-              <td data-label="Updated" :title="dateTime(row.modified || row.creation)">{{ listTime(row.modified || row.creation) }}</td>
+              <td data-label="Assignee" class="col-optional"><span class="page-person" :class="{ muted: !row.assigned_to }"><UserAvatar v-if="row.assigned_to" :user="row.assigned_to" :label="linkedTitle('User', row.assigned_to)" size="sm" />{{ linkedTitle('User', row.assigned_to, 'Unassigned') }}</span></td>
+              <td data-label="Age" class="ticket-age" :class="{ 'is-stale': row.stale }" :title="dateTime(row.creation)">{{ row.age }}</td>
+              <td data-label="Updated" class="col-optional" :title="dateTime(row.modified || row.creation)">{{ listTime(row.modified || row.creation) }}</td>
             </tr>
           </tbody>
         </table>
@@ -248,15 +254,17 @@ const ticketSentinel = useLoadMore({ loading: busy, hasMore: () => page.value.ne
       </template>
     </main>
     <NewTicketDialog v-model="creating" :business-types="typeOptions" @created="created" />
-    <TicketDialog v-if="selected" :ticket="selected" :settings="settings" :error="saveError" :busy="busy" :ai-enabled="aiEnabled" @update="update" @close="close" />
+    <TicketPanel v-if="selected" :ticket="selected" :settings="settings" :error="saveError" :busy="busy" :ai-enabled="aiEnabled" @update="update" @close="close" />
   </div>
 </template>
 
 <style scoped>
 .ticket-dashboard-wrap { display:flex; flex-direction:column; gap:12px; padding:16px 20px; }
 .ticket-filter-label { display:inline-flex; align-items:center; gap:4px; color:var(--relay-ink-3); font-size:13px; }
-.ticket-contact { display:block; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ticket-customer { display:block; max-width:220px; }
+.ticket-customer__name { display:block; overflow:hidden; font-weight:500; text-overflow:ellipsis; white-space:nowrap; }
 .ticket-table td.muted, .ticket-table .muted { color:var(--relay-ink-soft); }
-.ticket-record { display:block; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ticket-age { color:var(--relay-ink-3); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.ticket-age.is-stale { color:var(--relay-red); font-weight:500; }
 .ticket-table td:last-child { white-space:nowrap; }
 </style>
