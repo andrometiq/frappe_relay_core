@@ -90,6 +90,13 @@ def variables(text, named):
     return found if named else sorted(found, key=int)
 
 
+def link_filename(link):
+    """The file name WhatsApp shows for a document header sent by link: the link's last path part, else "document.pdf"."""
+    name = unquote(urlsplit(link).path.rsplit('/', 1)[-1]).strip()
+    name = re.sub(r'[/\\"]', '', name)[:120]
+    return name or 'document.pdf'
+
+
 def build_components(fields, values, header_media=None):
     grouped, buttons = {}, []
     for field in fields:
@@ -104,7 +111,10 @@ def build_components(fields, values, header_media=None):
         if field.get('media'):
             if isinstance(value, dict) and not header_media:
                 raise ValueError('Upload the header attachment before sending')
-            target['parameters'].append({'type': field['media'], field['media']: header_media or {'link': value}})
+            media = dict(header_media or {'link': value})
+            if field['media'] == 'document' and 'filename' not in media and media.get('link'):
+                media['filename'] = link_filename(media['link'])
+            target['parameters'].append({'type': field['media'], field['media']: media})
         else:
             parameter = {'type': 'text', 'text': value}
             if field.get('name'):
