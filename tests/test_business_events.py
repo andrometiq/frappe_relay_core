@@ -31,6 +31,14 @@ class BusinessEventTests(unittest.TestCase):
         self.f.db.get_value.side_effect = lambda dt, *args, **kwargs: 'WhatsApp' if dt == 'Relay Channel' else (1 if dt == 'User' else None)
         self.f.db.exists.side_effect = lambda dt, filters: any(d.event_key == filters['event_key'] for d in self.intents)
 
+    def test_parameters_fill_today_and_format_money(self):
+        self.rule.parameter_mapping = '["customer", "today", "total"]'
+        self.source.total = 307680
+        self.f.get_meta.return_value = Doc(get_field=lambda key: Doc(fieldtype='Currency') if key == 'total' else Doc(fieldtype='Data'))
+        self.f.utils = types.SimpleNamespace(today=lambda: '2026-12-07', formatdate=lambda value: '07-12-2026' if value == '2026-12-07' else value,
+            fmt_money=lambda value: '3,07,680.00' if value == 307680 else str(value))
+        self.assertEqual([p['text'] for p in self.service.parameters(self.rule, self.source)], ['CUST-A', '07-12-2026', '3,07,680.00'])
+
     def test_preview_uses_template_permissions_and_paginated_hub_wording(self):
         self.service.require_access = Mock()
         template = Doc(account='sim-v1', template_id='2')
