@@ -262,6 +262,15 @@ class HeaderResolutionTests(unittest.TestCase):
         self.assertIsNone(problem)
         self.assertEqual(bulk_sheet.build_components(FIELDS, values['values'])[0]['parameters'][0]['image'], {'link': 'https://example.com/a.jpg'})
 
+    def test_document_header_link_carries_its_file_name(self):
+        fields = bulk_sheet.template_fields({'components': [{'type': 'HEADER', 'format': 'DOCUMENT'}]})
+        link = 'https://example.com/files/CD%20Policy%20(1%20Dec).pdf'
+        document = bulk_sheet.build_components(fields, {'header_media': link})[0]['parameters'][0]['document']
+        self.assertEqual(document, {'link': link, 'filename': 'CD Policy (1 Dec).pdf'})
+        uploaded = bulk_sheet.build_components(fields, {'header_media': link}, {'id': '555'})[0]['parameters'][0]['document']
+        self.assertEqual(uploaded, {'id': '555'})
+        self.assertEqual(bulk_sheet.link_filename('https://example.com/'), 'document.pdf')
+
 
 class HeaderSendTests(unittest.TestCase):
     def setUp(self):
