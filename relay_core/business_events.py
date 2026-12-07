@@ -26,6 +26,8 @@ def mapping(rule):
         raise ValueError('Parameters must be a list of up to 20 source fields')
     meta = frappe.get_meta(rule.source_doctype)
     for key in value:
+        if key == 'today':
+            continue
         if key == 'items_summary':
             field = meta.get_field('items')
             if not field or field.fieldtype != 'Table': raise ValueError('Source needs an items table')
@@ -95,13 +97,27 @@ def condition_met(condition, doc):
     return bool(frappe.safe_eval(condition, None, {'doc': doc}))
 
 
+def is_money(rule, key, value):
+    """A Currency field's number, shown with digit grouping instead of a bare float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    field = frappe.get_meta(rule.source_doctype).get_field(key)
+    return getattr(field, 'fieldtype', None) == 'Currency'
+
+
 def parameters(rule, doc):
     result = []
     for key in mapping(rule):
-        if key == 'items_summary':
+        if key == 'today':
+            value = frappe.utils.formatdate(frappe.utils.today())
+        elif key == 'items_summary':
             value = ', '.join(f"{row.get('item_name') or row.get('item_code')}: {row.get('qty')} {row.get('uom')}" for row in (doc.get('items') or []))
+        elif doc.get(key) is None:
+            value = ''
+        elif is_money(rule, key, doc.get(key)):
+            value = frappe.utils.fmt_money(doc.get(key))
         else:
-            value = str(doc.get(key)) if doc.get(key) is not None else ''
+            value = str(doc.get(key))
         if len(value) > 2000: raise ValueError('Template parameter exceeds 2000 characters')
         result.append({'type': 'text', 'text': value})
     return result
@@ -110,7 +126,7 @@ def parameters(rule, doc):
 def readable_parameters(rule, source, payload):
     fields = mapping(rule)
     permitted = set(frappe.get_meta(rule.source_doctype).get_permitted_fieldnames(permission_type='read')) | {'name'}
-    required = {'items' if field == 'items_summary' else field for field in fields}
+    required = {'items' if field == 'items_summary' else field for field in fields if field != 'today'}
     if not required.issubset(permitted):
         raise ValueError('Template fields are not readable')
     if 'items_summary' in fields:
