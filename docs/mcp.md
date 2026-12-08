@@ -117,8 +117,10 @@ Tools with a scope target:
 - `chat_send_file`: `message` is a message of the scope chat, or `number` on `channel` is its verified endpoint; `channel`, when given with `message`, is the channel of that message: a reply goes on its own channel.
 - `chat_send_media`: `number` on `channel` is a verified endpoint of the scope chat.
 - `chat_send_other`: `message` is a message of the scope chat; `data.sticker_message`, when given, is a message of the scope chat.
+- `chat_send_staff_file`: `message` is a message of the scope chat.
 - `chat_send_template`: `number` on `channel` is a verified endpoint of the scope chat; `business_doctype` and `business_name`, when given, are a scope record.
 - `chat_send_text`: `message` is a message of the scope chat.
+- `chat_send_update_template`: `message` is a message of the scope chat.
 - `chat_start`: `contact` is the Frappe Contact of the scope chat; `business_doctype` and `business_name`, when given, are a scope record.
 - `chat_typing`: `contact` is the scope chat.
 - `contacts_read`: `contact` is the scope chat.
@@ -399,6 +401,16 @@ Reply with a location, contact card or sticker, or react to one message with an 
 - **Common errors:** "Unexpected message arguments" when data has fields of another kind. data: location {latitude, longitude, name?, address?}; contact {contacts: [WhatsApp contact cards]}; sticker {sticker_message?}; reaction {emoji}.
 - **Arguments:** `message`, `kind`, `data`, `request_key`, `after_message`?
 
+### `chat_send_staff_file` (S)
+
+Send a file that staff attached to a Reply with AI note of this chat into the chat of message.
+
+- **Use when:** a staff instruction lists files to share and the 24-hour reply window is open.
+- **Do not use when:** the window is closed (use chat_send_update_template), or the file is not on a staff note of this chat.
+- **Returns:** {name: action, status, message}, as chat_send_file returns it.
+- **Common errors:** "Send only a file of a Reply with AI note of this chat (reply_context staff_instructions)"; "The reply window is closed: send chat_send_update_template"; the chat_send_file errors, such as "Choose a supported WhatsApp attachment format".
+- **Arguments:** `message`, `file`, `caption`?, `request_key`, `after_message`?
+
 ### `chat_send_telegram` (S)
 
 Send text to a Telegram group or chat by its Telegram chat id, optionally into a topic.
@@ -428,6 +440,16 @@ Reply with text to the chat of one message (WhatsApp or Telegram). Recipient and
 - **Returns:** {name: action, status, message: sent message id}. The same request_key returns the first result.
 - **Common errors:** "Outside the 24-hour reply window": send chat_send_template instead; "Request key already belongs to different content" when a key is reused for new text.
 - **Arguments:** `message`, `text`, `request_key`, `quote`?, `via`?, `after_message`?
+
+### `chat_send_update_template` (S)
+
+Send a staff update on WhatsApp after the 24-hour window closed: the approved update template that Relay Settings names for the file kind (none, document, image or video), with text in its last body variable and the file of a Reply with AI note in its header.
+
+- **Use when:** a staff instruction must reach the customer and reply_context reply_window.open is false.
+- **Do not use when:** the window is open; use chat_send_text and chat_send_staff_file.
+- **Returns:** {name: action, status, message, template}. The same request_key returns the first result.
+- **Common errors:** "Send only a file of a Reply with AI note of this chat (reply_context staff_instructions)"; "The reply window is open: send chat_send_text or chat_send_staff_file"; "No <kind> update template is set in Relay Settings"; "Choose an approved template"; "Missing Body value 1" when params lacks a variable.
+- **Arguments:** `message`, `text`, `file`?, `request_key`, `params`?, `after_message`?
 
 ### `chat_start` (S)
 
@@ -805,7 +827,7 @@ Everything you need before you reply in one chat: the persona to reply as, the c
 
 - **Use when:** always, right before you write a reply or a template to this chat.
 - **Do not use when:** you only browse chats; use inbox_list or messages_list.
-- **Returns:** {contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: {persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, available_to}], knowledge: [{title, instructions}], summary: {as_of, covers_until, this_week, last_week, earlier (same text as this_month.text), this_month: {period_start, period_end, text: the finished weeks of this month}, facts, open_requests, older: {months, years, read_with: "memory_read"} (counts of older summaries), unsummarised: messages after covers_until (at most 100)} or null (crisp dated lines of this chat, for continuity), mood: {mood (positive, neutral, annoyed or angry), reason, as_of, covers_until} or null (the customer's mood up to the message covers_until; newer messages win), messages: [oldest first], reply_window: {open, ...}, taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest incoming message as messages_read_one gives them}. A section your user may not read is null; facts not in events or knowledge are unknown.
+- **Returns:** {contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: {persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, available_to}], knowledge: [{title, instructions}], summary: {as_of, covers_until, this_week, last_week, earlier (same text as this_month.text), this_month: {period_start, period_end, text: the finished weeks of this month}, facts, open_requests, older: {months, years, read_with: "memory_read"} (counts of older summaries), unsummarised: messages after covers_until (at most 100)} or null (crisp dated lines of this chat, for continuity), mood: {mood (positive, neutral, annoyed or angry), reason, as_of, covers_until} or null (the customer's mood up to the message covers_until; newer messages win), messages: [oldest first], reply_window: {open, ...}, staff_instructions: [{comment, body, author, author_name, created, files: [{file, file_name, content_type, size}]}] (the newest Reply with AI notes staff wrote for this chat, newest first; follow them and send their files with chat_send_staff_file or chat_send_update_template), taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest incoming message as messages_read_one gives them}. A section your user may not read is null; facts not in events or knowledge are unknown.
 - **Common errors:** "Not found" or "Not permitted" for a chat outside the user's scope; "Too many knowledge instructions".
 - **Arguments:** `contact`, `limit`?
 

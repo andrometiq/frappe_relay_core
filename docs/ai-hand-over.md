@@ -63,3 +63,18 @@ Relay finds the skill the same way Relay AI does: the enabled skills of the mess
 The agent replies, claims chats, adds staff notes and creates tickets through the Relay MCP (`/api/method/relay_core.mcp.endpoint`, logged in as the agent's Relay user). `reply_context` returns `taken_over` (true when staff took the chat over, by the rule above): the agent then sends nothing and releases the chat.
 
 The agent's `chat_send_text` passes `message` (the newest customer message), `after_message` (the newest message it read) and a `request_key` unique to that reply. Relay keys a send by user and `request_key`, so a send repeated with the same key returns the first send, and a send after a newer message is refused with "Chat changed". When the agent cannot answer, it adds a staff note on the chat (`chat_comment_add`).
+
+## Staff instruction (Reply with AI)
+
+Staff can ask the agent to act in a chat with "Reply with AI" in the composer. Staff write a free-form instruction and attach files of any type. Relay saves the instruction as an internal note with `ai_instruction` set and keeps the files as private Files on that note. Relay then hands the chat to the agent once per note.
+
+| Item | Behaviour |
+| --- | --- |
+| Shown when | AI features are on, the contact is allowed by Automation test contacts, the user can write, the chat's newest customer message has a Live conversation-agent skill, the chat is not a group, no person holds an MCP chat claim, and the channel is enabled. When the 24-hour window is closed, the text update template must also be set in Relay Settings. `messaging.reply_window` returns `ai_reply: true` then. |
+| Upload | `POST relay_core.ai_reply.upload(contact, filename, content_base64)` keeps one file (at most 10 MB) for the next request. Upload each file with its own call. |
+| Request | `POST relay_core.ai_reply.request(contact, body, request_key, files, business_doctype?, business_name?)` saves the note with at most 10 uploaded files and queues the hand-over. A repeated `request_key` returns the same note and does not hand it over again. |
+| Job | Job id `relay-ai-staff-instruction:<note>`, once per note. It does not check the staff takeover and it never changes the chat's pause. |
+| Body | The body of the chat's newest customer message, plus `staff_instruction: {comment, body, author, author_name, created, files: [{file, file_name, content_type, size}]}`. |
+| Header | `X-Relay-Delivery: <note name>` (`RELAY-NOTE-##########`), so the agent can tell it from the customer message hand-over of the same `message_id`. |
+
+`reply_context` returns the newest 10 instructions of the chat as `staff_instructions`, so later turns remember them. The agent sends their files with `chat_send_staff_file` while the window is open. When the window is closed it sends `chat_send_update_template`: the approved template that Relay Settings names for the file kind (text, document, image or video header), with the text in the last body variable and the file in the header. Set the templates under **Reply with AI** in Relay Settings.
