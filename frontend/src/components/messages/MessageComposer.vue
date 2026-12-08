@@ -1,6 +1,6 @@
 <script setup>
 import { deadlineTime } from "../relativeTime";
-import { inject, computed, watch, ref, onBeforeUnmount, nextTick } from "vue";
+import { inject, computed, watch, ref, onBeforeUnmount, nextTick, defineAsyncComponent } from "vue";
 import { useRealtimeRefresh } from "../../composables/useRealtimeRefresh";
 import { isReceiptsOnly } from "../../services/realtimeRefreshQueue";
 import { coreApi } from "../../services/coreApi";
@@ -20,7 +20,8 @@ import ComposerTabs from "./ComposerTabs.vue";
 const { identity, load: loadIdentity } = useWhatsAppIdentity({ immediate: false });
 import WhatsAppIdentity from "../WhatsAppIdentity.vue";
 import CannedReplies from './CannedReplies.vue';
-const showReplies = ref(false), editing = ref(false), preview = ref("");
+const AiReplyDialog = defineAsyncComponent(() => import('./AiReplyDialog.vue'));
+const showReplies = ref(false), aiReplyOpen = ref(false), editing = ref(false), preview = ref("");
 const isMobile = useMobileLayout();
 
 import { compositionScope, telegramLimit } from '../../services/channelComposition';
@@ -94,7 +95,7 @@ async function chooseAttachment(value = "document") {
   await nextTick();
   attachmentInput.value?.click();
 }
-const actions = computed(() => composerActions({ can, kinds: kinds.value, closed: closed.value, off: !!offReason.value, busy: busy.value }));
+const actions = computed(() => composerActions({ can, kinds: kinds.value, closed: closed.value, off: !!offReason.value, busy: busy.value, ai: aiReply.value }));
 const hasSticker = computed(() => rows.value.some(row => messageData(row).kind === 'sticker'));
 const mediaKind = computed(() => ['photo', 'video', 'audio', 'voice', 'document'].includes(kind.value));
 const captionAllowed = computed(() => !(sourceContext.value.provider === 'WhatsApp' && ['audio', 'voice'].includes(kind.value)));
@@ -110,6 +111,7 @@ onBeforeUnmount(clearPreview);
 function moreAction(action) {
   if (action === 'saved') showReplies.value = true;
   else if (action === 'template') emit('template');
+  else if (action === 'ai') { stopTyping(); aiReplyOpen.value = true; }
   else if (action === 'note') { stopTyping(); emit('mode', 'note'); }
   else if (['location', 'contact', 'poll'].includes(action)) { kind.value = action; attachment.value = null; }
   else chooseAttachment(action);
@@ -147,7 +149,7 @@ async function attachFile(event) {
   }
   focusDraft();
 }
-const emit = defineEmits(["template", "mode", "closed"]);
+const emit = defineEmits(["template", "mode", "closed", "ai-sent"]);
 const noting = computed(() => props.mode === "note");
 const windowChecking = ref(false), windowReceivedAt = ref(Date.now()), now = ref(Date.now());
 const clockTimer = setInterval(() => { now.value = Date.now(); }, 30000);
@@ -163,6 +165,9 @@ async function checkWindow(live = false) {
   if (!can("reply_window_hours") || sourceContext.value.group_id) {
     windowState.value = { open: true };
     windowError.value = "";
+    // These chats are always open; reply_window is read only for whether staff may ask the AI to reply.
+    if (source.value) coreApi("messaging.reply_window", { message: source.value.name })
+      .then(result => { if (generation === windowGeneration) windowState.value = { open: true, ai_reply: !!result.ai_reply }; }, () => {});
     return;
   }
   if (!source.value) return;
@@ -199,6 +204,8 @@ useRealtimeRefresh([], ['messages', 'receipts'], ({ kinds }) => isReceiptsOnly(k
 
 const offReason = computed(() => props.offText || (windowState.value.channel_disabled ? channelOffText(sourceContext.value.provider) : ""));
 const closed = computed(() => !!offReason.value || (!windowState.value.open && !windowError.value && !windowChecking.value));
+// The chat's AI agent may reply for staff: the server checks the AI switch, the agent, the channel and the user.
+const aiReply = computed(() => !!windowState.value.ai_reply && !offReason.value);
 // The thread hides Reply and reactions while only a template can be sent.
 watch(() => closed.value || !!windowError.value || windowChecking.value, value => emit("closed", value), { immediate: true });
 onBeforeUnmount(() => emit("closed", false));
@@ -324,6 +331,7 @@ function keydown(event) {
       <div class="composer-writing" :class="{ 'composer-closed': closed }">
         <template v-if="closed">
           <div class="composer-closed-copy" role="status"><strong><FeatherIcon :name="offReason ? 'alert-circle' : 'clock'" :size="16" />{{ offReason || '24-hour reply window closed' }}</strong><p v-if="!offReason">Send an approved template to continue.</p></div>
+          <Button v-if="aiReply" label="Reply with AI" icon-left="sparkles" variant="ghost" :disabled="busy" @click="moreAction('ai')" />
           <Button v-if="can('templates') && !offReason" label="Choose template" icon-left="file-text" variant="solid" :disabled="busy" @click="emit('template')" />
         </template>
         <template v-else>
@@ -351,5 +359,6 @@ function keydown(event) {
       <input type="file" ref="attachmentInput" aria-label="Attachment" hidden :accept="attachmentAccept(capabilities, sourceContext.provider, requestedAttachmentKind)" :disabled="busy || uploading" @change="attachFile" />
     </template>
     <CannedReplies v-if="showReplies" :source="source" @close="closeReplies" @select="applySavedReply" />
+    <AiReplyDialog v-if="aiReplyOpen" v-model="aiReplyOpen" :contact="source.relay_contact" :window-open="!!windowState.open" :business-doctype="businessType" :business-name="businessName" @sent="emit('ai-sent', $event)" />
   </form>
 </template>

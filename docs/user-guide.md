@@ -140,6 +140,7 @@ Reply box:
 | --- | --- |
 | Reply tab | Write a normal reply. Enter sends. |
 | Internal note tab | Write a note for staff only. Mentioned colleagues get a notification. |
+| Reply with AI ("+" menu, or the closed-window box) | Tell the AI agent what to do in this chat and attach files of any type, for example "Ticket closed, share the CD note and ask for new orders". The AI replies as your salesperson: normal messages and the files while the 24-hour window is open, approved update templates when it is closed. If you do not say what to do next, the AI decides. The instruction stays as an internal note that the AI remembers. It shows only when AI is on for the chat. |
 | Template tab | Opens the template picker. Use it when the reply window is closed. |
 | Paperclip | Adds a photo, video, audio, document, location or contact card. A file can be up to 10 MB, or less when the site file size limit is lower. WhatsApp photos can be up to 5 MB and stickers up to 500 KB. The picker shows the limit. It is off when the reply window is closed. |
 | Smiley | Inserts an emoji. |

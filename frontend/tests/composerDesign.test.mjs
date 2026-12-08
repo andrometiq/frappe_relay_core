@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { overlayKeydown } from '../src/services/overlayFocus.js'
-import { composerActions, attachmentKinds, pollProblem } from '../src/services/composerActions.js'
+import { composerActions, attachmentKinds, pollProblem, aiReplyFilesProblem } from '../src/services/composerActions.js'
 import { channelCan, composerKinds } from '../src/services/enabledChannels.js'
 import { sha256Hex } from '../src/services/crypto.js'
 import { messageData } from '../src/components/messageContent.js'
@@ -27,7 +27,7 @@ function fixture(t, { provider = 'WhatsApp', window = {open:true,remaining_secon
   if (legacyDraft) storage.set('relay-draft-' + sha256Hex(compositionScope(source.value, 'local-composer-test')), JSON.stringify(legacyDraft))
   const sends = [], events = [], props = reactive({mode:'reply',offText:off})
   let response = window, focused = 0
-  const base = { computed, reactive, ref, watch, nextTick, onBeforeUnmount:fn=>cleanups.push(fn), onMounted:()=>{}, useStoredDraft,
+  const base = { computed, reactive, ref, watch, nextTick, onBeforeUnmount:fn=>cleanups.push(fn), onMounted:()=>{}, useStoredDraft, defineAsyncComponent:()=>({}),
     defineProps:()=>props, defineEmits:()=>(...args)=>events.push(args), useMobileLayout:()=>ref(false), useRealtimeRefresh:()=>{},
     coreApi:async method => { if(method==='messaging.reply_window') {if(response instanceof Error) throw response; return response} return {} },
     useWhatsAppIdentity:()=>({identity:ref(null),load:()=>{}}), channelCan, channelOffText:provider=>`${provider} is switched off`,
@@ -54,6 +54,16 @@ test('more actions follow capabilities, named kinds and stable ordering', () => 
   assert.deepEqual(composerActions({can,off:true}).map(a=>a.id),['note','details'])
   assert.deepEqual(composerActions({email:true}).map(a=>a.id),['files','note','details'])
   assert.ok(composerActions({can,busy:true}).filter(a=>a.id!=='details').every(a=>a.disabled))
+})
+
+test('reply with AI shows only when the server allows it, open or closed, never on a switched-off channel', () => {
+  const can = key => channelCan(whatsappCapabilities,'WhatsApp',key)
+  assert.deepEqual(composerActions({can,closed:true,ai:true}).map(a=>a.id),['ai','template','note','details'])
+  assert.equal(composerActions({can,ai:true}).find(a=>a.id==='ai').label,'Reply with AI')
+  assert.ok(!composerActions({can}).some(a=>a.id==='ai'))
+  assert.ok(!composerActions({can,off:true,ai:true}).some(a=>a.id==='ai'))
+  assert.equal(aiReplyFilesProblem(8,2),'')
+  assert.equal(aiReplyFilesProblem(8,3),'Attach at most 10 files')
 })
 
 test('switching note and reply modes preserves separate drafts, mentions and assignment', async t => {
@@ -161,6 +171,16 @@ test('a live reply window recheck keeps Send open; a new source waits for its wi
   const live=view.checkWindow(true);assert.equal(view.canSend.value,true);await live
   const opening=view.checkWindow();assert.equal(view.canSend.value,false);await opening
   assert.equal(view.canSend.value,true)
+})
+
+test('the reply window decides Reply with AI, also for chats without a window', async t => {
+  const plain=fixture(t);await settle()
+  assert.ok(!plain.view.actions.value.some(a=>a.id==='ai'))
+  const allowed=fixture(t,{window:{open:true,remaining_seconds:7200,ai_reply:true}});await settle()
+  assert.ok(allowed.view.actions.value.some(a=>a.id==='ai'))
+  allowed.view.moreAction('ai');assert.deepEqual(allowed.events.filter(event=>event[0]==='mode'),[])
+  const telegram=fixture(t,{provider:'Telegram',window:{open:true,ai_reply:true}});await settle()
+  assert.ok(telegram.view.actions.value.some(a=>a.id==='ai'),'A chat without a reply window still asks whether the AI may reply')
 })
 
 test('an in-flight send does not block the next message; loading the chat does', async t => {

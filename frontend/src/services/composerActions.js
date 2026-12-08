@@ -6,11 +6,13 @@ export const attachmentKinds = {
 }
 export const composerEmoji = [['😀', 'Grinning face'], ['😊', 'Smiling face'], ['👍', 'Thumbs up'],
   ['❤️', 'Red heart'], ['🙏', 'Folded hands'], ['🎉', 'Party popper']]
-export function composerActions({ can = () => false, kinds = [], closed = false, off = false, busy = false, email = false } = {}) {
+// `ai`: the chat's AI agent may reply for staff (reply_window ai_reply), so "Reply with AI" shows, also when closed.
+export function composerActions({ can = () => false, kinds = [], closed = false, off = false, busy = false, email = false, ai = false } = {}) {
   const actions = []
   const add = (id, label, icon, group, disabled = busy) => actions.push({ id, label, icon, group, disabled })
   if (!off) {
     if (!closed && can('saved_replies')) add('saved', 'Saved replies', 'zap', 'quick')
+    if (ai) add('ai', 'Reply with AI', 'sparkles', 'quick')
     if (can('templates')) add('template', 'Templates', 'file-text', 'quick')
     if (email) add('files', 'Attach files', 'paperclip', 'quick')
     if (!closed) {
@@ -34,4 +36,10 @@ export function pollProblem(question, options) {
   if (filled.some(option => [...option].length > limit)) return `Keep each option to ${limit} characters with ${filled.length} options`
   if (new Set(filled.map(option => option.toLowerCase())).size !== filled.length) return 'Each option must be different'
   return ''
+}
+
+// Reply with AI takes up to 10 files; each is uploaded on its own before the instruction is sent.
+export const MAX_AI_REPLY_FILES = 10
+export function aiReplyFilesProblem(attached, adding) {
+  return attached + adding > MAX_AI_REPLY_FILES ? `Attach at most ${MAX_AI_REPLY_FILES} files` : ''
 }
