@@ -1,5 +1,6 @@
 """Support tickets."""
 from relay_core.mcp_tools.inbox import CONTACT, MESSAGE
+from relay_core.mcp_tools.send import EMAIL
 from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, ToolError, obj, tool
 
 TICKET = {'type': 'string', 'pattern': '^TKT-[0-9]+$', 'description': 'Ticket id, TKT-#####.'}
@@ -34,7 +35,9 @@ def tickets_read(name, after=None):
 
 @tool('tickets_create', WRITE, obj({'subject': {'type': 'string', 'minLength': 1, 'maxLength': 140},
                                     'messages': {'type': 'array', 'items': MESSAGE, 'minItems': 1, 'maxItems': 50},
-                                    'brief': {'type': 'string', 'maxLength': 4000}, 'ticket_type': NAME_FIELD}, ('subject', 'messages')), {
+                                    'brief': {'type': 'string', 'maxLength': 4000}, 'ticket_type': NAME_FIELD,
+                                    'assigned_to': EMAIL | {'description': 'User email of the first owner; default: the team rule.'}},
+                                   ('subject', 'messages')), {
     'summary': 'Create a ticket from 1-50 readable messages of one business scope, or of one contact when the chat '
                'has no business record.',
     'use_when': 'a customer request needs follow-up by the team. Set ticket_type to the configured type that fits; '
@@ -43,10 +46,10 @@ def tickets_read(name, after=None):
     'returns': '{name, ticket_status}.',
     'errors': '"Messages must be a list of 1-50 references"; messages of different business records, or of '
               'different contacts when the chat has no business record; an unknown ticket_type, with the valid '
-              'type names.'})
-def tickets_create(subject, messages, brief='', ticket_type=None):
+              'type names; "Choose an enabled agent", or "Not permitted" when assigned_to cannot reach the ticket.'})
+def tickets_create(subject, messages, brief='', ticket_type=None, assigned_to=''):
     from relay_core.tickets import create
-    return create(subject, messages, brief=brief, ticket_type=ticket_type)
+    return create(subject, messages, brief=brief, ticket_type=ticket_type, assigned_to=assigned_to)
 
 
 @tool('tickets_update', WRITE, obj({'name': TICKET, 'action': {'type': 'string', 'enum': list(ACTIONS)}, 'value': CURSOR | {'maxLength': 4000}},

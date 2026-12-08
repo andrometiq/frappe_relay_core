@@ -104,7 +104,7 @@ CASES = {
     'tickets_read': ({'name': 'TKT-00001'}, [('relay_core.tickets', 'read', {}), ('relay_core.tickets', 'transcript', {}),
                                              ('relay_core.ticket_settings', 'type_names', ['General'])], (('TKT-00001',), {})),
     'tickets_create': ({'subject': 'Late', 'messages': [MSG]}, [('relay_core.tickets', 'create', {})],
-                       (('Late', [MSG]), {'brief': '', 'ticket_type': None})),
+                       (('Late', [MSG]), {'brief': '', 'ticket_type': None, 'assigned_to': ''})),
     'tickets_update': ({'name': 'TKT-00001', 'action': 'status', 'value': 'Closed'}, [('relay_core.tickets', 'update_status', {})],
                        (('TKT-00001', 'Closed'), {})),
     'templates_list': ({'status': 'APPROVED'}, [('relay_core.whatsapp_templates', 'directory', {'data': [{'status': 'APPROVED'}, {'status': 'PENDING'}]})],
@@ -304,6 +304,16 @@ class WrappedCallTests(unittest.TestCase):
                 if expected:
                     self.assertEqual((mocks[0].call_args.args, mocks[0].call_args.kwargs), expected)
                 self.assertIsNotNone(result)
+
+    def test_tickets_create_passes_the_assignee_to_core_validation(self):
+        arguments = {'subject': 'Late', 'messages': [MSG], 'assigned_to': 'agent@example.test'}
+        self.assertIsNone(check(registry.TOOLS['tickets_create'].schema, arguments))
+        self.assertIsNotNone(check(registry.TOOLS['tickets_create'].schema, {**arguments, 'assigned_to': 'agent'}))
+        _, (target,) = run_case('tickets_create', arguments, [('relay_core.tickets', 'create', {})])
+        self.assertEqual(target.call_args.kwargs['assigned_to'], 'agent@example.test')
+        with patch('relay_core.tickets.create', side_effect=PermissionError('The agent cannot reach the business record')):
+            with self.assertRaises(PermissionError):
+                registry.TOOLS['tickets_create'].handler(**arguments)
 
     def test_tickets_update_sets_the_type_and_needs_a_value(self):
         result, (target,) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'type', 'value': 'General'},

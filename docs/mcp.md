@@ -946,8 +946,8 @@ Create a ticket from 1-50 readable messages of one business scope, or of one con
 - **Use when:** a customer request needs follow-up by the team. Set ticket_type to the configured type that fits; tickets_read lists them.
 - **Do not use when:** a ticket for these messages exists; check tickets_list.
 - **Returns:** {name, ticket_status}.
-- **Common errors:** "Messages must be a list of 1-50 references"; messages of different business records, or of different contacts when the chat has no business record; an unknown ticket_type, with the valid type names.
-- **Arguments:** `subject`, `messages`, `brief`?, `ticket_type`?
+- **Common errors:** "Messages must be a list of 1-50 references"; messages of different business records, or of different contacts when the chat has no business record; an unknown ticket_type, with the valid type names; "Choose an enabled agent", or "Not permitted" when assigned_to cannot reach the ticket.
+- **Arguments:** `subject`, `messages`, `brief`?, `ticket_type`?, `assigned_to`?
 
 ### `tickets_list` (R)
 
