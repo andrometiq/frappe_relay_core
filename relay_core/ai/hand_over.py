@@ -140,11 +140,16 @@ def has_staff_reply(contact: str) -> bool:
     return bool(user) and not is_agent_user(user)
 
 
-def is_chat_taken_over(contact: str) -> bool:
-    """is_taken_over for the chat's newest customer message, for reply_context."""
+def newest_customer_message(contact: str):
+    """The chat's newest incoming message, or None when the customer never wrote."""
     newest = frappe.get_all('Relay Message', filters={'relay_contact': contact, 'direction': 'Incoming'}, pluck='name',
                             order_by='name desc', limit_page_length=1)
-    return is_taken_over(contact, frappe.get_doc('Relay Message', newest[0]) if newest else None)
+    return frappe.get_doc('Relay Message', newest[0]) if newest else None
+
+
+def is_chat_taken_over(contact: str) -> bool:
+    """is_taken_over for the chat's newest customer message, for reply_context."""
+    return is_taken_over(contact, newest_customer_message(contact))
 
 
 def job_id(message: str) -> str:
