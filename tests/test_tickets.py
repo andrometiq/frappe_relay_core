@@ -114,6 +114,46 @@ class TicketTests(unittest.TestCase):
         self.module.enrich_episode(ticket, message, new=True)
         self.assertEqual((ticket.subject, ticket.brief), ('Replace damaged parcel', 'Replace damaged parcel'))
 
+    def test_new_episode_takes_a_configured_type_from_the_decision_and_ignores_others(self):
+        self.module.ticket_settings.type_names.return_value = ['General', 'Return / Exchange']
+        message = Record(name=self.message.name, direction='Incoming', content='Please help')
+        for named, expected in (('Return / Exchange', 'Return / Exchange'), ('Refund', None), (7, None)):
+            with self.subTest(named=named):
+                ticket = Record(name='TKT-00002', messages=[Record(message=message.name)])
+                run = Record(decision=json.dumps({'reason': 'Replace damaged parcel', 'ticket_type': named}))
+                self.module.enrich_episode(ticket, message, run, new=True)
+                self.assertEqual(ticket.ticket_type, expected)
+
+    def test_decision_type_fills_only_an_empty_type_that_no_person_changed(self):
+        self.module.ticket_settings.type_names.return_value = ['General', 'Return / Exchange']
+        message = Record(name=self.message.name, direction='Incoming', content='Please help')
+        self.f.get_doc.side_effect = lambda *args, **kw: message
+        run = Record(decision='{"reason":"Please help","ticket_type":"Return / Exchange"}')
+        cases = (('General', [], 'General'), (None, ['{"changed":[["ticket_type","General",null]]}'], None),
+                 (None, [], 'Return / Exchange'))
+        for current, versions, expected in cases:
+            with self.subTest(current=current, versions=versions):
+                self.f.get_all.return_value = versions
+                ticket = Record(name='TKT-00002', subject='Please help', brief='Please help', ticket_type=current,
+                                messages=[Record(message=message.name)])
+                self.module.enrich_episode(ticket, message, run)
+                self.assertEqual(ticket.ticket_type, expected)
+
+    def test_create_and_type_change_check_the_ticket_type(self):
+        self.module.ticket_settings.check_type.side_effect = ValueError('Unknown ticket type "Refund". Use one of: General')
+        with self.assertRaisesRegex(ValueError, 'Use one of: General'):
+            self.module.create('Late', business_type='Customer', business_record='LOCAL-1', ticket_type='Refund')
+        self.f.get_doc.assert_not_called()
+        doc = Record(name='TKT-00002', ticket_type=None, check_permission=Mock(), save=Mock())
+        self.f.get_doc.side_effect = lambda *args, **kw: doc
+        with self.assertRaises(ValueError):
+            self.module.update_type('TKT-00002', 'Refund')
+        doc.save.assert_not_called()
+        self.module.ticket_settings.check_type.side_effect = lambda name: name
+        self.assertEqual(self.module.update_type('TKT-00002', 'General'), {'name': 'TKT-00002', 'ticket_type': 'General'})
+        doc.check_permission.assert_called_with('write')
+        doc.save.assert_called_once()
+
     def test_each_link_requires_message_and_contact_read_permission(self):
         self.module.validate_ticket(self.doc)
         self.message.check_permission.assert_called_once_with('read')
@@ -813,10 +853,19 @@ class EpisodeTests(unittest.TestCase):
     def get_doc(self, doctype, name=None, **kwargs):
         if isinstance(doctype, dict):
             self.ticket = Record(doctype, name='TKT-00001')
+            self.ticket.messages = [Record(row) for row in self.ticket.get('messages') or []]
             self.ticket.insert = Mock(return_value=self.ticket)
             self.ticket.save = Mock(return_value=self.ticket)
             return self.ticket
         return self.message if doctype == 'Relay Message' else self.ticket
+
+    def test_ai_handoff_episode_gets_the_decision_type(self):
+        self.module.ticket_settings.type_names.return_value = ['General', 'Return / Exchange']
+        run = Record(name='RUN-1', message=self.message.name,
+                     decision='{"reason":"Replace damaged parcel","ticket_type":"Return / Exchange"}')
+        self.message.direction = 'Incoming'
+        ticket = self.module.ensure_episode(self.message, owner='Sim Agent', run=run)
+        self.assertEqual((ticket.subject, ticket.ticket_type), ('Replace damaged parcel', 'Return / Exchange'))
 
     def test_same_source_replays_closed_released_ticket_without_reopening(self):
         ticket = self.module.ensure_episode(self.message, owner='Sim Agent')

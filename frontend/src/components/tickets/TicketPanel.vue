@@ -14,7 +14,7 @@ import { linkedRecords, nextStep } from '../../services/ticketPanel'
 import { isClosed, pickerOptions, statusLook } from '../../services/ticketSettings'
 import { dateTime } from '../relativeTime'
 
-// A ticket beside its list: what the customer wants, the next step, the records and messages once, and the actions in the footer.
+// A ticket beside its list: its summary, the next step, the records and messages once, and the actions in the footer.
 const props = defineProps({ ticket: Object, settings: Object, busy: Boolean, aiEnabled: Boolean, error: String })
 const emit = defineEmits(['update', 'close'])
 const contactLinks = ref([]), responding = ref(false)
@@ -80,7 +80,7 @@ watch(() => props.ticket.contact_person, async person => {
       </div>
 
       <section v-if="ticket.brief || step || aiShown" class="ticket-panel__summary" aria-label="Summary">
-        <h3 v-if="ticket.brief"><FeatherIcon name="sparkles" />What the customer wants</h3>
+        <h3 v-if="ticket.brief"><FeatherIcon name="sparkles" />Summary</h3>
         <p v-if="ticket.brief" class="ticket-panel__brief">{{ ticket.brief }}</p>
         <p v-if="step" class="ticket-panel__step"><b>Next step</b>{{ step }}</p>
         <div v-if="aiShown" class="ticket-panel__ai">
