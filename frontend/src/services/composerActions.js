@@ -37,9 +37,3 @@ export function pollProblem(question, options) {
   if (new Set(filled.map(option => option.toLowerCase())).size !== filled.length) return 'Each option must be different'
   return ''
 }
-
-// Reply with AI takes up to 10 files; each is uploaded on its own before the instruction is sent.
-export const MAX_AI_REPLY_FILES = 10
-export function aiReplyFilesProblem(attached, adding) {
-  return attached + adding > MAX_AI_REPLY_FILES ? `Attach at most ${MAX_AI_REPLY_FILES} files` : ''
-}

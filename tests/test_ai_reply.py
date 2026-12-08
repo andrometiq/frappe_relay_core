@@ -130,6 +130,13 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(self.frappe.enqueue.call_args.kwargs['note'], NOTE)
         self.assertTrue(result['ai_instruction'])
 
+    def test_any_number_of_files_moves_onto_the_note(self):
+        names = [f'f{index:07d}' for index in range(40)]
+        self.files.update({name: self.files['f0000001'] for name in names})
+        self.request(files=names)
+        moved = [call.args[1] for call in self.frappe.db.set_value.call_args_list if call.args[0] == 'File']
+        self.assertEqual(moved, names)
+
     def test_a_repeated_request_keeps_the_note_and_its_files(self):
         self.files['f0000001'] = _dict(self.files['f0000001'], attached_to_doctype='Relay Internal Comment',
                                        attached_to_name=NOTE)
@@ -153,11 +160,9 @@ class RequestTests(unittest.TestCase):
                     self.request()
                 self.frappe.db.commit.assert_not_called()
 
-    def test_bad_keys_and_too_many_files_are_refused(self):
+    def test_bad_keys_and_repeated_files_are_refused(self):
         with self.assertRaisesRegex(frappe.ValidationError, 'Invalid request key'):
             ai_reply.request(CHAT, 'Ask', 'short')
-        with self.assertRaisesRegex(frappe.ValidationError, 'at most 10'):
-            self.request(files=[f'f{index:07d}' for index in range(11)])
         with self.assertRaisesRegex(frappe.ValidationError, 'distinct'):
             self.request(files=['f0000001', 'f0000001'])
 
@@ -249,6 +254,62 @@ class FileTests(unittest.TestCase):
         for case in cases:
             with self.subTest(case), self.assertRaisesRegex(frappe.PermissionError, 'Reply with AI note of this chat'):
                 self.find(**case)
+
+
+class NoteFileDownloadTests(unittest.TestCase):
+    """ai_reply.file: the notes panel opens a file of a Reply with AI note after the note's own read check."""
+    def setUp(self):
+        self.frappe = self.enterContext(patch.object(ai_reply, 'frappe', fake_frappe()))
+        self.enterContext(patch.object(ai_reply, 'require_access'))
+        self.attached = Mock(file_name='cd.pdf', attached_to_doctype='Relay Internal Comment', attached_to_name=NOTE,
+                             is_private=1, get_content=Mock(return_value=b'%PDF'))
+        self.note = _dict(name=NOTE, relay_contact=CHAT, ai_instruction=1, deleted=0)
+        self.frappe.get_doc.side_effect = lambda doctype, name: self.attached if doctype == 'File' else self.note
+        self.authorize = self.enterContext(patch('relay_core.collaboration.authorize'))
+        self.response = self.enterContext(patch('relay_core.attachments.response', return_value='response'))
+
+    def test_a_reader_of_the_note_gets_the_file_inline_or_as_a_download(self):
+        self.assertEqual(ai_reply.file('f0000001', download=1), 'response')
+        self.authorize.assert_called_once_with(self.note)
+        self.response.assert_called_once_with(b'%PDF', 'application/pdf', 'cd.pdf', 1)
+
+    def test_a_file_of_another_record_a_plain_note_or_a_removed_note_is_refused(self):
+        for target, values in ((self.attached, {'attached_to_doctype': 'Relay Contact'}), (self.attached, {'is_private': 0}),
+                               (self.note, {'ai_instruction': 0}), (self.note, {'deleted': 1})):
+            with self.subTest(values):
+                previous = {key: getattr(target, key) for key in values}
+                for key, value in values.items():
+                    setattr(target, key, value)
+                with self.assertRaisesRegex(frappe.PermissionError, 'another record'):
+                    ai_reply.file('f0000001')
+                for key, value in previous.items():
+                    setattr(target, key, value)
+        self.response.assert_not_called()
+
+    def test_a_reader_who_may_not_read_the_note_is_refused(self):
+        self.authorize.side_effect = frappe.PermissionError('Conversation is not accessible')
+        with self.assertRaises(frappe.PermissionError):
+            ai_reply.file('f0000001')
+        self.response.assert_not_called()
+
+
+class NoteListTests(unittest.TestCase):
+    def test_the_notes_panel_lists_the_files_of_a_reply_with_ai_note_only(self):
+        from relay_core import collaboration
+        files = [{'file': 'f0000001', 'file_name': 'cd.pdf', 'size': 900, 'content_type': 'application/pdf'}]
+        fake = fake_frappe()
+        fake.db.get_value.return_value = 'Asha Staff'
+        note = _dict(name=NOTE, relay_contact=CHAT, body='Share the CD PDF', deleted=0, owner='staff@relay.test',
+                     messages=None, mentions='[]', ai_instruction=1)
+        with (patch.object(collaboration, 'frappe', fake), patch.object(collaboration, 'authorize'),
+              patch.object(collaboration, 'references', return_value=[]),
+              patch.object(ai_reply, 'note_files', return_value={NOTE: files}) as found):
+            listed = collaboration.serialize(note)
+            self.assertEqual((listed['ai_instruction'], listed['files']), (True, files))
+            for change in ({'ai_instruction': 0}, {'deleted': 1}):
+                with self.subTest(change):
+                    self.assertEqual(collaboration.serialize(_dict(note, **change))['files'], [])
+        found.assert_called_once_with([NOTE])
 
 
 if __name__ == '__main__':

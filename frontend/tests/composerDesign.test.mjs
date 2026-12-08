@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { overlayKeydown } from '../src/services/overlayFocus.js'
-import { composerActions, attachmentKinds, pollProblem, aiReplyFilesProblem } from '../src/services/composerActions.js'
+import { composerActions, attachmentKinds, pollProblem } from '../src/services/composerActions.js'
 import { channelCan, composerKinds } from '../src/services/enabledChannels.js'
 import { sha256Hex } from '../src/services/crypto.js'
 import { messageData } from '../src/components/messageContent.js'
@@ -62,8 +62,6 @@ test('reply with AI shows only when the server allows it, open or closed, never 
   assert.equal(composerActions({can,ai:true}).find(a=>a.id==='ai').label,'Reply with AI')
   assert.ok(!composerActions({can}).some(a=>a.id==='ai'))
   assert.ok(!composerActions({can,off:true,ai:true}).some(a=>a.id==='ai'))
-  assert.equal(aiReplyFilesProblem(8,2),'')
-  assert.equal(aiReplyFilesProblem(8,3),'Attach at most 10 files')
 })
 
 test('switching note and reply modes preserves separate drafts, mentions and assignment', async t => {

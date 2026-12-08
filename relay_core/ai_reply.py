@@ -16,7 +16,6 @@ from relay_core.ai import hand_over
 from relay_core.permissions import can_write, readable_contact, require_access
 
 DOCTYPE = 'Relay Internal Comment'
-MAX_FILES = 10
 MAX_INSTRUCTIONS = 10
 REQUEST_KEY = re.compile(r'^[A-Za-z0-9_-]{16,96}$')
 FILE_NAME = re.compile(r'^[0-9a-z]{4,140}$')
@@ -127,9 +126,9 @@ def request(contact, body, request_key, files=None, business_doctype=None, busin
 
 def file_names(files) -> list[str]:
     files = frappe.parse_json(files) if isinstance(files, str) else files or []
-    if (not isinstance(files, list) or len(files) > MAX_FILES or len(files) != len(set(files))
+    if (not isinstance(files, list) or len(files) != len(set(files))
             or not all(isinstance(name, str) and FILE_NAME.match(name) for name in files)):
-        frappe.throw(f'Attach at most {MAX_FILES} distinct uploaded files')
+        frappe.throw('Attach distinct uploaded files')
     return files
 
 
@@ -207,3 +206,22 @@ def instruction_file(message: str, name: str):
     if not (contact and note and note.relay_contact == contact and note.ai_instruction and not note.deleted):
         raise frappe.PermissionError('Send only a file of a Reply with AI note of this chat')
     return frappe.get_doc('File', file.name)
+
+
+@frappe.whitelist(methods=['GET'])
+def file(name, download=0):
+    """One file of a Reply with AI note, for a reader of the note: the notes panel opens or downloads it."""
+    from relay_core import collaboration
+    from relay_core.attachments import response
+    from relay_core.business_access import document_name
+    require_access()
+    document_name(name)
+    attached = frappe.get_doc('File', name)
+    if attached.attached_to_doctype != DOCTYPE or not attached.is_private:
+        frappe.throw('File belongs to another record', frappe.PermissionError)
+    note = frappe.get_doc(DOCTYPE, attached.attached_to_name)
+    if note.deleted or not note.ai_instruction:
+        frappe.throw('File belongs to another record', frappe.PermissionError)
+    collaboration.authorize(note)
+    mime = mimetypes.guess_type(attached.file_name)[0] or 'application/octet-stream'
+    return response(attached.get_content(encodings=()), mime, attached.file_name, download)

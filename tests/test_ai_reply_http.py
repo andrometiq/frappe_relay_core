@@ -21,7 +21,8 @@ class AIReplyHTTPTests(MCPSite):
         cls.operator = user('relay-ai-reply-staff@example.invalid', manager=True)
         cls.reader = cls.plain_user(frappe, 'relay-ai-reply-reader@example.invalid')
         frappe.get_doc('User', cls.reader).add_roles('Relay Read Only')
-        for actor in (cls.operator, cls.reader):
+        cls.outsider = cls.plain_user(frappe, 'relay-ai-reply-outsider@example.invalid')
+        for actor in (cls.operator, cls.reader, cls.outsider):
             cls.add_token(frappe, actor)
         rows = frappe.get_all('Relay Message', filters={'direction': 'Incoming', 'channel': ['in', frappe.get_all(
             'Relay Channel', filters={'channel': 'WhatsApp', 'enabled': 1}, pluck='name')]},
@@ -49,6 +50,9 @@ class AIReplyHTTPTests(MCPSite):
                                                         'attached_to_name': name}, pluck='name'):
                 frappe.delete_doc('File', file, ignore_permissions=True, force=True)
             frappe.delete_doc('Relay Internal Comment', name, ignore_permissions=True, force=True)
+        for file in frappe.get_all('File', filters={'owner': cls.operator, 'attached_to_doctype': 'Relay Contact',
+                                                    'attached_to_name': cls.chat}, pluck='name'):
+            frappe.delete_doc('File', file, ignore_permissions=True, force=True)
         frappe.db.set_single_value('Relay Settings', {'enable_ai_features': cls.ai_was,
                                                       'automation_test_contacts': cls.limit_was})
         frappe.db.commit()
@@ -101,6 +105,35 @@ class AIReplyHTTPTests(MCPSite):
         context = context['structuredContent']
         found = next(row for row in context['staff_instructions'] if row['comment'] == note['name'])
         self.assertEqual(found['files'][0]['file'], uploaded['name'])
+
+    def test_many_files_go_on_one_note_and_staff_open_them_from_the_notes_panel(self):
+        uploaded = [self.upload(f'stock-{index:02d}.txt', f'Stock list {index}'.encode()) for index in range(12)]
+        response = self.request('http-ai-reply-' + secrets.token_hex(6), [row['name'] for row in uploaded])
+        self.assertEqual(response.status_code, 200, response.text)
+        note = response.json()['message']
+        self.assertEqual(len(note['files']), 12)
+
+        notes = self.call('collaboration.comments', {'contact': self.chat}, write=False)
+        self.assertEqual(notes.status_code, 200, notes.text)
+        listed = next(row for row in notes.json()['message']['items'] if row['name'] == note['name'])
+        self.assertTrue(listed['ai_instruction'])
+        self.assertEqual(sorted(row['file_name'] for row in listed['files']), [f'stock-{index:02d}.txt' for index in range(12)])
+
+        first = next(row for row in listed['files'] if row['file_name'] == 'stock-00.txt')
+        opened = self.call('ai_reply.file', {'name': first['file'], 'download': 1}, write=False)
+        self.assertEqual(opened.status_code, 200, opened.text)
+        self.assertEqual(opened.content, b'Stock list 0')
+        self.assertIn('attachment; filename="stock-00.txt"', opened.headers['Content-Disposition'])
+        self.assertEqual(opened.headers['Cache-Control'], 'private, no-store')
+        denied = self.call('ai_reply.file', {'name': first['file']}, actor=self.outsider, write=False)
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertNotIn(b'Stock list', denied.content)
+
+    def test_a_file_that_is_not_on_a_reply_with_ai_note_cannot_be_opened(self):
+        loose = self.upload('loose.txt', b'Not sent yet')
+        response = self.call('ai_reply.file', {'name': loose['name']}, write=False)
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertNotIn(b'Not sent yet', response.content)
 
     def test_the_reply_window_offers_the_action(self):
         response = self.call('messaging.reply_window', {'message': self.message}, write=False)

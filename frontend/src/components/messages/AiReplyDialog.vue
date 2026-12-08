@@ -4,7 +4,6 @@ import { Button, Dialog, ErrorMessage, FeatherIcon, FormControl } from '@relay/u
 import { coreApi } from '../../services/coreApi'
 import { stableSubmission } from '../../services/submission'
 import { formatBytes } from '../../services/mediaCache'
-import { aiReplyFilesProblem, MAX_AI_REPLY_FILES } from '../../services/composerActions'
 import { randomUUID } from '../../services/crypto'
 import { businessScope } from '../../services/businessScope.js'
 
@@ -12,8 +11,10 @@ import { businessScope } from '../../services/businessScope.js'
 const open = defineModel({ type: Boolean, default: false })
 const props = defineProps({ contact: String, windowOpen: Boolean, businessDoctype: String, businessName: String })
 const emit = defineEmits(['sent'])
+// Any number of files; a few upload at a time, each with its own request.
+const UPLOADS_AT_ONCE = 3
 const body = ref(''), files = ref([]), busy = ref(false), error = ref(''), picker = ref(null)
-const uploading = computed(() => files.value.some(file => file.status === 'uploading'))
+const uploading = computed(() => files.value.some(file => ['waiting', 'uploading'].includes(file.status)))
 const ready = computed(() => body.value.trim() && body.value.length <= 4000 && !uploading.value
   && files.value.every(file => file.status === 'done'))
 
@@ -38,10 +39,11 @@ async function upload(row) {
 async function choose(event) {
   const chosen = [...(event.target.files || [])]
   event.target.value = ''
-  error.value = aiReplyFilesProblem(files.value.length, chosen.length)
-  if (error.value) return
+  if (!chosen.length) return
   files.value.push(...chosen.map(file => ({ key: randomUUID(), file, status: 'waiting', error: '', name: '' })))
-  for (const row of files.value.slice(-chosen.length)) await upload(row)
+  const waiting = files.value.slice(-chosen.length)
+  const worker = async () => { for (let row = waiting.shift(); row; row = waiting.shift()) if (files.value.includes(row)) await upload(row) }
+  await Promise.all(Array.from({ length: Math.min(UPLOADS_AT_ONCE, waiting.length) }, worker))
 }
 function remove(row) { files.value = files.value.filter(item => item !== row) }
 async function send() {
@@ -66,7 +68,7 @@ async function send() {
       <ul v-if="files.length" class="ai-reply-files" aria-label="Attached files">
         <li v-for="row in files" :key="row.key">
           <FeatherIcon :name="row.status === 'failed' ? 'alert-circle' : row.status === 'done' ? 'check' : 'loader-circle'" :size="15" />
-          <span><strong>{{ row.file.name }}</strong><small>{{ row.status === 'failed' ? row.error : row.status === 'done' ? formatBytes(row.file.size) : 'Uploading…' }}</small></span>
+          <span><strong>{{ row.file.name }}</strong><small>{{ row.status === 'failed' ? row.error : row.status === 'done' ? formatBytes(row.file.size) : row.status === 'waiting' ? 'Waiting…' : 'Uploading…' }}</small></span>
           <Button v-if="row.status === 'failed'" label="Retry" variant="ghost" :disabled="busy" @click="upload(row)" />
           <Button icon="x" variant="ghost" :aria-label="'Remove ' + row.file.name" :title="'Remove ' + row.file.name" :disabled="busy || row.status === 'uploading'" @click="remove(row)" />
         </li>
@@ -75,7 +77,7 @@ async function send() {
       <ErrorMessage :message="error" />
     </form>
     <template #actions="{ close }">
-      <Button label="Attach files" icon-left="paperclip" variant="ghost" :disabled="busy || files.length >= MAX_AI_REPLY_FILES" @click="picker?.click()" />
+      <Button label="Attach files" icon-left="paperclip" variant="ghost" :disabled="busy" @click="picker?.click()" />
       <span class="ai-reply-space" />
       <Button label="Cancel" variant="ghost" :disabled="busy" @click="close" />
       <Button type="submit" form="relay-ai-reply" label="Send to AI" icon-left="sparkles" variant="solid" :loading="busy" :disabled="!ready"
