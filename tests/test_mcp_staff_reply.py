@@ -13,10 +13,15 @@ MESSAGE, KEY, FILE = 'RELAY-MSG-0000000003', 'genie-RELAY-MSG-0000000003-note-1'
 SOURCE = _dict(name=MESSAGE, relay_contact='RELAY-CON-0000000001', direction='Incoming', sender_endpoint='919876543210')
 CHANNEL = _dict(name='RELAY-CH-1', channel='WhatsApp')
 PDF = b'%PDF-1.4 cd note'
+BODY = ('Hello {{1}},\n\nHere is the resolution we have taken for your ticket #{{2}}:\n\n{{3}}\n\n'
+        'Reply here if you need anything else.')
 UPDATE = {'name': 'meera_util_ticket_update_pdf_v1', 'language': 'en', 'status': 'APPROVED', 'components': [
-    {'type': 'HEADER', 'format': 'DOCUMENT'},
-    {'type': 'BODY', 'text': 'Hello {{1}}, an update on your ticket: {{2}}'},
-    {'type': 'FOOTER', 'text': 'Team Essdee'}]}
+    {'type': 'HEADER', 'format': 'DOCUMENT'}, {'type': 'BODY', 'text': BODY}, {'type': 'FOOTER', 'text': 'Team Essdee'}]}
+TEXT_UPDATE = {'name': 'meera_util_ticket_update_v1', 'components': [{'type': 'BODY', 'text': BODY}]}
+
+
+def body(*texts):
+    return {'type': 'body', 'parameters': [{'type': 'text', 'text': text} for text in texts]}
 
 
 def document(file_name='cd.pdf', raw=PDF):
@@ -61,31 +66,52 @@ class UpdateTemplateTests(unittest.TestCase):
         self.upload = self.enterContext(patch('relay_core.document_sends.upload', return_value='5550001'))
         self.enterContext(patch('relay_core.file_limits.get_media_max_bytes', return_value=5 * 1024 * 1024))
         self.keep = self.enterContext(patch('relay_core.document_sends.keep_copy'))
+        self.contact = self.enterContext(patch.object(frappe, 'db', Mock())).get_value
+        self.contact.return_value = _dict(display_name='Ravi Kumar', contact='')
+        self.tickets = self.enterContext(patch('relay_core.tickets.contact_tickets', return_value=['TKT-00007', 'TKT-00042']))
         self.send = self.enterContext(patch('relay_core.ticket_responses.send_template',
                                             return_value={'status': 'Submitted', 'message': 'RELAY-MSG-0000000009'}))
 
-    def test_the_document_template_carries_the_file_in_its_header_and_the_text_in_its_last_body_variable(self):
-        result = staff_reply.chat_send_update_template(MESSAGE, 'Your CD note is attached. Any new orders?', KEY,
-                                                       file=FILE, params=['Ravi'])
+    def test_the_document_template_names_the_customer_and_ticket_with_the_text_and_file(self):
+        result = staff_reply.chat_send_update_template(MESSAGE, 'Your CD note is attached. Any new orders?', KEY, file=FILE)
         self.settings.assert_called_once_with('document')
+        self.tickets.assert_called_once_with(SOURCE.relay_contact)
         self.upload.assert_called_once_with(CHANNEL, 'cd.pdf', PDF, 'document', 'application/pdf')
         source, channel, data, key = self.send.call_args.args
         self.assertEqual((source, channel, key), (SOURCE, CHANNEL, KEY))
         self.assertEqual(data, {'name': 'meera_util_ticket_update_document_v1', 'language': 'en', 'components': [
             {'type': 'header', 'parameters': [{'type': 'document', 'document': {'id': '5550001', 'filename': 'cd.pdf'}}]},
-            {'type': 'body', 'parameters': [{'type': 'text', 'text': 'Ravi'},
-                                            {'type': 'text', 'text': 'Your CD note is attached. Any new orders?'}]}]})
+            body('Ravi Kumar', 'TKT-00042', 'Your CD note is attached. Any new orders?')]})
         self.keep.assert_called_once_with(self.send.return_value, 'cd.pdf', PDF)
         self.assertEqual(result['template'], 'meera_util_ticket_update_document_v1')
 
-    def test_without_a_file_the_text_template_is_used(self):
-        self.definition.return_value = {'name': 'meera_util_ticket_update_text_v1', 'components': [
-            {'type': 'BODY', 'text': 'Update: {{1}}'}]}
-        staff_reply.chat_send_update_template(MESSAGE, 'Your ticket is closed.', KEY)
+    def test_without_a_file_the_text_template_is_used_and_line_breaks_become_spaces(self):
+        self.definition.return_value = TEXT_UPDATE
+        staff_reply.chat_send_update_template(MESSAGE, 'Your ticket is closed.\n\nThanks,\tteam', KEY)
         self.settings.assert_called_once_with('text')
         self.upload.assert_not_called()
         self.assertEqual(self.send.call_args.args[2]['components'],
-                         [{'type': 'body', 'parameters': [{'type': 'text', 'text': 'Your ticket is closed.'}]}])
+                         [body('Ravi Kumar', 'TKT-00042', 'Your ticket is closed. Thanks, team')])
+
+    def test_the_agent_may_name_the_customer_and_the_reference(self):
+        self.definition.return_value = TEXT_UPDATE
+        staff_reply.chat_send_update_template(MESSAGE, 'Dispatched today.', KEY, customer_name='Ravi',
+                                              reference='SO-2026-0042')
+        self.tickets.assert_not_called()
+        self.assertEqual(self.send.call_args.args[2]['components'], [body('Ravi', 'SO-2026-0042', 'Dispatched today.')])
+
+    def test_a_contact_without_a_name_is_greeted_as_customer(self):
+        self.definition.return_value = TEXT_UPDATE
+        self.contact.return_value = _dict(display_name='', contact='')
+        staff_reply.chat_send_update_template(MESSAGE, 'Closed.', KEY)
+        self.assertEqual(self.send.call_args.args[2]['components'], [body('Customer', 'TKT-00042', 'Closed.')])
+
+    def test_a_chat_without_a_ticket_needs_a_reference(self):
+        self.tickets.return_value = []
+        with self.assertRaisesRegex(ToolError, 'no ticket: pass reference'):
+            staff_reply.chat_send_update_template(MESSAGE, 'Closed.', KEY, file=FILE)
+        self.upload.assert_not_called()
+        self.send.assert_not_called()
 
     def test_an_open_window_a_missing_setting_or_a_mismatched_template_is_refused(self):
         self.window.return_value = True
@@ -96,16 +122,19 @@ class UpdateTemplateTests(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, 'No document header update template is set in Relay Settings'):
             staff_reply.chat_send_update_template(MESSAGE, 'Hi', KEY, file=FILE)
         self.settings.side_effect = lambda kind: ('meera_util_ticket_update_v1', 'en')
-        with self.assertRaisesRegex(ToolError, 'must have a text and a body variable'):
+        with self.assertRaisesRegex(ToolError, 'must have a text and three body variables'):
+            staff_reply.chat_send_update_template(MESSAGE, 'Hi', KEY)
+        self.definition.return_value = {'name': 'x', 'components': [{'type': 'BODY', 'text': 'Update: {{1}}'}]}
+        with self.assertRaisesRegex(ToolError, 'three body variables'):
             staff_reply.chat_send_update_template(MESSAGE, 'Hi', KEY)
         self.definition.return_value = None
         with self.assertRaisesRegex(ToolError, 'is not on this WhatsApp number'):
             staff_reply.chat_send_update_template(MESSAGE, 'Hi', KEY)
+        with self.assertRaisesRegex(ToolError, 'Write the update text'):
+            staff_reply.chat_send_update_template(MESSAGE, ' \n ', KEY)
         self.send.assert_not_called()
 
-    def test_a_missing_variable_and_a_foreign_file_are_refused(self):
-        with self.assertRaisesRegex(ToolError, 'Missing Body value 1'):
-            staff_reply.chat_send_update_template(MESSAGE, 'Hi', KEY, file=FILE)
+    def test_a_foreign_file_is_refused(self):
         self.found.side_effect = frappe.PermissionError('no')
         with self.assertRaisesRegex(ToolError, 'Reply with AI note of this chat'):
             staff_reply.chat_send_update_template(MESSAGE, 'Hi', KEY, file=FILE)

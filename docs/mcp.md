@@ -443,13 +443,13 @@ Reply with text to the chat of one message (WhatsApp or Telegram). Recipient and
 
 ### `chat_send_update_template` (S)
 
-Send a staff update on WhatsApp after the 24-hour window closed: the approved update template that Relay Settings names for the file kind (none, document, image or video), with text in its last body variable and the file of a Reply with AI note in its header.
+Send a staff update on WhatsApp after the 24-hour window closed: the approved update template that Relay Settings names for the file kind (none, document, image or video). Its body reads "Hello {{1}}, here is the resolution we have taken for your ticket #{{2}}: {{3}}": Relay fills {{1}} with the customer name, {{2}} with the ticket reference and {{3}} with text, and puts the file of a Reply with AI note in the header. Line breaks in the values become spaces, as WhatsApp requires.
 
-- **Use when:** a staff instruction must reach the customer and reply_context reply_window.open is false.
+- **Use when:** a staff instruction must reach the customer and reply_context reply_window.open is false. Send one per file, the text on the first; with no files, send one without file.
 - **Do not use when:** the window is open; use chat_send_text and chat_send_staff_file.
 - **Returns:** {name: action, status, message, template}. The same request_key returns the first result.
-- **Common errors:** "Send only a file of a Reply with AI note of this chat (reply_context staff_instructions)"; "The reply window is open: send chat_send_text or chat_send_staff_file"; "No <kind> update template is set in Relay Settings"; "Choose an approved template"; "Missing Body value 1" when params lacks a variable.
-- **Arguments:** `message`, `text`, `file`?, `request_key`, `params`?, `after_message`?
+- **Common errors:** "Send only a file of a Reply with AI note of this chat (reply_context staff_instructions)"; "The reply window is open: send chat_send_text or chat_send_staff_file"; "No <kind> update template is set in Relay Settings"; "This chat has no ticket: pass reference"; "Choose an approved template".
+- **Arguments:** `message`, `text`, `file`?, `request_key`, `customer_name`?, `reference`?, `after_message`?
 
 ### `chat_start` (S)
 

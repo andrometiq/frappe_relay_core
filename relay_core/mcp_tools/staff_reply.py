@@ -1,6 +1,7 @@
 """Sends for a staff Reply with AI note: its files while the reply window is open, an update template after it closed."""
 import base64
 import mimetypes
+import re
 
 import frappe
 
@@ -9,7 +10,8 @@ from relay_core.mcp_tools.registry import REQUEST_KEY, SEND, ToolError, obj, too
 
 FILE = {'type': 'string', 'minLength': 4, 'maxLength': 140,
         'description': 'The file id of a Reply with AI note, from reply_context staff_instructions[].files[].file.'}
-TEXT = {'type': 'string', 'minLength': 1, 'maxLength': 1024}
+TEXT = {'type': 'string', 'minLength': 1, 'maxLength': 900,
+        'description': 'The update for {{3}}: the resolution or news staff gave, in one short paragraph.'}
 NOT_A_NOTE_FILE = 'Send only a file of a Reply with AI note of this chat (reply_context staff_instructions)'
 LABELS = {'text': 'text', 'document': 'document header', 'image': 'image header', 'video': 'video header'}
 
@@ -50,20 +52,28 @@ def chat_send_staff_file(message, file, request_key, caption=None):
 
 @tool('chat_send_update_template', SEND, obj({
     'message': MESSAGE, 'text': TEXT, 'file': FILE, 'request_key': REQUEST_KEY,
-    'params': {'type': ['object', 'array'], 'description': 'Values of the template variables before the last body '
-               'variable: a list in template order, or an object by variable name.'}}, ('message', 'text', 'request_key')), {
+    'customer_name': {'type': 'string', 'maxLength': 60, 'description': 'The name for "Hello {{1}}". Leave it out: '
+                      'Relay uses the chat contact\'s name. Pass it only to correct a wrong or missing name.'},
+    'reference': {'type': 'string', 'maxLength': 40, 'description': 'The number for "your ticket #{{2}}". Leave it out: '
+                  'Relay uses the chat\'s newest ticket (TKT-...). When the chat has no ticket, pass the order, invoice '
+                  'or document number the update is about, or create the ticket with tickets_create first.'}},
+    ('message', 'text', 'request_key')), {
     'summary': 'Send a staff update on WhatsApp after the 24-hour window closed: the approved update template that '
-               'Relay Settings names for the file kind (none, document, image or video), with text in its last body '
-               'variable and the file of a Reply with AI note in its header.',
-    'use_when': 'a staff instruction must reach the customer and reply_context reply_window.open is false.',
+               'Relay Settings names for the file kind (none, document, image or video). Its body reads "Hello {{1}}, '
+               'here is the resolution we have taken for your ticket #{{2}}: {{3}}": Relay fills {{1}} with the '
+               'customer name, {{2}} with the ticket reference and {{3}} with text, and puts the file of a Reply with '
+               'AI note in the header. Line breaks in the values become spaces, as WhatsApp requires.',
+    'use_when': 'a staff instruction must reach the customer and reply_context reply_window.open is false. Send one '
+                'per file, the text on the first; with no files, send one without file.',
     'avoid_when': 'the window is open; use chat_send_text and chat_send_staff_file.',
     'returns': '{name: action, status, message, template}. The same request_key returns the first result.',
     'errors': f'"{NOT_A_NOTE_FILE}"; "The reply window is open: send chat_send_text or chat_send_staff_file"; "No '
-              '<kind> update template is set in Relay Settings"; "Choose an approved template"; "Missing Body value 1" '
-              'when params lacks a variable.'}, chat=True)
-def chat_send_update_template(message, text, request_key, file=None, params=None):
+              '<kind> update template is set in Relay Settings"; "This chat has no ticket: pass reference"; "Choose '
+              'an approved template".'}, chat=True)
+def chat_send_update_template(message, text, request_key, file=None, customer_name=None, reference=None):
     from relay_core import messaging, ticket_responses
     from relay_core.ai_reply import is_window_open, update_template
+    from relay_core.bulk_sheet import build_components
     source, channel, _ = messaging.readable_source(message)
     if channel.channel != 'WhatsApp' or source.direction != 'Incoming':
         raise ToolError('Give a customer message of a WhatsApp chat; on other channels send chat_send_text')
@@ -74,15 +84,41 @@ def chat_send_update_template(message, text, request_key, file=None, params=None
     name, language = update_template(kind)
     if not name:
         raise ToolError(f'No {LABELS[kind]} update template is set in Relay Settings; ask a Relay manager to set it')
+    if not plain(text):
+        raise ToolError('Write the update text')
+    fields, keys = update_fields(channel.name, name, language, kind)
+    texts = (plain(customer_name) or contact_name(source.relay_contact),
+             plain(reference) or chat_ticket(source.relay_contact), plain(text))
     raw = file_bytes(document) if document else None
-    components = template_components(channel.name, name, language, kind, text, params,
-                                     header_media(channel, document.file_name, raw, kind) if document else None)
+    header = header_media(channel, document.file_name, raw, kind) if document else None
+    components = build_components(fields, {**dict(zip(keys, texts)), 'header_media': header}, header)
     result = ticket_responses.send_template(source, channel, {'name': name, 'language': language,
                                                               'components': components}, request_key)
     if document:
         from relay_core.document_sends import keep_copy
         keep_copy(result, document.file_name, raw)
     return {**result, 'template': name}
+
+
+def plain(value) -> str:
+    """WhatsApp refuses template values with line breaks, tabs or more than four spaces in a row."""
+    return re.sub(r'\s+', ' ', value or '').strip()
+
+
+def contact_name(contact: str) -> str:
+    """The chat contact's name as staff see it, else the name of its Frappe Contact, else "Customer"."""
+    relay = frappe.db.get_value('Relay Contact', contact, ['display_name', 'contact'], as_dict=True)
+    person = relay.contact and frappe.db.get_value('Contact', relay.contact, 'full_name')
+    return plain(relay.display_name or person)[:60] or 'Customer'
+
+
+def chat_ticket(contact: str) -> str:
+    """The chat's newest ticket, else a ToolError that asks the agent for a reference."""
+    from relay_core.tickets import contact_tickets
+    if tickets := contact_tickets(contact):
+        return max(tickets)
+    raise ToolError('This chat has no ticket: pass reference (the order, invoice or document number of the update), '
+                    'or create a ticket with tickets_create first')
 
 
 def header_kind(file_name: str) -> str:
@@ -108,10 +144,10 @@ def header_media(channel, file_name: str, raw: bytes, kind: str) -> dict:
     return {'id': media_id, **({'filename': file_name} if kind == 'document' else {})}
 
 
-def template_components(channel, name, language, kind, text, params, header):
-    """The template's send components: text in the last body variable, params in the others, the file in the header."""
-    from relay_core.bulk_sheet import build_components, template_fields
-    from relay_core.messaging_api import template_values
+def update_fields(channel, name, language, kind):
+    """The template's send fields and its three body keys (customer name, reference, text). ToolError when the
+    template is missing or has another shape."""
+    from relay_core.bulk_sheet import template_fields
     from relay_core.whatsapp_templates import definition
     found = definition(name, language, channel)
     if not found:
@@ -122,12 +158,8 @@ def template_components(channel, name, language, kind, text, params, header):
     except ValueError as error:
         raise ToolError(f'Template {name} cannot be sent: {error}') from None
     media = next((field['media'] for field in fields if field.get('media')), None)
-    body = [field for field in fields if field['component'] == 'body']
-    if media != (None if kind == 'text' else kind) or not body:
-        raise ToolError(f'Template {name} must have a {LABELS[kind]} and a body variable for the text')
-    others = [field for field in fields if not field.get('media') and field is not body[-1]]
-    try:
-        values = {**template_values(others, params, None), body[-1]['key']: text, 'header_media': header}
-    except ValueError as error:
-        raise ToolError(str(error)) from None
-    return build_components(fields, values, header)
+    others = [field for field in fields if not field.get('media')]
+    if media != (None if kind == 'text' else kind) or [field['component'] for field in others] != ['body'] * 3:
+        raise ToolError(f'Template {name} must have a {LABELS[kind]} and three body variables: customer name, '
+                        'reference and update text')
+    return fields, [field['key'] for field in others]

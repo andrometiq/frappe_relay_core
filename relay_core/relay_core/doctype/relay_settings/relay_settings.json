@@ -242,7 +242,7 @@
       "label": "Reply with AI",
       "fieldtype": "Section Break",
       "depends_on": "enable_ai_features",
-      "description": "Approved WhatsApp templates the AI sends a staff update with when the 24-hour reply window is closed. The AI puts the update text in the last body variable and the file in the header. Leave empty to offer Reply with AI only while the window is open."
+      "description": "Approved WhatsApp templates the AI sends a staff update with when the 24-hour reply window is closed. Each needs three body variables: {{1}} customer name, {{2}} ticket or order reference, {{3}} update text. The AI puts the file in the header. Leave empty to offer Reply with AI only while the window is open."
     },
     {
       "fieldname": "ai_update_template",
