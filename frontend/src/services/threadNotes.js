@@ -18,3 +18,8 @@ export function notesInThread(rows, notes, { more = false, newer = false } = {})
   }
   return [...result, ...shown]
 }
+
+// A file of a Reply with AI note; the server rechecks that the viewer may read the note.
+export function noteFileURL(file, download = false) {
+  return '/api/method/relay_core.ai_reply.file?name=' + encodeURIComponent(file.file) + (download ? '&download=1' : '')
+}

@@ -471,7 +471,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
         <template #note><NoteComposer :key="noteContact" :contact="noteContact" v-bind="noteBusiness" :messages="noteMessages" :reply-to="noteReply"
           @busy="noteBusy = $event" @added="showToast('Note added'); threadNotes.load()" @clear-messages="noteMessages = []" @clear-reply="noteReply = null" /></template>
       </EmailComposer>
-      <MessageComposer v-else-if="source && (replyOff || channelEnabled(provider))" :key="source.channel + source.sender_endpoint" :off-text="replyOff" :lock="lock" :contact-name="activeThread?.contact_label || title" :mode="composeMode" :note-busy="noteBusy" @mode="setComposeMode" @template="startInChat(true)" @closed="replyClosed = $event">
+      <MessageComposer v-else-if="source && (replyOff || channelEnabled(provider))" :key="source.channel + source.sender_endpoint" :off-text="replyOff" :lock="lock" :contact-name="activeThread?.contact_label || title" :mode="composeMode" :note-busy="noteBusy" @mode="setComposeMode" @template="startInChat(true)" @closed="replyClosed = $event" @ai-sent="showToast('Sent to the AI'); threadNotes.load()">
         <template #note><NoteComposer :key="noteContact" :contact="noteContact" v-bind="noteBusiness" :messages="noteMessages" :reply-to="noteReply"
           @busy="noteBusy = $event" @added="showToast('Note added'); threadNotes.load()" @clear-messages="noteMessages = []" @clear-reply="noteReply = null" /></template>
       </MessageComposer>

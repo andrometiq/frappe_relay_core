@@ -5,6 +5,7 @@ import { Button, ErrorMessage } from "@relay/ui";
 import { useRealtimeRefresh } from "../../composables/useRealtimeRefresh";
 import ChatPanel from "./ChatPanel.vue";
 import UserAvatar from "../UserAvatar.vue";
+import NoteFiles from "./NoteFiles.vue";
 import { coreApi } from "../../services/coreApi";
 import { dateTime } from "../relativeTime";
 // The list of notes for one chat. New notes and replies are written in the composer's Internal note mode.
@@ -94,6 +95,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: more, root: notesView
           <UserAvatar :user="row.author" :label="row.author_name" size="sm" />
           <strong>{{ row.author_name }}</strong
           ><time>{{ dateTime(row.creation) }}</time>
+          <span v-if="row.ai_instruction" class="note-ai">Reply with AI</span>
         </div>
         <div v-if="row.assigned_to" class="note-task">
           {{ row.task_status === "Done" ? "Completed" : "Open task" }} ·
@@ -130,6 +132,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: more, root: notesView
           </div>
         </form>
         <p v-else>{{ row.deleted ? "Note removed" : row.body }}</p>
+        <NoteFiles v-if="editing !== row.name" :files="row.files" />
         <div v-if="!row.deleted && editing !== row.name" class="note-controls">
           <Button
             label="Reply to note"
@@ -188,6 +191,12 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: more, root: notesView
   gap: 8px;
   flex-wrap: wrap;
   font-size: 12px;
+}
+.note-ai {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  @apply bg-surface-gray-2 text-ink-gray-6;
 }
 .note-author time {
   font-size: 10px;

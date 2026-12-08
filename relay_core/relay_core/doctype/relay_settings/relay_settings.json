@@ -32,6 +32,12 @@
     "send_whatsapp_typing",
     "whatsapp_margin_percent",
     "whatsapp_category_rates",
+    "ai_reply_section",
+    "ai_update_template",
+    "ai_update_document_template",
+    "ai_update_image_template",
+    "ai_update_video_template",
+    "ai_update_template_language",
     "opt_out_section",
     "opt_out_keywords",
     "opt_in_keywords",
@@ -232,6 +238,39 @@
       "description": "Charge per message for each category, such as {\"MARKETING\": 0.86}, used when Meta sends no cost (a WABA billed through a partner). The margin is not added. Only a System Manager can change it."
     },
     {
+      "fieldname": "ai_reply_section",
+      "label": "Reply with AI",
+      "fieldtype": "Section Break",
+      "depends_on": "enable_ai_features",
+      "description": "Approved WhatsApp templates the AI sends a staff update with when the 24-hour reply window is closed. Each needs three body variables: {{1}} customer name, {{2}} ticket or order reference, {{3}} update text. The AI puts the file in the header. Leave empty to offer Reply with AI only while the window is open."
+    },
+    {
+      "fieldname": "ai_update_template",
+      "label": "Update template (text)",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "ai_update_document_template",
+      "label": "Update template (document header)",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "ai_update_image_template",
+      "label": "Update template (image header)",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "ai_update_video_template",
+      "label": "Update template (video header)",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "ai_update_template_language",
+      "label": "Update template language",
+      "fieldtype": "Data",
+      "default": "en"
+    },
+    {
       "fieldname": "opt_out_section",
       "label": "Marketing opt-out",
       "fieldtype": "Section Break"
@@ -297,5 +336,5 @@
       "print": 1
     }
   ],
-  "modified": "2026-12-02 10:00:00.000000"
+  "modified": "2026-12-08 10:00:00.000000"
 }

@@ -987,14 +987,17 @@ def require_reply_window(source, channel, context):
 
 @frappe.whitelist(methods=['GET'])
 def reply_window(message):
-    """A chat on a disabled channel reads as closed; permission failures still deny."""
+    """A chat on a disabled channel reads as closed; permission failures still deny. ai_reply: staff may ask the
+    chat's AI agent to reply (Reply with AI)."""
     source, channel = readable_message(message)
     if not is_current(channel, connection_value('relay_hub_account')):
         return {'open': False, 'channel_disabled': True}
     require_binding(source)
-    if channel.channel!='WhatsApp' or context_of(source).get('group_id'):return {'open':True}
+    from relay_core.ai_reply import is_available
+    if channel.channel!='WhatsApp' or context_of(source).get('group_id'):
+        return {'open':True,'ai_reply':is_available(source.relay_contact)}
     from relay_core.service_window import status
-    return status(source.relay_contact,channel.name,source.sender_endpoint)
+    return {**status(source.relay_contact,channel.name,source.sender_endpoint),'ai_reply':is_available(source.relay_contact)}
 
 
 @frappe.whitelist(methods=['GET'])

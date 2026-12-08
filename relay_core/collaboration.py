@@ -94,6 +94,7 @@ def editable(doc):
 
 
 def serialize(doc):
+    from relay_core.ai_reply import note_files
     authorize(doc)
     values = [] if doc.deleted else references(doc.relay_contact, doc.messages or [])
     return {'name':doc.name,'body':'' if doc.deleted else doc.body,'deleted':bool(doc.deleted),
@@ -101,7 +102,8 @@ def serialize(doc):
             'creation':doc.creation,'modified':doc.modified,'messages':values,'reply_to':doc.reply_to,
             'can_edit':not doc.deleted and editable(doc),'assigned_to':doc.assigned_to,'task_status':doc.task_status,
             'can_complete':not doc.deleted and bool(doc.assigned_to) and (editable(doc) or doc.assigned_to==frappe.session.user),
-            'mentions':frappe.parse_json(doc.mentions) or []}
+            'mentions':frappe.parse_json(doc.mentions) or [],'ai_instruction':bool(doc.get('ai_instruction')),
+            'files':note_files([doc.name]).get(doc.name,[]) if doc.get('ai_instruction') and not doc.deleted else []}
 
 
 @frappe.whitelist(methods=['GET'])
