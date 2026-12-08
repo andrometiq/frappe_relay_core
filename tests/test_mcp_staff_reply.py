@@ -104,7 +104,7 @@ class UpdateTemplateTests(unittest.TestCase):
         self.definition.return_value = TEXT_UPDATE
         self.contact.return_value = _dict(display_name='', contact='')
         staff_reply.chat_send_update_template(MESSAGE, 'Closed.', KEY)
-        self.assertEqual(self.send.call_args.args[2]['components'], [body('Customer', 'TKT-00042', 'Closed.')])
+        self.assertEqual(self.send.call_args.args[2]['components'], [body('there', 'TKT-00042', 'Closed.')])
 
     def test_a_chat_without_a_ticket_needs_a_reference(self):
         self.tickets.return_value = []

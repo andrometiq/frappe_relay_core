@@ -109,7 +109,7 @@ def contact_name(contact: str) -> str:
     """The chat contact's name as staff see it, else the name of its Frappe Contact, else "Customer"."""
     relay = frappe.db.get_value('Relay Contact', contact, ['display_name', 'contact'], as_dict=True)
     person = relay.contact and frappe.db.get_value('Contact', relay.contact, 'full_name')
-    return plain(relay.display_name or person)[:60] or 'Customer'
+    return plain(relay.display_name or person)[:60] or 'there'
 
 
 def chat_ticket(contact: str) -> str:
