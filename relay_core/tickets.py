@@ -268,23 +268,35 @@ def enrich_episode(ticket, message, run=None, *, new=False):
     if message.name not in {row.message for row in ticket.messages}:
         ticket.append('messages', {'message': message.name})
     title, brief = episode_description(message, run)
+    ticket_type = decision_type(run)
     if new:
         ticket.subject, ticket.brief = title, brief
+        ticket.ticket_type = ticket.get('ticket_type') or ticket_type
+        return
+    if not run or not run.get('decision'):
         return
     # Never replace existing prose except the original automatic fallback, and never
     # after an audited edit (even if a person restored the original wording).
     first = frappe.get_doc('Relay Message', ticket.messages[0].message)
     fallback = episode_description(first)
-    desired = (title, brief)
+    desired = (title, brief, ticket_type)
     candidates = [field for field, old, value in zip(('subject', 'brief'), fallback, desired)
                   if ticket.get(field) == old and old != value]
-    if not candidates or not run or not run.get('decision'):
+    if ticket_type and not ticket.get('ticket_type'):
+        candidates.append('ticket_type')
+    if not candidates:
         return
     versions = frappe.get_all('Version', filters={'ref_doctype': 'Relay Ticket', 'docname': ticket.name}, pluck='data')
     edited = {change[0] for data in versions for change in _history_json(data).get('changed', []) if change}
-    for field, value in zip(('subject', 'brief'), desired):
+    for field, value in zip(('subject', 'brief', 'ticket_type'), desired):
         if field in candidates and field not in edited:
             setattr(ticket, field, value)
+
+
+def decision_type(run):
+    """The decision's ticket type when it names a configured type; the AI may name none or an unknown one."""
+    value = _history_json(run.get('decision')).get('ticket_type') if run else None
+    return value if isinstance(value, str) and value in ticket_settings.type_names() else None
 
 
 def ensure_episode(message=None, *, owner=None, run=None, subject='Conversation needs attention',
@@ -584,6 +596,8 @@ def create(subject, messages=None, brief='', assigned_to='', ticket_type=None, t
         frappe.throw('Choose the business record of the ticket')
     if messages:
         business_doctype, business_name = chat_business(messages, business_doctype, business_name)
+    if ticket_type:
+        ticket_settings.check_type(ticket_type)
     values = {'doctype': 'Relay Ticket', 'subject': subject, 'brief': brief,
               'ticket_type': ticket_type or None, 'ticket_status': ticket_status or None,
               'assigned_to': assigned_to or None,
@@ -650,6 +664,16 @@ def update_status(name, status):
     doc.ticket_status = status
     doc.save()
     return {'name': doc.name, 'ticket_status': doc.ticket_status}
+
+
+def update_type(name, ticket_type):
+    require_access()
+    validate_reference(name, 'TKT')
+    doc = frappe.get_doc('Relay Ticket', name, for_update=True)
+    doc.check_permission('write')
+    doc.ticket_type = ticket_settings.check_type(ticket_type)
+    doc.save()
+    return {'name': doc.name, 'ticket_type': doc.ticket_type}
 
 
 @frappe.whitelist(methods=['GET'])

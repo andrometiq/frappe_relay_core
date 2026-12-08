@@ -44,6 +44,12 @@ class TicketSettingsTests(unittest.TestCase):
         self.module.seed_defaults()
         self.assertEqual({call.args[0]['doctype'] for call in self.f.get_doc.call_args_list}, {'Relay Ticket Status'})
 
+    def test_an_unknown_ticket_type_fails_with_the_valid_names(self):
+        self.f.get_all = Mock(return_value=['Order Request', 'General'])
+        self.assertEqual(self.module.check_type('General'), 'General')
+        with self.assertRaisesRegex(ValueError, 'Unknown ticket type "Refund". Use one of: Order Request, General'):
+            self.module.check_type('Refund')
+
     def test_a_ticket_without_status_starts_in_the_first_open_status(self):
         doc = Doc(ticket_status=None)
         self.module.apply(doc)

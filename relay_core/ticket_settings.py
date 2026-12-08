@@ -32,6 +32,19 @@ def status_of(status_type):
     return rows[0]
 
 
+def type_names():
+    """The configured ticket type names, in their sort order."""
+    return frappe.get_all(DOCTYPES['type'], pluck='name', order_by='sort_order asc, name asc', limit_page_length=0)
+
+
+def check_type(name):
+    """An unknown ticket type fails with the valid names, so a caller can pick one."""
+    names = type_names()
+    if name not in names:
+        frappe.throw(f'Unknown ticket type "{name}". Use one of: {", ".join(names) or "(none configured)"}')
+    return name
+
+
 def is_closed(doc):
     return frappe.db.get_value(DOCTYPES['status'], doc.get('ticket_status'), 'state') == 'Closed'
 
