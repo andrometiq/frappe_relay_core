@@ -15,8 +15,9 @@ NO_SUMMARY_TYPES = frozenset({'Table', 'Table MultiSelect', 'Password', 'Code', 
 
 def read(contact: str, limit: int = 20) -> dict:
     """The contact, its business record, persona, active events, knowledge, the contact's summary and mood, recent
-    messages and the reply window."""
+    messages, the reply window and the staff's Reply with AI instructions."""
     from relay_core import api
+    from relay_core.ai_reply import staff_instructions
     profile = api.contact_profile(contact)
     page = api.messages(contact, limit=limit)
     newest = page['items'][-1] if page['items'] else None
@@ -27,7 +28,8 @@ def read(contact: str, limit: int = 20) -> dict:
             'persona': readable(PERSONA, lambda: persona_of(company, business)),
             'events': readable(EVENT, lambda: events_of(business, company)),
             'knowledge': readable(PLAYBOOK, lambda: knowledge_of(business, company)),
-            'summary': summary, 'mood': mood, 'messages': page, 'reply_window': reply_window(page['items'])}
+            'summary': summary, 'mood': mood, 'messages': page, 'reply_window': reply_window(page['items']),
+            'staff_instructions': staff_instructions(contact)}
 
 
 def summary_of(contact, newest) -> tuple[dict | None, dict | None]:

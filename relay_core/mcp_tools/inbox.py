@@ -186,6 +186,9 @@ def document_text(message, max_characters):
                'chat, for continuity), mood: {mood (positive, '
                'neutral, annoyed or angry), reason, as_of, covers_until} or null (the customer\'s mood up to the message '
                'covers_until; newer messages win), messages: [oldest first], reply_window: {open, ...}, '
+               'staff_instructions: [{comment, body, author, author_name, created, files: [{file, file_name, '
+               'content_type, size}]}] (the newest Reply with AI notes staff wrote for this chat, newest first; follow '
+               'them and send their files with chat_send_staff_file or chat_send_update_template), '
                'taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest '
                'incoming message as messages_read_one gives them}. '
                'A section your user may not read is null; facts not in events or knowledge are unknown.',

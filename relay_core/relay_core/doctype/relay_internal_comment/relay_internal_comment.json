@@ -16,6 +16,7 @@
     "assigned_to",
     "task_status",
     "mentions",
+    "ai_instruction",
     "business_doctype",
     "business_name"
   ],
@@ -76,6 +77,13 @@
       "fieldtype": "JSON"
     },
     {
+      "fieldname": "ai_instruction",
+      "label": "Reply with AI instruction",
+      "fieldtype": "Check",
+      "read_only": 1,
+      "description": "Staff asked the AI to act on this note. The AI reads it, and sends its files, in later turns of this chat."
+    },
+    {
       "fieldname": "business_doctype",
       "fieldtype": "Link",
       "options": "DocType",
@@ -98,5 +106,5 @@
       "print": 1
     }
   ],
-  "modified": "2026-10-25 12:00:00.000000"
+  "modified": "2026-12-08 10:00:00.000000"
 }

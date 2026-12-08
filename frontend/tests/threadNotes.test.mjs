@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { notesInThread } from '../src/services/threadNotes.js'
+import { noteFileURL, notesInThread } from '../src/services/threadNotes.js'
 
 const message = (name, sent_at) => ({ name, sent_at })
 const note = (name, creation, extra = {}) => ({ name, creation, body: 'Check stock', author_name: 'Asha', ...extra })
@@ -35,4 +35,12 @@ test('added notes show in the thread at once and live note changes come from Soc
   const thread = await read('components/messages/MessageThread.vue')
   assert.match(thread, /<article v-if="message\.note" class="note-bubble"/)
   assert.match(thread, /Only your team sees this/)
+})
+
+test('files of a Reply with AI note open or download through the note read check', async () => {
+  const file = { file: 'ab12cd34', file_name: 'CD note.pdf', size: 900 }
+  assert.equal(noteFileURL(file), '/api/method/relay_core.ai_reply.file?name=ab12cd34')
+  assert.equal(noteFileURL(file, true), '/api/method/relay_core.ai_reply.file?name=ab12cd34&download=1')
+  const read = path => readFile(new URL('../src/components/messages/' + path, import.meta.url), 'utf8')
+  for (const view of ['InternalNotes.vue', 'MessageThread.vue']) assert.match(await read(view), /<NoteFiles [^>]*:files="(row|message\.note)\.files"/)
 })

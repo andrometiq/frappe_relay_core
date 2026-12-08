@@ -28,9 +28,12 @@ class ReadTests(unittest.TestCase):
                 patch.object(reply_context, 'events_of', return_value=[{'title': 'Fair'}]) as events, \
                 patch.object(reply_context, 'knowledge_of', return_value=[{'title': 'Returns'}]) as knowledge, \
                 patch.object(reply_context, 'summary_of', return_value=({'this_week': 'Asked for rates'}, {'mood': 'neutral'})), \
-                patch('relay_core.messaging.reply_window', return_value={'open': True}) as window:
+                patch('relay_core.messaging.reply_window', return_value={'open': True}) as window, \
+                patch('relay_core.ai_reply.staff_instructions', return_value=[{'comment': 'RELAY-NOTE-0000000001'}]) as notes:
             result = reply_context.read(CON, 5)
         messages.assert_called_once_with(CON, limit=5)
+        notes.assert_called_once_with(CON)
+        self.assertEqual(result['staff_instructions'], [{'comment': 'RELAY-NOTE-0000000001'}])
         return result, dict(persona=persona, events=events, knowledge=knowledge, window=window)
 
     def test_the_newest_message_gives_the_record_and_the_company(self):

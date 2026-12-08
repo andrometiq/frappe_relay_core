@@ -29,7 +29,7 @@ RULES: dict[str, tuple[str, ...]] = {
     'chat_send_other': ('message', 'sticker'), 'chat_send_file': ('file_target', 'message_channel'), 'chat_send_media': ('number',),
     'chat_send_template': ('number', 'business'), 'chat_send_email': ('message', 'message_channel', 'emails'), 'chat_start': ('person', 'business'),
     'app_tools_list': ('message',), 'app_tool_call': ('message',), 'app_tools_run_code': ('message',),
-    'app_tool_send_file': ('message',), 'tickets_create': ('messages',), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
+    'app_tool_send_file': ('message',), 'chat_send_staff_file': ('message',), 'chat_send_update_template': ('message',), 'tickets_create': ('messages',), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
     'memory_read': ('memory',),
 }
 # check: what it requires, for docs/mcp.md.
