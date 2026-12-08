@@ -943,10 +943,10 @@ Change the components of an existing template. Meta reviews it again.
 
 Create a ticket from 1-50 readable messages of one business scope, or of one contact when the chat has no business record.
 
-- **Use when:** a customer request needs follow-up by the team.
+- **Use when:** a customer request needs follow-up by the team. Set ticket_type to the configured type that fits; tickets_read lists them.
 - **Do not use when:** a ticket for these messages exists; check tickets_list.
 - **Returns:** {name, ticket_status}.
-- **Common errors:** "Messages must be a list of 1-50 references"; messages of different business records, or of different contacts when the chat has no business record.
+- **Common errors:** "Messages must be a list of 1-50 references"; messages of different business records, or of different contacts when the chat has no business record; an unknown ticket_type, with the valid type names.
 - **Arguments:** `subject`, `messages`, `brief`?, `ticket_type`?
 
 ### `tickets_list` (R)
@@ -965,17 +965,17 @@ Read one ticket with its linked messages and a page of its transcript.
 
 - **Use when:** you work on a ticket or need its history.
 - **Do not use when:** you only need the list; use tickets_list.
-- **Returns:** {ticket: the ticket, transcript: {items, next}}.
+- **Returns:** {ticket: the ticket, transcript: {items, next}, ticket_types: the valid ticket type names}.
 - **Common errors:** "Not found" or "Not permitted" for a ticket outside the user's scope.
 - **Arguments:** `name`, `after`?
 
 ### `tickets_update` (W)
 
-Change a ticket: set status, assign to a user, claim it from AI, close it, or add an internal comment.
+Change a ticket: set status or type, assign to a user, claim it from AI, close it, or add an internal comment.
 
 - **Use when:** the user asks to move, hand over, take or close a ticket.
 - **Do not use when:** you want to message the customer; use chat_send_text.
 - **Returns:** the updated ticket fields.
-- **Common errors:** value is required for status (a status name), assign (a user email) and comment (text); "Not permitted" when assigning without the manager role.
+- **Common errors:** value is required for status (a status name), type (a ticket type name; an unknown one fails with the valid names), assign (a user email) and comment (text); "Not permitted" when assigning without the manager role.
 - **Arguments:** `name`, `action`, `value`?
 

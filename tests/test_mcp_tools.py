@@ -101,7 +101,8 @@ CASES = {
     'tickets_list': ({'query': 'late', 'contact': CON}, [('relay_core.tickets', 'directory', {'items': [], 'next': None, 'total': 0})],
                      ((), {'query': 'late', 'ticket_status': None, 'mine': None, 'contact': CON, 'after': None, 'limit': 30,
                            'with_total': 1})),
-    'tickets_read': ({'name': 'TKT-00001'}, [('relay_core.tickets', 'read', {}), ('relay_core.tickets', 'transcript', {})], (('TKT-00001',), {})),
+    'tickets_read': ({'name': 'TKT-00001'}, [('relay_core.tickets', 'read', {}), ('relay_core.tickets', 'transcript', {}),
+                                             ('relay_core.ticket_settings', 'type_names', ['General'])], (('TKT-00001',), {})),
     'tickets_create': ({'subject': 'Late', 'messages': [MSG]}, [('relay_core.tickets', 'create', {})],
                        (('Late', [MSG]), {'brief': '', 'ticket_type': None})),
     'tickets_update': ({'name': 'TKT-00001', 'action': 'status', 'value': 'Closed'}, [('relay_core.tickets', 'update_status', {})],
@@ -303,6 +304,14 @@ class WrappedCallTests(unittest.TestCase):
                 if expected:
                     self.assertEqual((mocks[0].call_args.args, mocks[0].call_args.kwargs), expected)
                 self.assertIsNotNone(result)
+
+    def test_tickets_update_sets_the_type_and_needs_a_value(self):
+        result, (target,) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'type', 'value': 'General'},
+                                     [('relay_core.tickets', 'update_type', {'ticket_type': 'General'})])
+        self.assertEqual(target.call_args.args, ('TKT-00001', 'General'))
+        self.assertEqual(result, {'ticket_type': 'General'})
+        with self.assertRaises(registry.ToolError):
+            registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='type')
 
     def test_list_tools_take_a_page_limit_up_to_200_and_return_the_total(self):
         cases = (('tickets_list', {'limit': 150}, 'relay_core.tickets', 'directory',

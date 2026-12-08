@@ -729,6 +729,7 @@ class SharedAdapterTests(unittest.TestCase):
         self.enterContext(patch('relay_core.ai.capabilities.active', side_effect=ValueError('Capability is not approved')))
         self.enterContext(patch('relay_core.ai.knowledge.prompt', return_value=''))
         self.enterContext(patch('relay_core.ai.persona.prompt', return_value=''))
+        self.enterContext(patch('relay_core.ticket_settings.type_names', return_value=[]))
         # Privacy lookup data is supplied by the dedicated reply guard tests.
         guard_db = framework()
         guard_db.db.exists.return_value = False

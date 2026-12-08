@@ -9,7 +9,7 @@ import test_ai_skills as fixtures
 from test_ai_skills import Doc
 from relay_core import ai_features
 from relay_core.ai import evals, knowledge, language, matching, reply_guard, service, skills
-from relay_core.ai.adapter import SYSTEM_RULES
+from relay_core.ai.adapter import RESPONSE, SYSTEM_RULES
 
 
 class OwnerBoundaries(unittest.TestCase):
@@ -156,6 +156,16 @@ class DecisionPath(unittest.TestCase):
         self.assertIn('Events and conversation memory — reference facts:', system)
         self.assertIn('Riverside Traders Association on 5 Nov at Sampleville', text)
         self.assertNotIn('Riverside Traders Association on 5 Nov at Sampleville', system)
+
+    def test_prompt_lists_the_ticket_types_and_a_handoff_keeps_the_chosen_type(self):
+        with patch('relay_core.ticket_settings.type_names', return_value=['General', 'Return / Exchange']), \
+                patch.object(self.case.agent.AgentRun, 'run_route', return_value=self.case.outcome(
+                    {'reply': '', 'handoff': True, 'reason': 'Wants to return a damaged parcel',
+                     'ticket_type': 'Return / Exchange'})) as model:
+            decision = self.complete('Overview of the event?', {})
+        self.assertIn('\nTicket types:\n["General", "Return / Exchange"]\n', model.call_args.args[2][0])
+        self.assertIn('ticket_type', RESPONSE['required'])
+        self.assertEqual(decision['ticket_type'], 'Return / Exchange')
 
     def test_management_instructions_follow_the_system_rules_and_override_the_rest(self):
         from relay_core.ai.knowledge import MANAGEMENT_RULE

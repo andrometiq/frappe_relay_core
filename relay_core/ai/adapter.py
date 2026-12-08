@@ -3,6 +3,7 @@ import time
 import json
 import re
 import frappe
+from relay_core import ticket_settings
 from relay_core.ai.tools import Reader, contracts, PrivacyDenied, check_identity_arguments, own_record_arguments
 from relay_core.automation.contracts import validate_search
 from relay_core.ai.render import field_names
@@ -76,7 +77,9 @@ SYSTEM_RULES = ('You are a Relay business assistant. These rules take priority o
         'in the written order. Leave reply empty ONLY when actions are proposed, a search is declared, '
         'or handoff is true. Otherwise provide a non-empty reply to the sender. '
         'Return JSON with reply, handoff, reason, search, decline (false unless declining a private request), '
-        'identity_claim (false unless set above) and data_question (true for record-data requests, false otherwise).'))
+        'identity_claim (false unless set above), data_question (true for record-data requests, false otherwise) '
+        'and ticket_type (when handoff is true, the one listed ticket type that best fits the request; '
+        'otherwise, or when none fits, null).'))
 
 READ_ONLY_RULE = ('\nYou only read and reply. You cannot change, cancel, create or record anything for the sender. '
                   'For such a request, say politely that you cannot do it, set handoff=true and give the request as '
@@ -92,8 +95,8 @@ RESPONSE = {'type': 'object', 'additionalProperties': False,
     'properties': {'reply': {'type': 'string', 'maxLength': 2000}, 'handoff': {'type': 'boolean'},
                    'reason': {'type': 'string', 'maxLength': 500}, 'decline': {'type': 'boolean'},
                    'search': SEARCH_DECLARATION, 'data_question': {'type': 'boolean'},
-                   'identity_claim': {'type': 'boolean'}},
-    'required': ['reply', 'handoff', 'reason', 'decline', 'search', 'data_question', 'identity_claim']}
+                   'identity_claim': {'type': 'boolean'}, 'ticket_type': {'type': ['string', 'null'], 'maxLength': 140}},
+    'required': ['reply', 'handoff', 'reason', 'decline', 'search', 'data_question', 'identity_claim', 'ticket_type']}
 DECISION_KEYS = {'reply', 'handoff', 'reason', 'data_question'}
 MATCH_RESPONSE = {'type': 'object', 'additionalProperties': False,
     'properties': {'human_request': {'type': 'boolean'}, 'decline': {'type': 'boolean'},
@@ -209,6 +212,7 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
         + '\nKnowledge base — standing instructions:\n' + (knowledge or '(none)')
         + '\nPersona — reply as this persona, within the rules above:\n' + (persona or '(none)')
         + playbook_index(core, skill, business, scope)
+        + '\nTicket types:\n' + json.dumps(ticket_settings.type_names())
         + '\nEvents and conversation memory — reference facts:\nSee reference_data in the input.' + '\nReferences:\n' + json.dumps(catalogue) +
         '\nAllowed actions:\n' + json.dumps(core.action_schemas) +
         '\nAuthorized search:\n' + json.dumps(search) + '\nSkill:\n' + skill.instructions +
@@ -246,6 +250,8 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
             raise ValueError('Invalid skill decision')
         value = dict(value, search=search_declaration(value.get('search')))
         if any(type(value.get(key, False)) is not bool for key in ('data_question', 'decline', 'identity_claim')):
+            raise ValueError('Invalid skill decision')
+        if value.get('ticket_type') is not None and not isinstance(value['ticket_type'], str):
             raise ValueError('Invalid skill decision')
         if type(value['handoff']) is not bool or not isinstance(value['reply'], str) or len(value['reply']) > 2000 or not isinstance(value['reason'], str) or len(value['reason']) > 500:
             raise ValueError('Invalid skill decision')
