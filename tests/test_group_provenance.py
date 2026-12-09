@@ -40,8 +40,8 @@ class ProvenanceTests(unittest.TestCase):
     def test_a_private_chat_keeps_its_public_handle_and_a_group_does_not(self):
         event = self.event(); message = event['payload']['message']
         event['sender'] = '55012345'; message.pop('message_thread_id')
-        message['chat'] = {'id': 55012345, 'type': 'private', 'username': 'ravitex'}
-        self.assertEqual(telegram_message(event)['username'], 'ravitex')
+        message['chat'] = {'id': 55012345, 'type': 'private', 'username': 'acmetex'}
+        self.assertEqual(telegram_message(event)['username'], 'acmetex')
         message['chat']['username'] = 'no spaces allowed'
         self.assertNotIn('username', telegram_message(event))
         group = self.event(); group['payload']['message']['chat']['username'] = 'groupname'

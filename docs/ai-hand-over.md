@@ -66,15 +66,15 @@ The agent's `chat_send_text` passes `message` (the newest customer message), `af
 
 ## Staff instruction (Reply with AI)
 
-Staff can ask the agent to act in a chat with "Reply with AI" in the composer. Staff write a free-form instruction and attach files of any type. Relay saves the instruction as an internal note with `ai_instruction` set and keeps the files as private Files on that note. Relay then hands the chat to the agent once per note.
+Staff can ask the agent to act in a chat with "Reply with AI" in the composer or in the ticket panel. Staff write a free-form instruction and attach files of any type. Relay saves the instruction as an internal note with `ai_instruction` set and keeps the files as private Files on that note. Relay then hands the chat to the agent once per note.
 
 | Item | Behaviour |
 | --- | --- |
-| Shown when | AI features are on, the contact is allowed by Automation test contacts, the user can write, the chat's newest customer message has a Live conversation-agent skill, the chat is not a group, no person holds an MCP chat claim, and the channel is enabled. When the 24-hour window is closed, the text update template must also be set in Relay Settings. `messaging.reply_window` returns `ai_reply: true` then. |
+| Shown when | AI features are on, the contact is allowed by Automation test contacts, the user can write, the chat's newest customer message has a Live conversation-agent skill, the chat is not a group, no person holds an MCP chat claim, and the channel is enabled. When the 24-hour window is closed, the text update template must also be set in Relay Settings. `messaging.reply_window` returns `ai_reply: true` then. `GET relay_core.ai_reply.availability(contact)` returns `{available, reason, window_open}`; the ticket panel shows `reason` on a disabled button. |
 | Upload | `POST relay_core.ai_reply.upload(contact, filename, content_base64)` keeps one file (at most 10 MB) for the next request. Upload each file with its own call. A request takes any number of files; the dialog uploads 3 at a time. |
-| Request | `POST relay_core.ai_reply.request(contact, body, request_key, files, business_doctype?, business_name?)` saves the note with its uploaded files and queues the hand-over. A repeated `request_key` returns the same note and does not hand it over again. |
+| Request | `POST relay_core.ai_reply.request(contact, body, request_key, files, business_doctype?, business_name?, ticket?)` saves the note with its uploaded files and queues the hand-over. A repeated `request_key` returns the same note and does not hand it over again. With `ticket`, the user must be able to edit the ticket and its first message must be in this chat. The note then takes the ticket's business record when none is given, and the ticket gets one comment "Asked the AI to reply" with the instruction and the file names. |
 | Job | Job id `relay-ai-staff-instruction:<note>`, once per note. It does not check the staff takeover and it never changes the chat's pause. |
-| Body | The body of the chat's newest customer message, plus `staff_instruction: {comment, body, author, author_name, created, files: [{file, file_name, content_type, size}]}`. |
+| Body | The body of the chat's newest customer message, plus `staff_instruction: {comment, body, author, author_name, created, files: [{file, file_name, content_type, size}], ticket}`. `ticket` is the ticket the request came from, else null. Use it as the `reference` of `chat_send_update_template`. |
 | Files in the notes panel | `collaboration.comments` returns `ai_instruction` and `files` for each note. `GET relay_core.ai_reply.file(name, download?)` opens or downloads a note file after the note's read check. |
 | Header | `X-Relay-Delivery: <note name>` (`RELAY-NOTE-##########`), so the agent can tell it from the customer message hand-over of the same `message_id`. |
 
@@ -88,4 +88,4 @@ Each update template has exactly three body variables, in this order:
 | `{{2}}` | Reference: `reference` when the agent passes it, else the chat's newest ticket (`TKT-#####`). When the chat has no ticket, the tool refuses with "This chat has no ticket: pass reference"; the agent then passes the order, invoice or document number of the update, or creates a ticket with `tickets_create` first. |
 | `{{3}}` | The update `text`. |
 
-Relay replaces line breaks, tabs and repeated spaces in the three values with one space, because WhatsApp refuses them in template variables. Example: the Essdee templates `meera_util_ticket_update_v1` (text), `meera_util_ticket_update_pdf_v1` (document), `meera_util_ticket_update_image_v1` (image) and `meera_util_ticket_update_video_v1` (video) read "Hello {{1}}, Here is the resolution we have taken for your ticket #{{2}}: {{3}} ...".
+Relay replaces line breaks, tabs and repeated spaces in the three values with one space, because WhatsApp refuses them in template variables. Example: the templates `ticket_update_v1` (text), `ticket_update_pdf_v1` (document), `ticket_update_image_v1` (image) and `ticket_update_video_v1` (video) read "Hello {{1}}, Here is the resolution we have taken for your ticket #{{2}}: {{3}} ...".

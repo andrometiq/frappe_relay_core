@@ -38,7 +38,7 @@ test('added notes show in the thread at once and live note changes come from Soc
 })
 
 test('files of a Reply with AI note open or download through the note read check', async () => {
-  const file = { file: 'ab12cd34', file_name: 'CD note.pdf', size: 900 }
+  const file = { file: 'ab12cd34', file_name: 'Resolution note.pdf', size: 900 }
   assert.equal(noteFileURL(file), '/api/method/relay_core.ai_reply.file?name=ab12cd34')
   assert.equal(noteFileURL(file, true), '/api/method/relay_core.ai_reply.file?name=ab12cd34&download=1')
   const read = path => readFile(new URL('../src/components/messages/' + path, import.meta.url), 'utf8')

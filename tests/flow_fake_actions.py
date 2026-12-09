@@ -1,4 +1,5 @@
-"""Stand-ins for the Andrometiq /help business actions, registered only inside flow site tests."""
+"""Stand-ins for the /help business actions of a custom app, registered only inside flow site tests. The keys match the
+actions of the imported legacy /help flow."""
 CALLS = []
 
 

@@ -35,7 +35,7 @@ class BusinessProfileTests(unittest.TestCase):
         self.assertFalse(business_types.is_profile_field(None))
 
     def test_profile_keeps_order_formats_values_and_drops_restricted_fields(self):
-        doc = _dict(doctype='YRP Retailer', credit_limit=125000, territory='', is_frozen=0)
+        doc = _dict(doctype='Acme Retailer', credit_limit=125000, territory='', is_frozen=0)
         self.assertEqual(business_types.profile(doc), [
             {'label': 'Credit Limit', 'value': '₹ 125,000.00'},
             {'label': 'Territory', 'value': ''},
@@ -46,7 +46,7 @@ class BusinessProfileTests(unittest.TestCase):
         self.assertEqual(business_types.profile(doc)[1], {'label': 'Region', 'value': 'South India'},
                          'A label override and a Link shown by its title')
         filters = self.fake.get_all.call_args.kwargs['filters']
-        self.assertEqual(filters, {'parent': 'YRP Retailer', 'parenttype': 'Relay Contact Type', 'parentfield': 'profile_fields'})
+        self.assertEqual(filters, {'parent': 'Acme Retailer', 'parenttype': 'Relay Contact Type', 'parentfield': 'profile_fields'})
         self.assertEqual(self.fake.get_all.call_args.kwargs['limit_page_length'], business_types.MAX_PROFILE_FIELDS)
 
     def test_no_picked_fields_gives_an_empty_profile(self):
@@ -54,7 +54,7 @@ class BusinessProfileTests(unittest.TestCase):
         self.assertEqual(business_types.profile(_dict(doctype='Customer')), [])
 
     def test_type_label_uses_the_configured_label(self):
-        self.assertEqual(business_types.type_label('YRP Retailer'), 'Retailer')
+        self.assertEqual(business_types.type_label('Acme Retailer'), 'Retailer')
         self.fake.db.get_value.return_value = None
         self.assertEqual(business_types.type_label('Customer'), 'Customer')
 

@@ -353,6 +353,7 @@ function keydown(event) {
           </template>
         </ComposerMore>
         <Button v-if="!closed && can('saved_replies')" class="composer-tool hit-zone" icon="zap" variant="ghost" aria-label="Saved replies" title="Saved replies" :disabled="busy" @click="moreAction('saved')" />
+        <Button v-if="aiReply" class="composer-tool hit-zone" icon="sparkles" variant="ghost" aria-label="Reply with AI" title="Reply with AI" :disabled="busy" @click="moreAction('ai')" />
         <span v-if="windowLabel" class="composer-window-hint" :class="{ 'is-short': windowHint }" role="status"><FeatherIcon name="clock" :size="13" />{{ windowLabel }}</span>
         <Button v-if="!closed" class="composer-send hit-zone" :label="isMobile ? '' : 'Send'" icon="send" aria-label="Send" :aria-description="sendTitle" :title="sendTitle" type="submit" variant="solid" :disabled="!canSend" />
       </div>

@@ -171,6 +171,11 @@ test('a live reply window recheck keeps Send open; a new source waits for its wi
   assert.equal(view.canSend.value,true)
 })
 
+test('Reply with AI is a button beside the message box as well as in "+"', async () => {
+  const template = await readFile(new URL('../src/components/messages/MessageComposer.vue', import.meta.url), 'utf8')
+  assert.match(template, /<Button v-if="aiReply" class="composer-tool[^>]*aria-label="Reply with AI"[^>]*@click="moreAction\('ai'\)"/)
+})
+
 test('the reply window decides Reply with AI, also for chats without a window', async t => {
   const plain=fixture(t);await settle()
   assert.ok(!plain.view.actions.value.some(a=>a.id==='ai'))

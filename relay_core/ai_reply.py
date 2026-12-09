@@ -72,13 +72,29 @@ def blocker(contact: str) -> str:
     return ''
 
 
+def reason(contact: str) -> str:
+    """blocker(), with a failing check, such as a disabled channel, read as its message."""
+    try:
+        return blocker(contact)
+    except (frappe.PermissionError, frappe.ValidationError, frappe.DoesNotExistError, ValueError) as error:
+        frappe.clear_messages()
+        return str(error) or 'This chat cannot take an AI reply now'
+
+
 def is_available(contact: str) -> bool:
     """The Reply with AI action shows: blocker() finds no reason. A failing check hides it."""
-    try:
-        return not blocker(contact)
-    except (frappe.PermissionError, frappe.ValidationError, frappe.DoesNotExistError, ValueError):
-        frappe.clear_messages()
-        return False
+    return not reason(contact)
+
+
+@frappe.whitelist(methods=['GET'])
+def availability(contact):
+    """Whether staff may ask the AI to reply in the chat now: {available, reason, window_open}. The ticket panel shows
+    the reason on a disabled Reply with AI button."""
+    require_access()
+    readable_contact(contact)
+    found = reason(contact)
+    return {'available': not found, 'reason': found,
+            'window_open': not found and is_window_open(hand_over.newest_customer_message(contact).name)}
 
 
 @frappe.whitelist(methods=['POST'])
@@ -98,30 +114,56 @@ def upload(contact, filename, content_base64):
 
 
 @frappe.whitelist(methods=['POST'])
-def request(contact, body, request_key, files=None, business_doctype=None, business_name=None):
+def request(contact, body, request_key, files=None, business_doctype=None, business_name=None, ticket=None):
     """Save the staff note with its uploaded files and hand the chat to its AI agent once. A repeated request_key
     returns the first note and never hands it over twice. The note belongs to the given business, else to the
-    business of the newest customer message, as collaboration.add requires for a contact of several businesses."""
+    ticket's or the newest customer message's business, as collaboration.add requires for a contact of several
+    businesses. A request from a ticket adds a comment on the ticket and names the ticket in the hand-over."""
     from relay_core import collaboration, locks
     require_access()
     readable_contact(contact)
     if not isinstance(request_key, str) or not REQUEST_KEY.match(request_key):
         frappe.throw('Invalid request key')
     names = file_names(files)
-    if reason := blocker(contact):
-        frappe.throw(reason, frappe.PermissionError)
+    source = ticket_of(ticket, contact) if ticket else None
+    if found := blocker(contact):
+        frappe.throw(found, frappe.PermissionError)
     if not (business_doctype or business_name):
-        anchor = hand_over.newest_customer_message(contact)
-        business_doctype, business_name = anchor.get('business_doctype'), anchor.get('business_name')
+        if not (source and source.get('business_name')):
+            source = hand_over.newest_customer_message(contact)
+        business_doctype, business_name = source.get('business_doctype'), source.get('business_name')
     with locks.lock('relay-ai-reply-' + frappe.session.user + ':' + request_key, timeout=30, blocking_timeout=5):
         note = collaboration.add(contact, body, 'ai-' + request_key, business_doctype=business_doctype,
                                  business_name=business_name)
+        first = not frappe.db.get_value(DOCTYPE, note['name'], 'ai_instruction')
         frappe.db.set_value(DOCTYPE, note['name'], 'ai_instruction', 1, update_modified=False)
         for name in names:
             take_file(name, contact, note['name'])
+        attached = note_files([note['name']]).get(note['name'], [])
+        if ticket and first:
+            comment_on_ticket(ticket, note['body'], attached)
         frappe.db.commit()
-    queue(note['name'])
-    return {**note, 'ai_instruction': True, 'files': note_files([note['name']]).get(note['name'], [])}
+    queue(note['name'], ticket)
+    return {**note, 'ai_instruction': True, 'ticket': ticket, 'files': attached}
+
+
+def ticket_of(name, contact: str):
+    """The ticket staff ask from, after its write check. Its chat, the contact of its first message, must be this chat."""
+    from relay_core.api import validate_reference
+    validate_reference(name, 'TKT')
+    doc = frappe.get_doc('Relay Ticket', name)
+    doc.check_permission('write')
+    first = doc.messages[0].message if doc.messages else None
+    if not first or frappe.db.get_value('Relay Message', first, 'relay_contact') != contact:
+        frappe.throw('The ticket belongs to another chat', frappe.PermissionError)
+    return doc
+
+
+def comment_on_ticket(ticket: str, body: str, files: list) -> None:
+    """Show the request in the ticket's comments, as a ticket response shows there."""
+    from relay_core.ticket_tags import insert_comment
+    names = ', '.join(row['file_name'] for row in files)
+    insert_comment(ticket, ('Asked the AI to reply\n' + body + ('\nFiles: ' + names if names else ''))[:4000], [])
 
 
 def file_names(files) -> list[str]:
@@ -144,12 +186,12 @@ def take_file(name: str, contact: str, note: str) -> None:
     frappe.db.set_value('File', name, {'attached_to_doctype': DOCTYPE, 'attached_to_name': note}, update_modified=False)
 
 
-def queue(note: str) -> None:
-    frappe.enqueue('relay_core.ai_reply.deliver', note=note, queue=hand_over.QUEUE, timeout=hand_over.TIMEOUT + 20,
-                   job_id=JOB + note, deduplicate=True)
+def queue(note: str, ticket: str | None = None) -> None:
+    frappe.enqueue('relay_core.ai_reply.deliver', note=note, ticket=ticket, queue=hand_over.QUEUE,
+                   timeout=hand_over.TIMEOUT + 20, job_id=JOB + note, deduplicate=True)
 
 
-def deliver(note: str) -> None:
+def deliver(note: str, ticket: str | None = None) -> None:
     """The background job: hand the chat to its agent with the note, at most once per note. It skips the takeover
     check (staff asked) and leaves the pause as it is. A refusal is logged, never retried."""
     from frappe_tools.ai.conversation import HandOverError
@@ -162,7 +204,8 @@ def deliver(note: str) -> None:
     if doc.deleted or not skill:
         frappe.log_error(title='Relay AI staff instruction not handed over', message=f'{note}: no live AI agent for the chat.')
         return
-    body = {**hand_over.payload(anchor), 'staff_instruction': instruction(doc, note_files([note]).get(note, []))}
+    body = {**hand_over.payload(anchor),
+            'staff_instruction': {**instruction(doc, note_files([note]).get(note, [])), 'ticket': ticket}}
     try:
         send(skill.ai_model, hand_over.ROUTE, body, headers={'X-Relay-Delivery': note}, timeout=hand_over.TIMEOUT)
     except HandOverError as error:

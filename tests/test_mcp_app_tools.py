@@ -99,7 +99,7 @@ class AppToolCase(unittest.TestCase):
             get_value=lambda key: self.cache.get(key, (None,))[0]), create=True))
         self.enterContext(patch.object(frappe, 'session', types.SimpleNamespace(user='agent@example.com'), create=True))
         self.enterContext(patch.object(frappe, 'log_error', create=True))
-        self.enterContext(patch('relay_core.mcp_tools.coordination.client_name', return_value='meera'))
+        self.enterContext(patch('relay_core.mcp_tools.coordination.client_name', return_value='agent'))
         self.permitted = self.enterContext(patch.object(app_tools, 'permitted_document', return_value=types.SimpleNamespace(
             relay_contact=CON, channel='RELAY-CH-0000000001')))
         self.readable = self.enterContext(patch.object(app_tools, 'readable_contact'))
@@ -353,7 +353,7 @@ class McpToolTests(AppToolCase):
         self.assertEqual((log['subject'], log['status'], log['reference_name'], log['user']),
                          ('MCP app_tool_call', 'Success', CON, 'agent@example.com'))
         content = json.loads(log['content'])
-        self.assertEqual((content['app_tool'], content['message'], content['client']), ('acme.open_orders', MSG, 'meera'))
+        self.assertEqual((content['app_tool'], content['message'], content['client']), ('acme.open_orders', MSG, 'agent'))
         self.assertEqual(content['calls'][0]['status'], 'ok')
         self.assertNotIn('Delivered', log['content'])
         frappe.db.commit.assert_not_called()

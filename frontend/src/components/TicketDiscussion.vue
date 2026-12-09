@@ -35,6 +35,7 @@ watch(() => props.ticket.name, name => {
   open(name)
 }, { immediate: true })
 useRealtimeRefresh([], ['tickets'], load)
+defineExpose({ load })
 </script>
 
 <template>

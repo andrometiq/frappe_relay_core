@@ -76,13 +76,44 @@ class GateTests(unittest.TestCase):
 
     def test_a_closed_window_needs_the_text_update_template(self):
         self.window.return_value = False
-        self.template.return_value = ('meera_util_ticket_update_v1', 'en')
+        self.template.return_value = ('ticket_update_v1', 'en')
         self.assertEqual(ai_reply.blocker(CHAT), '')
         self.template.assert_called_once_with('text')
 
     def test_a_disabled_channel_hides_the_action_instead_of_failing(self):
         self.window.side_effect = frappe.PermissionError('Conversation channel is disabled')
         self.assertFalse(ai_reply.is_available(CHAT))
+        self.assertEqual(ai_reply.reason(CHAT), 'Conversation channel is disabled')
+
+
+class AvailabilityTests(unittest.TestCase):
+    """ai_reply.availability: the ticket panel's Reply with AI button, enabled or disabled with the reason."""
+    def setUp(self):
+        self.enterContext(patch.object(ai_reply, 'frappe', fake_frappe()))
+        self.access = self.enterContext(patch.object(ai_reply, 'require_access'))
+        self.reader = self.enterContext(patch.object(ai_reply, 'readable_contact'))
+        self.blocker = self.enterContext(patch.object(ai_reply, 'blocker', return_value=''))
+        self.enterContext(patch.object(ai_reply.hand_over, 'newest_customer_message', return_value=ANCHOR))
+        self.window = self.enterContext(patch.object(ai_reply, 'is_window_open', return_value=False))
+
+    def test_an_open_chat_is_available_with_its_reply_window(self):
+        self.assertEqual(ai_reply.availability(CHAT), {'available': True, 'reason': '', 'window_open': False})
+        self.reader.assert_called_once_with(CHAT)
+        self.window.assert_called_once_with(ANCHOR.name)
+
+    def test_a_blocked_chat_gives_the_reason_and_a_failing_check_its_message(self):
+        self.blocker.return_value = 'No live AI agent answers this chat'
+        self.assertEqual(ai_reply.availability(CHAT), {'available': False, 'reason': 'No live AI agent answers this chat',
+                                                       'window_open': False})
+        self.blocker.side_effect = frappe.PermissionError('Conversation channel is disabled')
+        self.assertEqual(ai_reply.availability(CHAT)['reason'], 'Conversation channel is disabled')
+        self.window.assert_not_called()
+
+    def test_a_user_who_cannot_read_the_chat_is_refused(self):
+        self.reader.side_effect = frappe.PermissionError('Not permitted')
+        with self.assertRaises(frappe.PermissionError):
+            ai_reply.availability(CHAT)
+        self.blocker.assert_not_called()
 
 
 class ClaimTests(unittest.TestCase):
@@ -90,13 +121,13 @@ class ClaimTests(unittest.TestCase):
         fake = fake_frappe()
         fake.cache.hget = Mock(return_value=json.dumps({'user': user, 'until': time.time() + seconds}))
         with patch.object(ai_reply, 'frappe', fake), \
-                patch.object(ai_reply.hand_over, 'is_agent_user', side_effect=lambda name: name == 'meera@relay.test'):
+                patch.object(ai_reply.hand_over, 'is_agent_user', side_effect=lambda name: name == 'agent@relay.test'):
             return ai_reply.staff_claim(CHAT)
 
     def test_only_an_active_claim_of_a_person_holds_the_chat(self):
         self.assertEqual(self.claim('asha@relay.test', 60)['user'], 'asha@relay.test')
         self.assertIsNone(self.claim('asha@relay.test', -60))
-        self.assertIsNone(self.claim('meera@relay.test', 60))
+        self.assertIsNone(self.claim('agent@relay.test', 60))
 
 
 class RequestTests(unittest.TestCase):
@@ -128,7 +159,37 @@ class RequestTests(unittest.TestCase):
         self.frappe.enqueue.assert_called_once()
         self.assertEqual(self.frappe.enqueue.call_args.kwargs['job_id'], ai_reply.JOB + NOTE)
         self.assertEqual(self.frappe.enqueue.call_args.kwargs['note'], NOTE)
+        self.assertIsNone(self.frappe.enqueue.call_args.kwargs['ticket'])
         self.assertTrue(result['ai_instruction'])
+
+    def test_a_request_from_a_ticket_uses_its_business_comments_on_it_once_and_names_it_in_the_hand_over(self):
+        ticket = self.enterContext(patch.object(ai_reply, 'ticket_of', return_value=_dict(business_doctype='Customer',
+                                                                                          business_name='CUST-9')))
+        comment = self.enterContext(patch.object(ai_reply, 'comment_on_ticket'))
+        result = ai_reply.request(CHAT, 'Ask for orders', KEY, [], ticket='TKT-00042')
+        ticket.assert_called_once_with('TKT-00042', CHAT)
+        self.add.assert_called_once_with(CHAT, 'Ask for orders', 'ai-' + KEY, business_doctype='Customer',
+                                         business_name='CUST-9')
+        comment.assert_called_once_with('TKT-00042', 'Ask for orders', [])
+        self.assertEqual(self.frappe.enqueue.call_args.kwargs['ticket'], 'TKT-00042')
+        self.assertEqual(result['ticket'], 'TKT-00042')
+
+        self.files[NOTE] = 1  # The note of a repeated request_key is already flagged.
+        ai_reply.request(CHAT, 'Ask for orders', KEY, [], ticket='TKT-00042')
+        comment.assert_called_once()
+
+    def test_a_ticket_without_a_business_leaves_the_business_of_the_newest_message(self):
+        self.enterContext(patch.object(ai_reply, 'ticket_of', return_value=_dict(business_doctype=None, business_name=None)))
+        self.enterContext(patch.object(ai_reply, 'comment_on_ticket'))
+        ai_reply.request(CHAT, 'Ask for orders', KEY, [], ticket='TKT-00042')
+        self.assertEqual(self.add.call_args.kwargs, {'business_doctype': 'Customer', 'business_name': 'CUST-1'})
+
+    def test_a_refused_ticket_saves_no_note(self):
+        self.enterContext(patch.object(ai_reply, 'ticket_of', side_effect=frappe.PermissionError('another chat')))
+        with self.assertRaises(frappe.PermissionError):
+            ai_reply.request(CHAT, 'Ask for orders', KEY, [], ticket='TKT-00042')
+        self.add.assert_not_called()
+        self.frappe.enqueue.assert_not_called()
 
     def test_any_number_of_files_moves_onto_the_note(self):
         names = [f'f{index:07d}' for index in range(40)]
@@ -167,10 +228,40 @@ class RequestTests(unittest.TestCase):
             self.request(files=['f0000001', 'f0000001'])
 
 
+class TicketTests(unittest.TestCase):
+    def ticket(self, first_contact=CHAT, messages=('RELAY-MSG-0000000003',)):
+        fake = fake_frappe()
+        doc = Mock(messages=[_dict(message=name) for name in messages])
+        fake.get_doc.return_value = doc
+        fake.db.get_value.return_value = first_contact
+        with patch.object(ai_reply, 'frappe', fake), patch('relay_core.api.validate_reference') as reference:
+            return ai_reply.ticket_of('TKT-00042', CHAT), doc, reference
+
+    def test_a_writable_ticket_of_the_chat_is_used(self):
+        found, doc, reference = self.ticket()
+        self.assertIs(found, doc)
+        reference.assert_called_once_with('TKT-00042', 'TKT')
+        doc.check_permission.assert_called_once_with('write')
+
+    def test_a_ticket_of_another_chat_or_without_a_chat_is_refused(self):
+        for values in ({'first_contact': 'RELAY-CON-0000000002'}, {'messages': ()}):
+            with self.subTest(values), self.assertRaisesRegex(frappe.PermissionError, 'another chat'):
+                self.ticket(**values)
+
+    def test_the_ticket_comment_shows_the_instruction_and_the_file_names(self):
+        with patch('relay_core.ticket_tags.insert_comment') as insert:
+            ai_reply.comment_on_ticket('TKT-00042', 'Share the attached PDF', [{'file_name': 'resolution.pdf'},
+                                                                              {'file_name': 'list.xlsx'}])
+            ai_reply.comment_on_ticket('TKT-00042', 'Ask how it went', [])
+        self.assertEqual([call.args for call in insert.call_args_list], [
+            ('TKT-00042', 'Asked the AI to reply\nShare the attached PDF\nFiles: resolution.pdf, list.xlsx', []),
+            ('TKT-00042', 'Asked the AI to reply\nAsk how it went', [])])
+
+
 class DeliverTests(unittest.TestCase):
     def setUp(self):
         self.frappe = self.enterContext(patch.object(ai_reply, 'frappe', fake_frappe()))
-        self.note = _dict(name=NOTE, relay_contact=CHAT, body='Ticket closed. Share the CD PDF and ask for orders.',
+        self.note = _dict(name=NOTE, relay_contact=CHAT, body='Ticket closed. Share the attached PDF and ask if they need anything else.',
                           owner='staff@relay.test', creation='2026-12-08 10:00:00', deleted=0)
         self.frappe.get_doc.return_value = self.note
         self.frappe.db.get_value.return_value = 'Asha Staff'
@@ -179,7 +270,7 @@ class DeliverTests(unittest.TestCase):
         self.skill = self.enterContext(patch.object(ai_reply.hand_over, 'live_agent_skill', return_value=AGENT))
         self.enterContext(patch.object(ai_reply.hand_over, 'payload', return_value={'message_id': ANCHOR.name, 'chat': CHAT}))
         self.enterContext(patch.object(ai_reply.hand_over, 'is_taken_over', return_value=True))
-        self.files = [{'file': 'f0000001', 'file_name': 'cd.pdf', 'size': 900, 'content_type': 'application/pdf'}]
+        self.files = [{'file': 'f0000001', 'file_name': 'resolution.pdf', 'size': 900, 'content_type': 'application/pdf'}]
         self.enterContext(patch.object(ai_reply, 'note_files', return_value={NOTE: self.files}))
         self.send = self.enterContext(patch.object(conversation, 'hand_over'))
 
@@ -192,8 +283,12 @@ class DeliverTests(unittest.TestCase):
         self.assertEqual(self.send.call_args.kwargs['headers'], {'X-Relay-Delivery': NOTE})
         self.assertEqual(body['staff_instruction'], {'comment': NOTE, 'body': self.note.body, 'author': 'staff@relay.test',
                                                      'author_name': 'Asha Staff', 'created': '2026-12-08 10:00:00',
-                                                     'files': self.files})
+                                                     'files': self.files, 'ticket': None})
         self.frappe.db.set_value.assert_not_called()  # The chat's pause stays as staff left it.
+
+    def test_a_request_from_a_ticket_names_the_ticket(self):
+        ai_reply.deliver(NOTE, 'TKT-00042')
+        self.assertEqual(self.send.call_args.args[2]['staff_instruction']['ticket'], 'TKT-00042')
 
     def test_a_chat_without_a_live_agent_or_a_removed_note_is_logged_not_sent(self):
         for change in ({'skill': None}, {'deleted': 1}):
@@ -215,8 +310,8 @@ class MemoryTests(unittest.TestCase):
     def test_staff_instructions_are_the_newest_notes_with_their_files(self):
         fake = fake_frappe()
         rows = [_dict(name='RELAY-NOTE-0000000009', body='Push fast-moving stock', owner='a@relay.test', creation='t2'),
-                _dict(name=NOTE, body='Share the CD PDF', owner='b@relay.test', creation='t1')]
-        files = [_dict(name='f0000001', file_name='cd.pdf', file_size=900, attached_to_name=NOTE)]
+                _dict(name=NOTE, body='Share the attached PDF', owner='b@relay.test', creation='t1')]
+        files = [_dict(name='f0000001', file_name='resolution.pdf', file_size=900, attached_to_name=NOTE)]
         fake.get_all.side_effect = lambda doctype, **kwargs: rows if doctype == 'Relay Internal Comment' else files
         fake.db.get_value.side_effect = lambda doctype, name, field: name.split('@')[0].upper()
         with patch.object(ai_reply, 'frappe', fake):
@@ -226,7 +321,7 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual((filters['order_by'], filters['limit_page_length']), ('name desc', 10))
         self.assertEqual([row['comment'] for row in result], ['RELAY-NOTE-0000000009', NOTE])
         self.assertEqual(result[0]['files'], [])
-        self.assertEqual(result[1]['files'], [{'file': 'f0000001', 'file_name': 'cd.pdf', 'size': 900,
+        self.assertEqual(result[1]['files'], [{'file': 'f0000001', 'file_name': 'resolution.pdf', 'size': 900,
                                                'content_type': 'application/pdf'}])
         self.assertEqual(result[1]['author_name'], 'B')
 
@@ -234,7 +329,7 @@ class MemoryTests(unittest.TestCase):
 class FileTests(unittest.TestCase):
     def find(self, note=None, file=None, chat=CHAT):
         fake = fake_frappe()
-        file = file or _dict(name='f0000001', file_name='cd.pdf', attached_to_doctype='Relay Internal Comment',
+        file = file or _dict(name='f0000001', file_name='resolution.pdf', attached_to_doctype='Relay Internal Comment',
                              attached_to_name=NOTE)
         note = note or _dict(relay_contact=CHAT, ai_instruction=1, deleted=0)
         values = {'Relay Message': chat, 'File': file, 'Relay Internal Comment': note}
@@ -261,7 +356,7 @@ class NoteFileDownloadTests(unittest.TestCase):
     def setUp(self):
         self.frappe = self.enterContext(patch.object(ai_reply, 'frappe', fake_frappe()))
         self.enterContext(patch.object(ai_reply, 'require_access'))
-        self.attached = Mock(file_name='cd.pdf', attached_to_doctype='Relay Internal Comment', attached_to_name=NOTE,
+        self.attached = Mock(file_name='resolution.pdf', attached_to_doctype='Relay Internal Comment', attached_to_name=NOTE,
                              is_private=1, get_content=Mock(return_value=b'%PDF'))
         self.note = _dict(name=NOTE, relay_contact=CHAT, ai_instruction=1, deleted=0)
         self.frappe.get_doc.side_effect = lambda doctype, name: self.attached if doctype == 'File' else self.note
@@ -271,7 +366,7 @@ class NoteFileDownloadTests(unittest.TestCase):
     def test_a_reader_of_the_note_gets_the_file_inline_or_as_a_download(self):
         self.assertEqual(ai_reply.file('f0000001', download=1), 'response')
         self.authorize.assert_called_once_with(self.note)
-        self.response.assert_called_once_with(b'%PDF', 'application/pdf', 'cd.pdf', 1)
+        self.response.assert_called_once_with(b'%PDF', 'application/pdf', 'resolution.pdf', 1)
 
     def test_a_file_of_another_record_a_plain_note_or_a_removed_note_is_refused(self):
         for target, values in ((self.attached, {'attached_to_doctype': 'Relay Contact'}), (self.attached, {'is_private': 0}),
@@ -296,10 +391,10 @@ class NoteFileDownloadTests(unittest.TestCase):
 class NoteListTests(unittest.TestCase):
     def test_the_notes_panel_lists_the_files_of_a_reply_with_ai_note_only(self):
         from relay_core import collaboration
-        files = [{'file': 'f0000001', 'file_name': 'cd.pdf', 'size': 900, 'content_type': 'application/pdf'}]
+        files = [{'file': 'f0000001', 'file_name': 'resolution.pdf', 'size': 900, 'content_type': 'application/pdf'}]
         fake = fake_frappe()
         fake.db.get_value.return_value = 'Asha Staff'
-        note = _dict(name=NOTE, relay_contact=CHAT, body='Share the CD PDF', deleted=0, owner='staff@relay.test',
+        note = _dict(name=NOTE, relay_contact=CHAT, body='Share the attached PDF', deleted=0, owner='staff@relay.test',
                      messages=None, mentions='[]', ai_instruction=1)
         with (patch.object(collaboration, 'frappe', fake), patch.object(collaboration, 'authorize'),
               patch.object(collaboration, 'references', return_value=[]),

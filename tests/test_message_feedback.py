@@ -12,7 +12,7 @@ MSG = 'RELAY-MSG-0000000001'
 KEY = 'feedback-key-0001'
 OWNER = 'owner@example.invalid'
 STAFF = 'anitha@example.invalid'
-MEERA = 'meera@example.invalid'
+AGENT_USER = 'agent@example.invalid'
 
 
 def origin(user=None, automatic=False, run=None):
@@ -40,7 +40,7 @@ class FeedbackCase(unittest.TestCase):
         self.f.parse_json = lambda value: __import__('json').loads(value)
         self.f.session.user = OWNER
         self.f.local.message_log = []
-        self.f.get_roles = Mock(side_effect=lambda user=None: [AI_AGENT] if user == MEERA else ['Relay Communication User'])
+        self.f.get_roles = Mock(side_effect=lambda user=None: [AI_AGENT] if user == AGENT_USER else ['Relay Communication User'])
         self.inserted = []
         self.f.get_doc.side_effect = self.get_doc
         self.runs = [('RUN-AI', 'Orders'), ('RUN-RULE', None), ('RUN-FLOW-SKILL', 'Orders')]
@@ -83,7 +83,7 @@ class AuthorTests(FeedbackCase):
             ('staff', {}), ('ai', {}), ('flow-ai', {}), ('rule', {}), ('agent', {}), ('flow', {}), ('admin', {}), ('notice', {}),
             ('template', {'kind': 'text', 'template': {'name': 'offer'}}), ('campaign', '{"campaign": "C1"}'))]
         found = {'staff': origin(STAFF), 'ai': origin(None, True, 'RUN-AI'), 'flow-ai': origin(None, True, 'RUN-FLOW-SKILL'), 'rule': origin('Administrator', True, 'RUN-RULE'),
-                 'agent': origin(MEERA), 'flow': origin(STAFF, True), 'admin': origin('Administrator'),
+                 'agent': origin(AGENT_USER), 'flow': origin(STAFF, True), 'admin': origin('Administrator'),
                  'notice': origin(STAFF, True), 'template': origin(STAFF), 'campaign': origin(None, True)}
         authors = message_feedback.authors(rows, found)
         self.assertEqual(authors['staff'], {'kind': 'Staff', 'user': STAFF, 'run': None, 'skill': None})
@@ -209,7 +209,7 @@ class AddTests(FeedbackCase):
         self.assertEqual(self.inserted[0].learn_reason, 'AI features are off')
 
     def test_an_mcp_agents_reply_teaches_the_chats_fallback_skill(self):
-        self.message(origin(MEERA))
+        self.message(origin(AGENT_USER))
         fact = fixtures.Doc(name='RELAY-AIM-0000000002')
         with patch('relay_core.ai.fact_memory.feedback_fact', return_value=fact) as make, \
                 patch.object(message_feedback, 'fallback_skill', return_value='Default support-001') as fallback, \
@@ -220,7 +220,7 @@ class AddTests(FeedbackCase):
         make.assert_called_once_with('Default support-001', 'Business',
                                      {'business_doctype': 'Customer', 'business_name': 'Kestrel Traders'}, 'Say sir')
         self.assertEqual((feedback.author, feedback.author_kind, feedback.skill, feedback.memory),
-                         (MEERA, 'AI', 'Default support-001', 'RELAY-AIM-0000000002'))
+                         (AGENT_USER, 'AI', 'Default support-001', 'RELAY-AIM-0000000002'))
 
     def test_the_fallback_is_the_channels_default_skill_else_the_site_default(self):
         self.f._dict = fixtures.Doc

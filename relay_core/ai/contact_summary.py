@@ -71,7 +71,7 @@ WEEK_PROMPT = (
     'previous_week (the saved week summary) with new_messages and return JSON only: {"week": "...", "facts": ["..."], '
     '"open_requests": ["..."], "mood": "positive|neutral|annoyed|angry", "mood_reason": "..."}. ' + LINES + STYLE +
     ' week: at most 800 characters. facts: lasting facts and preferences of the customer, such as how to address them '
-    '("call me Sakthi"), their language, their shop and city, what they usually buy; start from previous.facts. '
+    '("call me Alex"), their language, their shop and city, what they usually buy; start from previous.facts. '
     'open_requests: what they asked that is not answered or done yet; drop a request once it was answered. mood: the '
     'customer\'s mood in their latest messages, with mood_reason one short line why. At most 10 facts and 10 open '
     'requests of at most 200 characters; mood_reason at most 200 characters. Use "" or [] when there is nothing. When '
