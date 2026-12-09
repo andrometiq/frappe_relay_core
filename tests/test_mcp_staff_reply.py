@@ -9,22 +9,22 @@ import relay_core.mcp_tools  # noqa: F401  Registers every tool.
 from relay_core.mcp_tools import registry, staff_reply
 from relay_core.mcp_tools.registry import ToolError
 
-MESSAGE, KEY, FILE = 'RELAY-MSG-0000000003', 'genie-RELAY-MSG-0000000003-note-1', 'f0000001'
+MESSAGE, KEY, FILE = 'RELAY-MSG-0000000003', 'agent-RELAY-MSG-0000000003-note-1', 'f0000001'
 SOURCE = _dict(name=MESSAGE, relay_contact='RELAY-CON-0000000001', direction='Incoming', sender_endpoint='919876543210')
 CHANNEL = _dict(name='RELAY-CH-1', channel='WhatsApp')
-PDF = b'%PDF-1.4 cd note'
+PDF = b'%PDF-1.4 resolution'
 BODY = ('Hello {{1}},\n\nHere is the resolution we have taken for your ticket #{{2}}:\n\n{{3}}\n\n'
         'Reply here if you need anything else.')
-UPDATE = {'name': 'meera_util_ticket_update_pdf_v1', 'language': 'en', 'status': 'APPROVED', 'components': [
-    {'type': 'HEADER', 'format': 'DOCUMENT'}, {'type': 'BODY', 'text': BODY}, {'type': 'FOOTER', 'text': 'Team Essdee'}]}
-TEXT_UPDATE = {'name': 'meera_util_ticket_update_v1', 'components': [{'type': 'BODY', 'text': BODY}]}
+UPDATE = {'name': 'ticket_update_pdf_v1', 'language': 'en', 'status': 'APPROVED', 'components': [
+    {'type': 'HEADER', 'format': 'DOCUMENT'}, {'type': 'BODY', 'text': BODY}, {'type': 'FOOTER', 'text': 'Team Acme'}]}
+TEXT_UPDATE = {'name': 'ticket_update_v1', 'components': [{'type': 'BODY', 'text': BODY}]}
 
 
 def body(*texts):
     return {'type': 'body', 'parameters': [{'type': 'text', 'text': text} for text in texts]}
 
 
-def document(file_name='cd.pdf', raw=PDF):
+def document(file_name='resolution.pdf', raw=PDF):
     return Mock(file_name=file_name, get_content=Mock(return_value=raw))
 
 
@@ -35,10 +35,10 @@ class StaffFileTests(unittest.TestCase):
         self.send = self.enterContext(patch('relay_core.mcp_tools.send.chat_send_file', return_value={'status': 'Queued'}))
 
     def test_a_note_file_goes_as_a_document_while_the_window_is_open(self):
-        self.assertEqual(staff_reply.chat_send_staff_file(MESSAGE, FILE, KEY, caption='Your CD note'), {'status': 'Queued'})
+        self.assertEqual(staff_reply.chat_send_staff_file(MESSAGE, FILE, KEY, caption='Your document'), {'status': 'Queued'})
         self.found.assert_called_once_with(MESSAGE, FILE)
-        self.send.assert_called_once_with('cd.pdf', base64.b64encode(PDF).decode(), 'document', KEY, message=MESSAGE,
-                                          caption='Your CD note')
+        self.send.assert_called_once_with('resolution.pdf', base64.b64encode(PDF).decode(), 'document', KEY, message=MESSAGE,
+                                          caption='Your document')
 
     def test_a_picture_goes_as_an_image(self):
         self.found.return_value = document('stock.jpg', b'\xff\xd8jpeg')
@@ -61,7 +61,7 @@ class UpdateTemplateTests(unittest.TestCase):
         self.window = self.enterContext(patch('relay_core.ai_reply.is_window_open', return_value=False))
         self.found = self.enterContext(patch('relay_core.ai_reply.instruction_file', return_value=document()))
         self.settings = self.enterContext(patch('relay_core.ai_reply.update_template',
-                                                side_effect=lambda kind: (f'meera_util_ticket_update_{kind}_v1', 'en')))
+                                                side_effect=lambda kind: (f'ticket_update_{kind}_v1', 'en')))
         self.definition = self.enterContext(patch('relay_core.whatsapp_templates.definition', return_value=UPDATE))
         self.upload = self.enterContext(patch('relay_core.document_sends.upload', return_value='5550001'))
         self.enterContext(patch('relay_core.file_limits.get_media_max_bytes', return_value=5 * 1024 * 1024))
@@ -73,17 +73,17 @@ class UpdateTemplateTests(unittest.TestCase):
                                             return_value={'status': 'Submitted', 'message': 'RELAY-MSG-0000000009'}))
 
     def test_the_document_template_names_the_customer_and_ticket_with_the_text_and_file(self):
-        result = staff_reply.chat_send_update_template(MESSAGE, 'Your CD note is attached. Any new orders?', KEY, file=FILE)
+        result = staff_reply.chat_send_update_template(MESSAGE, 'Your document is attached. Anything else?', KEY, file=FILE)
         self.settings.assert_called_once_with('document')
         self.tickets.assert_called_once_with(SOURCE.relay_contact)
-        self.upload.assert_called_once_with(CHANNEL, 'cd.pdf', PDF, 'document', 'application/pdf')
+        self.upload.assert_called_once_with(CHANNEL, 'resolution.pdf', PDF, 'document', 'application/pdf')
         source, channel, data, key = self.send.call_args.args
         self.assertEqual((source, channel, key), (SOURCE, CHANNEL, KEY))
-        self.assertEqual(data, {'name': 'meera_util_ticket_update_document_v1', 'language': 'en', 'components': [
-            {'type': 'header', 'parameters': [{'type': 'document', 'document': {'id': '5550001', 'filename': 'cd.pdf'}}]},
-            body('Ravi Kumar', 'TKT-00042', 'Your CD note is attached. Any new orders?')]})
-        self.keep.assert_called_once_with(self.send.return_value, 'cd.pdf', PDF)
-        self.assertEqual(result['template'], 'meera_util_ticket_update_document_v1')
+        self.assertEqual(data, {'name': 'ticket_update_document_v1', 'language': 'en', 'components': [
+            {'type': 'header', 'parameters': [{'type': 'document', 'document': {'id': '5550001', 'filename': 'resolution.pdf'}}]},
+            body('Ravi Kumar', 'TKT-00042', 'Your document is attached. Anything else?')]})
+        self.keep.assert_called_once_with(self.send.return_value, 'resolution.pdf', PDF)
+        self.assertEqual(result['template'], 'ticket_update_document_v1')
 
     def test_without_a_file_the_text_template_is_used_and_line_breaks_become_spaces(self):
         self.definition.return_value = TEXT_UPDATE
@@ -121,7 +121,7 @@ class UpdateTemplateTests(unittest.TestCase):
         self.settings.side_effect = lambda kind: ('', 'en')
         with self.assertRaisesRegex(ToolError, 'No document header update template is set in Relay Settings'):
             staff_reply.chat_send_update_template(MESSAGE, 'Hi', KEY, file=FILE)
-        self.settings.side_effect = lambda kind: ('meera_util_ticket_update_v1', 'en')
+        self.settings.side_effect = lambda kind: ('ticket_update_v1', 'en')
         with self.assertRaisesRegex(ToolError, 'must have a text and three body variables'):
             staff_reply.chat_send_update_template(MESSAGE, 'Hi', KEY)
         self.definition.return_value = {'name': 'x', 'components': [{'type': 'BODY', 'text': 'Update: {{1}}'}]}

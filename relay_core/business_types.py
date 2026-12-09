@@ -14,7 +14,7 @@ def is_profile_field(field):
 
 
 def type_label(doctype):
-    """The configured caption of a business type, such as "Retailer" for "YRP Retailer"."""
+    """The configured caption of a business type, such as "Retailer" for "Acme Retailer"."""
     return frappe.db.get_value('Relay Contact Type', doctype, 'label') or doctype
 
 

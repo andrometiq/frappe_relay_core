@@ -2,7 +2,7 @@ const TONES = 7
 
 export function avatarInitials(name) {
   if (!/\p{L}/u.test(String(name || ''))) return ''
-  // Each word starts at its first letter, so a username such as @karthik_tex reads K, not @.
+  // Each word starts at its first letter, so a username such as @acme_tex reads A, not @.
   return String(name || '').trim().split(/\s+/).map(part => Array.from(part.replace(/^[@#_.+-]+/, ''))[0] || '').filter(Boolean).slice(0, 2).join('').toUpperCase()
 }
 

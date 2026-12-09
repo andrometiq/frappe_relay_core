@@ -76,7 +76,7 @@ class GateTests(unittest.TestCase):
 
     def test_a_closed_window_needs_the_text_update_template(self):
         self.window.return_value = False
-        self.template.return_value = ('meera_util_ticket_update_v1', 'en')
+        self.template.return_value = ('ticket_update_v1', 'en')
         self.assertEqual(ai_reply.blocker(CHAT), '')
         self.template.assert_called_once_with('text')
 
@@ -90,13 +90,13 @@ class ClaimTests(unittest.TestCase):
         fake = fake_frappe()
         fake.cache.hget = Mock(return_value=json.dumps({'user': user, 'until': time.time() + seconds}))
         with patch.object(ai_reply, 'frappe', fake), \
-                patch.object(ai_reply.hand_over, 'is_agent_user', side_effect=lambda name: name == 'meera@relay.test'):
+                patch.object(ai_reply.hand_over, 'is_agent_user', side_effect=lambda name: name == 'agent@relay.test'):
             return ai_reply.staff_claim(CHAT)
 
     def test_only_an_active_claim_of_a_person_holds_the_chat(self):
         self.assertEqual(self.claim('asha@relay.test', 60)['user'], 'asha@relay.test')
         self.assertIsNone(self.claim('asha@relay.test', -60))
-        self.assertIsNone(self.claim('meera@relay.test', 60))
+        self.assertIsNone(self.claim('agent@relay.test', 60))
 
 
 class RequestTests(unittest.TestCase):
@@ -170,7 +170,7 @@ class RequestTests(unittest.TestCase):
 class DeliverTests(unittest.TestCase):
     def setUp(self):
         self.frappe = self.enterContext(patch.object(ai_reply, 'frappe', fake_frappe()))
-        self.note = _dict(name=NOTE, relay_contact=CHAT, body='Ticket closed. Share the CD PDF and ask for orders.',
+        self.note = _dict(name=NOTE, relay_contact=CHAT, body='Ticket closed. Share the attached PDF and ask if they need anything else.',
                           owner='staff@relay.test', creation='2026-12-08 10:00:00', deleted=0)
         self.frappe.get_doc.return_value = self.note
         self.frappe.db.get_value.return_value = 'Asha Staff'
@@ -179,7 +179,7 @@ class DeliverTests(unittest.TestCase):
         self.skill = self.enterContext(patch.object(ai_reply.hand_over, 'live_agent_skill', return_value=AGENT))
         self.enterContext(patch.object(ai_reply.hand_over, 'payload', return_value={'message_id': ANCHOR.name, 'chat': CHAT}))
         self.enterContext(patch.object(ai_reply.hand_over, 'is_taken_over', return_value=True))
-        self.files = [{'file': 'f0000001', 'file_name': 'cd.pdf', 'size': 900, 'content_type': 'application/pdf'}]
+        self.files = [{'file': 'f0000001', 'file_name': 'resolution.pdf', 'size': 900, 'content_type': 'application/pdf'}]
         self.enterContext(patch.object(ai_reply, 'note_files', return_value={NOTE: self.files}))
         self.send = self.enterContext(patch.object(conversation, 'hand_over'))
 
@@ -215,8 +215,8 @@ class MemoryTests(unittest.TestCase):
     def test_staff_instructions_are_the_newest_notes_with_their_files(self):
         fake = fake_frappe()
         rows = [_dict(name='RELAY-NOTE-0000000009', body='Push fast-moving stock', owner='a@relay.test', creation='t2'),
-                _dict(name=NOTE, body='Share the CD PDF', owner='b@relay.test', creation='t1')]
-        files = [_dict(name='f0000001', file_name='cd.pdf', file_size=900, attached_to_name=NOTE)]
+                _dict(name=NOTE, body='Share the attached PDF', owner='b@relay.test', creation='t1')]
+        files = [_dict(name='f0000001', file_name='resolution.pdf', file_size=900, attached_to_name=NOTE)]
         fake.get_all.side_effect = lambda doctype, **kwargs: rows if doctype == 'Relay Internal Comment' else files
         fake.db.get_value.side_effect = lambda doctype, name, field: name.split('@')[0].upper()
         with patch.object(ai_reply, 'frappe', fake):
@@ -226,7 +226,7 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual((filters['order_by'], filters['limit_page_length']), ('name desc', 10))
         self.assertEqual([row['comment'] for row in result], ['RELAY-NOTE-0000000009', NOTE])
         self.assertEqual(result[0]['files'], [])
-        self.assertEqual(result[1]['files'], [{'file': 'f0000001', 'file_name': 'cd.pdf', 'size': 900,
+        self.assertEqual(result[1]['files'], [{'file': 'f0000001', 'file_name': 'resolution.pdf', 'size': 900,
                                                'content_type': 'application/pdf'}])
         self.assertEqual(result[1]['author_name'], 'B')
 
@@ -234,7 +234,7 @@ class MemoryTests(unittest.TestCase):
 class FileTests(unittest.TestCase):
     def find(self, note=None, file=None, chat=CHAT):
         fake = fake_frappe()
-        file = file or _dict(name='f0000001', file_name='cd.pdf', attached_to_doctype='Relay Internal Comment',
+        file = file or _dict(name='f0000001', file_name='resolution.pdf', attached_to_doctype='Relay Internal Comment',
                              attached_to_name=NOTE)
         note = note or _dict(relay_contact=CHAT, ai_instruction=1, deleted=0)
         values = {'Relay Message': chat, 'File': file, 'Relay Internal Comment': note}
@@ -261,7 +261,7 @@ class NoteFileDownloadTests(unittest.TestCase):
     def setUp(self):
         self.frappe = self.enterContext(patch.object(ai_reply, 'frappe', fake_frappe()))
         self.enterContext(patch.object(ai_reply, 'require_access'))
-        self.attached = Mock(file_name='cd.pdf', attached_to_doctype='Relay Internal Comment', attached_to_name=NOTE,
+        self.attached = Mock(file_name='resolution.pdf', attached_to_doctype='Relay Internal Comment', attached_to_name=NOTE,
                              is_private=1, get_content=Mock(return_value=b'%PDF'))
         self.note = _dict(name=NOTE, relay_contact=CHAT, ai_instruction=1, deleted=0)
         self.frappe.get_doc.side_effect = lambda doctype, name: self.attached if doctype == 'File' else self.note
@@ -271,7 +271,7 @@ class NoteFileDownloadTests(unittest.TestCase):
     def test_a_reader_of_the_note_gets_the_file_inline_or_as_a_download(self):
         self.assertEqual(ai_reply.file('f0000001', download=1), 'response')
         self.authorize.assert_called_once_with(self.note)
-        self.response.assert_called_once_with(b'%PDF', 'application/pdf', 'cd.pdf', 1)
+        self.response.assert_called_once_with(b'%PDF', 'application/pdf', 'resolution.pdf', 1)
 
     def test_a_file_of_another_record_a_plain_note_or_a_removed_note_is_refused(self):
         for target, values in ((self.attached, {'attached_to_doctype': 'Relay Contact'}), (self.attached, {'is_private': 0}),
@@ -296,10 +296,10 @@ class NoteFileDownloadTests(unittest.TestCase):
 class NoteListTests(unittest.TestCase):
     def test_the_notes_panel_lists_the_files_of_a_reply_with_ai_note_only(self):
         from relay_core import collaboration
-        files = [{'file': 'f0000001', 'file_name': 'cd.pdf', 'size': 900, 'content_type': 'application/pdf'}]
+        files = [{'file': 'f0000001', 'file_name': 'resolution.pdf', 'size': 900, 'content_type': 'application/pdf'}]
         fake = fake_frappe()
         fake.db.get_value.return_value = 'Asha Staff'
-        note = _dict(name=NOTE, relay_contact=CHAT, body='Share the CD PDF', deleted=0, owner='staff@relay.test',
+        note = _dict(name=NOTE, relay_contact=CHAT, body='Share the attached PDF', deleted=0, owner='staff@relay.test',
                      messages=None, mentions='[]', ai_instruction=1)
         with (patch.object(collaboration, 'frappe', fake), patch.object(collaboration, 'authorize'),
               patch.object(collaboration, 'references', return_value=[]),

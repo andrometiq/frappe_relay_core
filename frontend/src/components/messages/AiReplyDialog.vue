@@ -63,7 +63,7 @@ async function send() {
     <form id="relay-ai-reply" class="ai-reply-form" @submit.prevent="send">
       <p class="ai-reply-hint">Tell the AI what to do in this chat. It replies to the customer as your salesperson and keeps this note for later replies. Only your team sees the note.</p>
       <FormControl v-model="body" type="textarea" label="Instruction" rows="5" maxlength="4000" required :disabled="busy"
-        placeholder="For example: Ticket closed. The customer is eligible for CD; share the CD note and ask for new orders." />
+        placeholder="For example: Let the customer know their request is resolved and share the attached document." />
       <p class="ai-reply-hint">{{ windowOpen ? 'The 24-hour window is open: the AI sends normal messages and the files.' : 'The 24-hour window is closed: the AI sends approved update templates.' }} If you do not say what to do next, the AI decides: a natural follow-up, or closing the conversation.</p>
       <ul v-if="files.length" class="ai-reply-files" aria-label="Attached files">
         <li v-for="row in files" :key="row.key">

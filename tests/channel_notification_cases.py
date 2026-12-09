@@ -20,11 +20,14 @@ def run(separate_contact=False):
             'links': [{'link_doctype': 'Customer', 'link_name': personal_business.name}]}).insert()
         recipient = frappe.get_doc({'doctype': 'Relay Contact', 'contact': person.name,
             'display_name': 'Local C2 staff'}).insert()
+    roles = set(frappe.get_all('Has Role', filters={'parent': fixture.actor, 'parenttype': 'User'}, pluck='role'))
     person.append('email_ids', {'email_id': fixture.actor, 'is_primary': 1})
     person.save()
     if separate_contact:
-        # Contact email sync assigns portal roles; this fixture is an authorized internal staff subscriber.
-        frappe.get_doc('User', fixture.actor).remove_roles('YRP Customer', 'YRP Partner')
+        # An installed app's contact email sync may assign portal roles; this fixture is an authorized internal staff
+        # subscriber, so it keeps only the roles it had.
+        added = set(frappe.get_all('Has Role', filters={'parent': fixture.actor, 'parenttype': 'User'}, pluck='role')) - roles
+        frappe.get_doc('User', fixture.actor).remove_roles(*added)
         frappe.clear_cache(user=fixture.actor)
     with configured(fixture), patch.object(whatsapp, 'client') as client:
         bindings = [endpoint(fixture, 'Email', fixture.actor, recipient.name),

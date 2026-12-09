@@ -23,7 +23,7 @@ class FakeSite:
 
     PermissionError = frappe.PermissionError
 
-    def __init__(self, user='meera@x.test', roles=('Relay Communication User', 'Relay Scoped Agent'), header=MESSAGE):
+    def __init__(self, user='agent@x.test', roles=('Relay Communication User', 'Relay Scoped Agent'), header=MESSAGE):
         self.session = types.SimpleNamespace(user=user)
         self.headers = signed(header) if header else {}
         self.conf = {scope.SECRET: SECRET}

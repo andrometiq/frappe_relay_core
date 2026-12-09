@@ -72,9 +72,9 @@ class TelegramLabelTests(unittest.TestCase):
         statements = []
         with patch.object(type(fake.qb.from_('x')), 'run', lambda query, *args, **kwargs: statements.append(query.get_sql()) or
                           [('R1', 'TG', '5501', 'M9'), ('R2', 'TG', '5502', 'M4')], create=True), patch('relay_core.endpoint_labels.frappe', fake):
-            fake.get_all.return_value = [('M9', '{"username": "ravitex"}'), ('M4', '{"provider": "Telegram"}')]
+            fake.get_all.return_value = [('M9', '{"username": "acmetex"}'), ('M4', '{"provider": "Telegram"}')]
             result = telegram_usernames({'R1', 'R2'}, {'TG'})
-        self.assertEqual(result, {('R1', 'TG', '5501'): ('M9', '@ravitex'), ('R2', 'TG', '5502'): ('M4', '')})
+        self.assertEqual(result, {('R1', 'TG', '5501'): ('M9', '@acmetex'), ('R2', 'TG', '5502'): ('M4', '')})
         self.assertEqual(len(statements), 1)
         self.assertIn('MAX(`name`)', statements[0])
         self.assertIn('GROUP BY `relay_contact`,`channel`,`sender_endpoint`', statements[0])

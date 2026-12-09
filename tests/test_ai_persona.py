@@ -45,8 +45,8 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(persona.find(None, reader, 'Supplier').audience, 'Supplier')
 
     def test_prompt_uses_the_audience_of_the_record(self):
-        with patch.object(persona, 'find', return_value=row(persona_name='Meera')) as find:
-            self.assertEqual(persona.prompt('Example Co', 'Customer'), 'Name: Meera')
+        with patch.object(persona, 'find', return_value=row(persona_name='Asha')) as find:
+            self.assertEqual(persona.prompt('Example Co', 'Customer'), 'Name: Asha')
         find.assert_called_once_with('Example Co', audience='Customer')
 
     def test_prompt_gives_the_name_and_instructions_or_nothing(self):

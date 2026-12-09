@@ -158,8 +158,8 @@ class AccessTests(unittest.TestCase):
 
     def test_the_ai_admin_role_adds_only_the_ai_admin_right(self):
         from relay_core import permissions
-        meera = [USER, AI_AGENT, AI_ADMIN]
-        with patch.dict(sys.modules, frappe=fake_frappe(meera)):
+        agent_roles = [USER, AI_AGENT, AI_ADMIN]
+        with patch.dict(sys.modules, frappe=fake_frappe(agent_roles)):
             self.assertTrue(permissions.can_admin_ai())
             self.assertEqual((permissions.can_manage(), permissions.sees_all_teams(), permissions.can_configure()),
                              (False, False, False))

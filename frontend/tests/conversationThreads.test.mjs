@@ -57,8 +57,8 @@ test('tabs name our channel only when the record talks on two of our channels of
 })
 
 test('a Telegram thread reads by its handle and every tab keeps its full text in the tooltip', () => {
-  const bot = thread('bot', { provider: 'Telegram', channel: 'CH-BOT', channel_label: 'Bot', channel_address: '@essdee_bot', endpoint: '55012345', handle: '@ravitex' })
-  assert.equal(threadAddress(bot), '@ravitex')
+  const bot = thread('bot', { provider: 'Telegram', channel: 'CH-BOT', channel_label: 'Bot', channel_address: '@acme_bot', endpoint: '55012345', handle: '@acmetex' })
+  assert.equal(threadAddress(bot), '@acmetex')
   assert.equal(threadAddress({ ...bot, handle: '' }), '')
   assert.equal(threadAddress({ ...bot, endpoint_label: '+919000001234' }), '+91 90000 01234', 'The linked mobile comes before the username')
   assert.equal(threadAddress({ ...bot, handle: '', endpoint_label: 'Ravi Kumar' }), 'Ravi Kumar')
@@ -67,11 +67,11 @@ test('a Telegram thread reads by its handle and every tab keeps its full text in
   assert.equal(threadAddress({ ...bot, endpoint_label: '+91 90000 01234' }), '+91 90000 01234', 'The server format and the tab format are the same')
   assert.equal(rowChannels({ threads: [{ provider: 'Telegram', channel: 'CH-BOT', endpoint: '55012345', endpoint_label: '+919000001234' }] })[0].label,
     'Telegram +91 90000 01234', 'A list mark names the linked mobile, not the chat id')
-  assert.equal(replyLockText(bot), 'Replying on Telegram to @ravitex from Bot · @essdee_bot')
+  assert.equal(replyLockText(bot), 'Replying on Telegram to @acmetex from Bot · @acme_bot')
   const long = thread('mail', { provider: 'Email', channel: 'CH-MAIL', channel_label: 'Sales mail', channel_address: 'sales@example.invalid',
-    endpoint: 'accounts.receivable.department.tiruppur.division@ravitextiles-international-exports.invalid' })
+    endpoint: 'accounts.receivable.department.north.division@acme-textiles-international-exports.invalid' })
   assert.equal(threadTabs([long])[0].title,
-    'Email · accounts.receivable.department.tiruppur.division@ravitextiles-international-exports.invalid · to our Sales mail · sales@example.invalid')
+    'Email · accounts.receivable.department.north.division@acme-textiles-international-exports.invalid · to our Sales mail · sales@example.invalid')
 })
 
 test('a long address ends in an ellipsis inside its tab, and edge fades follow scrolling, not a timer', async () => {

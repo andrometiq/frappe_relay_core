@@ -67,21 +67,21 @@ class AIReplyHTTPTests(MCPSite):
             return requests.post(self.base + API + method, json=values, headers=headers, timeout=60)
         return requests.get(self.base + API + method, params=values, headers=headers, timeout=60)
 
-    def upload(self, name='cd-note.txt', raw=b'Local credit note for the customer'):
+    def upload(self, name='resolution.txt', raw=b'Local credit note for the customer'):
         response = self.call('ai_reply.upload', {'contact': self.chat, 'filename': name,
                                                  'content_base64': base64.b64encode(raw).decode()})
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()['message']
 
     def request(self, key, files=(), actor=None):
-        return self.call('ai_reply.request', {'contact': self.chat, 'body': 'Ticket closed. Share the CD note and ask for '
-                                              'new orders.', 'request_key': key, 'files': list(files)}, actor)
+        return self.call('ai_reply.request', {'contact': self.chat, 'body': 'Ticket closed. Share the attached note and ask '
+                                              'if they need anything else.', 'request_key': key, 'files': list(files)}, actor)
 
     def test_upload_and_request_save_a_flagged_note_with_its_files_and_queue_one_hand_over(self):
         import frappe
         uploaded = self.upload()
         self.assertEqual({key: uploaded[key] for key in ('filename', 'size', 'content_type')},
-                         {'filename': 'cd-note.txt', 'size': 34, 'content_type': 'text/plain'})
+                         {'filename': 'resolution.txt', 'size': 34, 'content_type': 'text/plain'})
         key = 'http-ai-reply-' + secrets.token_hex(6)
         frappe.enqueue.reset_mock()
         response = self.request(key, [uploaded['name']])

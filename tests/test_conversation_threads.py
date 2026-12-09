@@ -54,18 +54,18 @@ class ConversationThreadTests(unittest.TestCase):
 class TelegramThreadTests(unittest.TestCase):
     def test_telegram_threads_read_their_usernames_and_labels_once_for_all_threads(self):
         fake = fake_frappe()
-        fake.get_list.return_value = [_dict(name='CH-BOT', channel='Telegram', label='Bot', title='', address='@essdee_bot')]
+        fake.get_list.return_value = [_dict(name='CH-BOT', channel='Telegram', label='Bot', title='', address='@acme_bot')]
         fake.get_all.return_value = [last('M2', 'CH-BOT'), last('M4', 'CH-BOT')]
         newest = {('R1', 'CH-BOT', '5501'): 'M2', ('R1', 'CH-BOT', '5502'): 'M4'}
         with patch.object(conversation_threads, 'frappe', fake), patch('relay_core.inbox.directory_preview', side_effect=lambda row: row.content), \
                 patch.object(conversation_threads, 'readable_person', return_value={'label': 'Ravi', 'frappe_contact': ''}), \
                 patch('relay_core.endpoint_labels.contact_titles', return_value={}), \
-                patch('relay_core.endpoint_labels.telegram_usernames', return_value={('R1', 'CH-BOT', '5501'): ('M2', '@ravitex')}) as usernames, \
+                patch('relay_core.endpoint_labels.telegram_usernames', return_value={('R1', 'CH-BOT', '5501'): ('M2', '@acmetex')}) as usernames, \
                 patch('relay_core.endpoint_labels.telegram_labels', return_value={('CH-BOT', '5501'): '+91 90000 01234'}) as labels:
             items = conversation_threads.thread_items(newest, {})
         usernames.assert_called_once_with({'R1'}, {'CH-BOT'})
-        labels.assert_called_once_with([('CH-BOT', '5501'), ('CH-BOT', '5502')], {('CH-BOT', '5501'): '@ravitex'})
-        self.assertEqual([(item['handle'], item['endpoint_label']) for item in items], [('@ravitex', '+91 90000 01234'), ('', '')],
+        labels.assert_called_once_with([('CH-BOT', '5501'), ('CH-BOT', '5502')], {('CH-BOT', '5501'): '@acmetex'})
+        self.assertEqual([(item['handle'], item['endpoint_label']) for item in items], [('@acmetex', '+91 90000 01234'), ('', '')],
                          'A thread without a linked number or username gets no label, so the tab names Telegram once')
 
 

@@ -264,9 +264,9 @@ class HeaderResolutionTests(unittest.TestCase):
 
     def test_document_header_link_carries_its_file_name(self):
         fields = bulk_sheet.template_fields({'components': [{'type': 'HEADER', 'format': 'DOCUMENT'}]})
-        link = 'https://example.com/files/CD%20Policy%20(1%20Dec).pdf'
+        link = 'https://example.com/files/Price%20List%20(1%20Dec).pdf'
         document = bulk_sheet.build_components(fields, {'header_media': link})[0]['parameters'][0]['document']
-        self.assertEqual(document, {'link': link, 'filename': 'CD Policy (1 Dec).pdf'})
+        self.assertEqual(document, {'link': link, 'filename': 'Price List (1 Dec).pdf'})
         uploaded = bulk_sheet.build_components(fields, {'header_media': link}, {'id': '555'})[0]['parameters'][0]['document']
         self.assertEqual(uploaded, {'id': '555'})
         self.assertEqual(bulk_sheet.link_filename('https://example.com/'), 'document.pdf')
