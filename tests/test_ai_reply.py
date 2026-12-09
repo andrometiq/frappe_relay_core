@@ -83,6 +83,37 @@ class GateTests(unittest.TestCase):
     def test_a_disabled_channel_hides_the_action_instead_of_failing(self):
         self.window.side_effect = frappe.PermissionError('Conversation channel is disabled')
         self.assertFalse(ai_reply.is_available(CHAT))
+        self.assertEqual(ai_reply.reason(CHAT), 'Conversation channel is disabled')
+
+
+class AvailabilityTests(unittest.TestCase):
+    """ai_reply.availability: the ticket panel's Reply with AI button, enabled or disabled with the reason."""
+    def setUp(self):
+        self.enterContext(patch.object(ai_reply, 'frappe', fake_frappe()))
+        self.access = self.enterContext(patch.object(ai_reply, 'require_access'))
+        self.reader = self.enterContext(patch.object(ai_reply, 'readable_contact'))
+        self.blocker = self.enterContext(patch.object(ai_reply, 'blocker', return_value=''))
+        self.enterContext(patch.object(ai_reply.hand_over, 'newest_customer_message', return_value=ANCHOR))
+        self.window = self.enterContext(patch.object(ai_reply, 'is_window_open', return_value=False))
+
+    def test_an_open_chat_is_available_with_its_reply_window(self):
+        self.assertEqual(ai_reply.availability(CHAT), {'available': True, 'reason': '', 'window_open': False})
+        self.reader.assert_called_once_with(CHAT)
+        self.window.assert_called_once_with(ANCHOR.name)
+
+    def test_a_blocked_chat_gives_the_reason_and_a_failing_check_its_message(self):
+        self.blocker.return_value = 'No live AI agent answers this chat'
+        self.assertEqual(ai_reply.availability(CHAT), {'available': False, 'reason': 'No live AI agent answers this chat',
+                                                       'window_open': False})
+        self.blocker.side_effect = frappe.PermissionError('Conversation channel is disabled')
+        self.assertEqual(ai_reply.availability(CHAT)['reason'], 'Conversation channel is disabled')
+        self.window.assert_not_called()
+
+    def test_a_user_who_cannot_read_the_chat_is_refused(self):
+        self.reader.side_effect = frappe.PermissionError('Not permitted')
+        with self.assertRaises(frappe.PermissionError):
+            ai_reply.availability(CHAT)
+        self.blocker.assert_not_called()
 
 
 class ClaimTests(unittest.TestCase):
@@ -128,7 +159,37 @@ class RequestTests(unittest.TestCase):
         self.frappe.enqueue.assert_called_once()
         self.assertEqual(self.frappe.enqueue.call_args.kwargs['job_id'], ai_reply.JOB + NOTE)
         self.assertEqual(self.frappe.enqueue.call_args.kwargs['note'], NOTE)
+        self.assertIsNone(self.frappe.enqueue.call_args.kwargs['ticket'])
         self.assertTrue(result['ai_instruction'])
+
+    def test_a_request_from_a_ticket_uses_its_business_comments_on_it_once_and_names_it_in_the_hand_over(self):
+        ticket = self.enterContext(patch.object(ai_reply, 'ticket_of', return_value=_dict(business_doctype='Customer',
+                                                                                          business_name='CUST-9')))
+        comment = self.enterContext(patch.object(ai_reply, 'comment_on_ticket'))
+        result = ai_reply.request(CHAT, 'Ask for orders', KEY, [], ticket='TKT-00042')
+        ticket.assert_called_once_with('TKT-00042', CHAT)
+        self.add.assert_called_once_with(CHAT, 'Ask for orders', 'ai-' + KEY, business_doctype='Customer',
+                                         business_name='CUST-9')
+        comment.assert_called_once_with('TKT-00042', 'Ask for orders', [])
+        self.assertEqual(self.frappe.enqueue.call_args.kwargs['ticket'], 'TKT-00042')
+        self.assertEqual(result['ticket'], 'TKT-00042')
+
+        self.files[NOTE] = 1  # The note of a repeated request_key is already flagged.
+        ai_reply.request(CHAT, 'Ask for orders', KEY, [], ticket='TKT-00042')
+        comment.assert_called_once()
+
+    def test_a_ticket_without_a_business_leaves_the_business_of_the_newest_message(self):
+        self.enterContext(patch.object(ai_reply, 'ticket_of', return_value=_dict(business_doctype=None, business_name=None)))
+        self.enterContext(patch.object(ai_reply, 'comment_on_ticket'))
+        ai_reply.request(CHAT, 'Ask for orders', KEY, [], ticket='TKT-00042')
+        self.assertEqual(self.add.call_args.kwargs, {'business_doctype': 'Customer', 'business_name': 'CUST-1'})
+
+    def test_a_refused_ticket_saves_no_note(self):
+        self.enterContext(patch.object(ai_reply, 'ticket_of', side_effect=frappe.PermissionError('another chat')))
+        with self.assertRaises(frappe.PermissionError):
+            ai_reply.request(CHAT, 'Ask for orders', KEY, [], ticket='TKT-00042')
+        self.add.assert_not_called()
+        self.frappe.enqueue.assert_not_called()
 
     def test_any_number_of_files_moves_onto_the_note(self):
         names = [f'f{index:07d}' for index in range(40)]
@@ -167,6 +228,36 @@ class RequestTests(unittest.TestCase):
             self.request(files=['f0000001', 'f0000001'])
 
 
+class TicketTests(unittest.TestCase):
+    def ticket(self, first_contact=CHAT, messages=('RELAY-MSG-0000000003',)):
+        fake = fake_frappe()
+        doc = Mock(messages=[_dict(message=name) for name in messages])
+        fake.get_doc.return_value = doc
+        fake.db.get_value.return_value = first_contact
+        with patch.object(ai_reply, 'frappe', fake), patch('relay_core.api.validate_reference') as reference:
+            return ai_reply.ticket_of('TKT-00042', CHAT), doc, reference
+
+    def test_a_writable_ticket_of_the_chat_is_used(self):
+        found, doc, reference = self.ticket()
+        self.assertIs(found, doc)
+        reference.assert_called_once_with('TKT-00042', 'TKT')
+        doc.check_permission.assert_called_once_with('write')
+
+    def test_a_ticket_of_another_chat_or_without_a_chat_is_refused(self):
+        for values in ({'first_contact': 'RELAY-CON-0000000002'}, {'messages': ()}):
+            with self.subTest(values), self.assertRaisesRegex(frappe.PermissionError, 'another chat'):
+                self.ticket(**values)
+
+    def test_the_ticket_comment_shows_the_instruction_and_the_file_names(self):
+        with patch('relay_core.ticket_tags.insert_comment') as insert:
+            ai_reply.comment_on_ticket('TKT-00042', 'Share the attached PDF', [{'file_name': 'resolution.pdf'},
+                                                                              {'file_name': 'list.xlsx'}])
+            ai_reply.comment_on_ticket('TKT-00042', 'Ask how it went', [])
+        self.assertEqual([call.args for call in insert.call_args_list], [
+            ('TKT-00042', 'Asked the AI to reply\nShare the attached PDF\nFiles: resolution.pdf, list.xlsx', []),
+            ('TKT-00042', 'Asked the AI to reply\nAsk how it went', [])])
+
+
 class DeliverTests(unittest.TestCase):
     def setUp(self):
         self.frappe = self.enterContext(patch.object(ai_reply, 'frappe', fake_frappe()))
@@ -192,8 +283,12 @@ class DeliverTests(unittest.TestCase):
         self.assertEqual(self.send.call_args.kwargs['headers'], {'X-Relay-Delivery': NOTE})
         self.assertEqual(body['staff_instruction'], {'comment': NOTE, 'body': self.note.body, 'author': 'staff@relay.test',
                                                      'author_name': 'Asha Staff', 'created': '2026-12-08 10:00:00',
-                                                     'files': self.files})
+                                                     'files': self.files, 'ticket': None})
         self.frappe.db.set_value.assert_not_called()  # The chat's pause stays as staff left it.
+
+    def test_a_request_from_a_ticket_names_the_ticket(self):
+        ai_reply.deliver(NOTE, 'TKT-00042')
+        self.assertEqual(self.send.call_args.args[2]['staff_instruction']['ticket'], 'TKT-00042')
 
     def test_a_chat_without_a_live_agent_or_a_removed_note_is_logged_not_sent(self):
         for change in ({'skill': None}, {'deleted': 1}):

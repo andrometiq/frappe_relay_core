@@ -1,6 +1,6 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { Avatar, Badge, Button, ErrorMessage, FeatherIcon, FormControl } from '@relay/ui'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { Avatar, Badge, Button, ErrorMessage, FeatherIcon, FormControl, toast } from '@relay/ui'
 import UserAvatar from '../UserAvatar.vue'
 import ChoiceField from '../fields/ChoiceField.vue'
 import SidePanel from '../shell/SidePanel.vue'
@@ -10,14 +10,18 @@ import { coreApi } from '../../services/coreApi'
 import { linkedTitle } from '../../services/linkedTitle'
 import { recordTitle } from '../../services/recordTitle'
 import { colleagueRequest, distinctPeople } from '../../services/ticketForm'
-import { linkedRecords, nextStep } from '../../services/ticketPanel'
+import { aiReplyAction, linkedRecords, nextStep, ticketAiReplyStore } from '../../services/ticketPanel'
 import { isClosed, pickerOptions, statusLook } from '../../services/ticketSettings'
 import { dateTime } from '../relativeTime'
 
 // A ticket beside its list: its summary, the next step, the records and messages once, and the actions in the footer.
 const props = defineProps({ ticket: Object, settings: Object, busy: Boolean, aiEnabled: Boolean, error: String })
-const emit = defineEmits(['update', 'close'])
-const contactLinks = ref([]), responding = ref(false)
+const emit = defineEmits(['update', 'close', 'refresh'])
+const AiReplyDialog = defineAsyncComponent(() => import('../messages/AiReplyDialog.vue'))
+const contactLinks = ref([]), responding = ref(false), aiReplying = ref(false), discussion = ref(null)
+const aiReply = ticketAiReplyStore(coreApi)
+const aiAction = computed(() => aiReplyAction({ ticket: props.ticket, aiEnabled: props.aiEnabled,
+  availability: aiReply.availability.value, error: aiReply.error.value }))
 const title = computed(() => recordTitle(props.ticket, 'Ticket'))
 const statusOptions = computed(() => pickerOptions(props.settings.statuses))
 const look = computed(() => statusLook(props.settings, props.ticket))
@@ -41,6 +45,13 @@ watch(() => props.ticket.contact_person, async person => {
     if (person === props.ticket.contact_person) contactLinks.value = details.links
   } catch { contactLinks.value = [] }
 }, { immediate: true })
+watch(() => [props.ticket.name, props.ticket.contact, props.ticket.can_edit, props.aiEnabled],
+  () => aiReply.check(props.ticket, props.aiEnabled), { immediate: true })
+function aiSent() {
+  toast('Sent to the AI. It replies in the chat.')
+  discussion.value?.load()
+  emit('refresh')
+}
 </script>
 
 <template>
@@ -117,12 +128,16 @@ watch(() => props.ticket.contact_person, async person => {
         <template v-if="ticket.mentions?.length"> · Mentioned <template v-for="(user, index) in ticket.mentions" :key="user">{{ index ? ', ' : '' }}{{ linkedTitle('User', user) }}</template></template>
       </p>
 
-      <TicketDiscussion v-if="ticket.messages" :ticket="ticket" />
+      <TicketDiscussion v-if="ticket.messages" ref="discussion" :ticket="ticket" />
       <TicketResponseDialog v-if="responding" v-model="responding" :ticket="ticket" />
+      <AiReplyDialog v-if="aiReplying" v-model="aiReplying" :contact="ticket.contact" :window-open="!!aiReply.availability.value?.window_open"
+        :business-doctype="ticket.business_doctype" :business-name="ticket.business_name" :ticket="ticket.name" @sent="aiSent" />
     </div>
 
     <template v-if="ticket.can_edit && (ticket.messages?.length || !closed)" #footer>
       <Button v-if="ticket.messages?.length" label="Reply on WhatsApp" variant="solid" icon-left="message-circle" :disabled="busy" @click="responding = true" />
+      <Button v-if="aiAction" label="Reply with AI" variant="outline" icon-left="sparkles" :disabled="busy || aiAction.disabled" :title="aiAction.title"
+        :aria-description="aiAction.disabled ? aiAction.title : undefined" @click="aiReplying = true" />
       <Button v-if="!closed" label="Close ticket" variant="outline" icon-left="check" :disabled="busy" @click="emit('update', 'close_and_release')" />
     </template>
   </SidePanel>

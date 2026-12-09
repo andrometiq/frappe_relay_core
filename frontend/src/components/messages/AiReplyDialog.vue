@@ -9,7 +9,8 @@ import { businessScope } from '../../services/businessScope.js'
 
 /** Reply with AI: staff tell the chat's AI agent what to do and attach files; the note stays as the AI's memory. */
 const open = defineModel({ type: Boolean, default: false })
-const props = defineProps({ contact: String, windowOpen: Boolean, businessDoctype: String, businessName: String })
+// `ticket`: asked from a ticket; the request also shows in the ticket's comments and names the ticket to the AI.
+const props = defineProps({ contact: String, windowOpen: Boolean, businessDoctype: String, businessName: String, ticket: String })
 const emit = defineEmits(['sent'])
 // Any number of files; a few upload at a time, each with its own request.
 const UPLOADS_AT_ONCE = 3
@@ -50,7 +51,8 @@ async function send() {
   if (!ready.value || busy.value) return
   busy.value = true; error.value = ''
   try {
-    const payload = { ...businessScope(props), contact: props.contact, body: body.value, files: files.value.map(file => file.name) }
+    const payload = { ...businessScope(props), ...(props.ticket ? { ticket: props.ticket } : {}), contact: props.contact,
+      body: body.value, files: files.value.map(file => file.name) }
     const note = await stableSubmission('relay-ai-reply', payload, key => coreApi('ai_reply.request', { ...payload, request_key: key }, true))
     open.value = false
     emit('sent', note)
@@ -61,7 +63,7 @@ async function send() {
 <template>
   <Dialog v-model="open" class="ai-reply-dialog" :options="{ title: 'Reply with AI', size: 'md' }" :disable-outside-click-to-close="busy || uploading">
     <form id="relay-ai-reply" class="ai-reply-form" @submit.prevent="send">
-      <p class="ai-reply-hint">Tell the AI what to do in this chat. It replies to the customer as your salesperson and keeps this note for later replies. Only your team sees the note.</p>
+      <p class="ai-reply-hint">Tell the AI what to do in this chat. It replies to the customer as your salesperson and keeps this note for later replies. Only your team sees the note.<template v-if="ticket"> The request also shows in this ticket's comments.</template></p>
       <FormControl v-model="body" type="textarea" label="Instruction" rows="5" maxlength="4000" required :disabled="busy"
         placeholder="For example: Let the customer know their request is resolved and share the attached document." />
       <p class="ai-reply-hint">{{ windowOpen ? 'The 24-hour window is open: the AI sends normal messages and the files.' : 'The 24-hour window is closed: the AI sends approved update templates.' }} If you do not say what to do next, the AI decides: a natural follow-up, or closing the conversation.</p>

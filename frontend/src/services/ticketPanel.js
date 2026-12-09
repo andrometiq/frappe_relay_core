@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import { isClosed } from './ticketSettings.js'
 
 const STALE_AFTER_DAYS = 2
@@ -38,4 +39,29 @@ export function nextStep(settings, ticket, aiControls = false) {
   if (aiControls && !ticket.ai_disabled) return 'Relay AI is replying. Take over to answer yourself.'
   if (ticket.messages?.length) return 'Reply to the customer, then close the ticket.'
   return 'Add a comment when the work is done, then close the ticket.'
+}
+
+// Reply with AI on a ticket: hidden without AI or a chat to answer; while the AI cannot reply, disabled with the reason.
+export function aiReplyAction({ ticket, aiEnabled, availability, error = '' }) {
+  if (!aiEnabled || !ticket.can_edit || !ticket.contact) return null
+  if (error) return { disabled: true, title: error }
+  if (!availability) return { disabled: true, title: 'Checking whether the AI can reply…' }
+  if (!availability.available) return { disabled: true, title: availability.reason }
+  return { disabled: false, title: 'Tell the AI how to reply to this customer' }
+}
+
+// Whether the AI may reply in the ticket's chat now; a check for a newer ticket drops an older answer.
+export function ticketAiReplyStore(api) {
+  const availability = ref(null), error = ref('')
+  let reads = 0
+  async function check(ticket, aiEnabled) {
+    const read = ++reads
+    availability.value = null; error.value = ''
+    if (!aiEnabled || !ticket.can_edit || !ticket.contact) return
+    try {
+      const result = await api('ai_reply.availability', { contact: ticket.contact })
+      if (read === reads) availability.value = result
+    } catch (e) { if (read === reads) error.value = e.message }
+  }
+  return { availability, error, check }
 }

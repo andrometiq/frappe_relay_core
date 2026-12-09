@@ -32,6 +32,8 @@ class AIReplyHTTPTests(MCPSite):
         if not chat:
             raise unittest.SkipTest('the site has no WhatsApp chat the staff user can read')
         cls.chat, cls.message = chat.relay_contact, chat.name
+        cls.other_message = next((row.name for row in rows if row.relay_contact != cls.chat), None)
+        cls.tickets = []
         cls.ai_was = frappe.db.get_single_value('Relay Settings', 'enable_ai_features')
         cls.limit_was = frappe.db.get_single_value('Relay Settings', 'automation_test_contacts')
         frappe.db.set_single_value('Relay Settings', {'enable_ai_features': 1, 'automation_test_contacts': ''})
@@ -45,6 +47,9 @@ class AIReplyHTTPTests(MCPSite):
     def tearDownClass(cls):
         import frappe
         frappe.set_user('Administrator')
+        for name in cls.tickets:
+            frappe.db.delete('Comment', {'reference_doctype': 'Relay Ticket', 'reference_name': name})
+            frappe.delete_doc('Relay Ticket', name, ignore_permissions=True, force=True)
         for name in frappe.get_all('Relay Internal Comment', filters={'owner': cls.operator}, pluck='name'):
             for file in frappe.get_all('File', filters={'attached_to_doctype': 'Relay Internal Comment',
                                                         'attached_to_name': name}, pluck='name'):
@@ -73,9 +78,18 @@ class AIReplyHTTPTests(MCPSite):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()['message']
 
-    def request(self, key, files=(), actor=None):
+    def request(self, key, files=(), actor=None, **values):
         return self.call('ai_reply.request', {'contact': self.chat, 'body': 'Ticket closed. Share the attached note and ask '
-                                              'if they need anything else.', 'request_key': key, 'files': list(files)}, actor)
+                                              'if they need anything else.', 'request_key': key, 'files': list(files),
+                                              **values}, actor)
+
+    def ticket(self, message):
+        import frappe
+        from relay_core import tickets
+        name = tickets.create('Reply with AI test ' + secrets.token_hex(4), [message])['name']
+        self.tickets.append(name)
+        frappe.db.commit()
+        return name
 
     def test_upload_and_request_save_a_flagged_note_with_its_files_and_queue_one_hand_over(self):
         import frappe
@@ -139,6 +153,45 @@ class AIReplyHTTPTests(MCPSite):
         response = self.call('messaging.reply_window', {'message': self.message}, write=False)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.json()['message']['ai_reply'])
+
+    def test_availability_gives_the_state_and_the_reason_and_refuses_an_outsider(self):
+        response = self.call('ai_reply.availability', {'contact': self.chat}, write=False)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['message'], {'available': True, 'reason': '', 'window_open': True})
+        reader = self.call('ai_reply.availability', {'contact': self.chat}, actor=self.reader, write=False)
+        self.assertEqual(reader.status_code, 200, reader.text)
+        self.assertEqual(reader.json()['message'], {'available': False, 'reason': 'Your Relay role can only read',
+                                                    'window_open': False})
+        denied = self.call('ai_reply.availability', {'contact': self.chat}, actor=self.outsider, write=False)
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertNotIn('available', denied.text)
+
+    def test_a_request_from_a_ticket_comments_on_the_ticket_once_and_names_it_in_the_hand_over(self):
+        import frappe
+        ticket = self.ticket(self.message)
+        key = 'http-ai-reply-' + secrets.token_hex(6)
+        frappe.enqueue.reset_mock()
+        response = self.request(key, ticket=ticket)
+        self.assertEqual(response.status_code, 200, response.text)
+        note = response.json()['message']
+        self.assertEqual((note['ticket'], note['ai_instruction']), (ticket, True))
+        self.assertEqual(self.request(key, ticket=ticket).status_code, 200)
+
+        comments = self.call('ticket_tags.comments', {'name': ticket}, write=False)
+        self.assertEqual(comments.status_code, 200, comments.text)
+        asked = [row for row in comments.json()['message'] if row['body'].startswith('Asked the AI to reply')]
+        self.assertEqual([row['body'] for row in asked], ['Asked the AI to reply\nTicket closed. Share the attached note '
+                                                          'and ask if they need anything else.'])
+        jobs = [call.kwargs for call in frappe.enqueue.call_args_list if call.args == ('relay_core.ai_reply.deliver',)]
+        self.assertEqual({(job['note'], job['ticket']) for job in jobs}, {(note['name'], ticket)})
+
+    def test_a_ticket_of_another_chat_is_refused(self):
+        if not self.other_message:
+            self.skipTest('the site has no second WhatsApp chat')
+        ticket = self.ticket(self.other_message)
+        response = self.request('http-ai-reply-' + secrets.token_hex(6), ticket=ticket)
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertIn('another chat', response.text)
 
     def test_a_read_only_user_and_the_ai_switch_off_are_refused(self):
         response = self.request('http-ai-reply-' + secrets.token_hex(6), actor=self.reader)

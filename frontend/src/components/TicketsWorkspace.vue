@@ -254,7 +254,7 @@ const ticketSentinel = useLoadMore({ loading: busy, hasMore: () => page.value.ne
       </template>
     </main>
     <NewTicketDialog v-model="creating" :business-types="typeOptions" @created="created" />
-    <TicketPanel v-if="selected" :ticket="selected" :settings="settings" :error="saveError" :busy="busy" :ai-enabled="aiEnabled" @update="update" @close="close" />
+    <TicketPanel v-if="selected" :ticket="selected" :settings="settings" :error="saveError" :busy="busy" :ai-enabled="aiEnabled" @update="update" @close="close" @refresh="detail(selected.name)" />
   </div>
 </template>
 
