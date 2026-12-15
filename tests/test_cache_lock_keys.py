@@ -103,6 +103,12 @@ class SiteLockTests(unittest.TestCase):
         clear_site_cache(self.cache)
         self.assertIn(self.cache.make_key(DIRTY), self.cache.store)
 
+    def test_mcp_claims_survive_clear_cache(self):
+        from relay_core.mcp_tools.coordination import CLAIMS
+        self.cache.set(self.cache.make_key(CLAIMS), b'{"RELAY-CON-0000000001": "{}"}')
+        clear_site_cache(self.cache)
+        self.assertIn(self.cache.make_key(CLAIMS), self.cache.store)
+
 
 def calls():
     for path in SOURCE.rglob('*.py'):

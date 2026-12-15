@@ -1,7 +1,9 @@
 """Several actors on one chat: actor identity, chat claims, the reply guard, change cursors and the MCP audit log.
 
 Claims live in Redis because they are short leases; a claim holder's pause of the Relay automation uses the
-existing staff takeover (automation_paused) and is undone on release or, after expiry, by the next MCP call."""
+existing staff takeover (automation_paused) and is undone on release or, after expiry, on the next MCP call,
+hand-over check or scheduled sweep."""
+from functools import partial
 import hashlib
 import json
 import re
@@ -103,7 +105,7 @@ def chat_of(arguments, after=None):
 
 
 def require_unclaimed(contact):
-    claim = active_claim(contact)
+    claim = active_claim(contact, locked=True)
     if claim and claim['user'] != frappe.session.user:
         raise ToolError(f'Chat claimed by {holder(claim)} until {stamp(claim["until"])}. Read changes_since and try later.')
 
@@ -125,19 +127,82 @@ def require_unchanged(contact, after):
                         f'{after}. Read the chat again.')
 
 
+def read_claim(contact):
+    """Raw claim dict for one contact from Redis, without ending an expired one."""
+    raw = frappe.cache.hget(CLAIMS, contact)
+    return json.loads(raw) if raw else None
+
+
 def claims():
-    """Active claims by contact; expired ones are released on the way."""
-    rows = {contact: json.loads(value) for contact, value in (frappe.cache.hgetall(CLAIMS) or {}).items()}
-    rows = {contact.decode() if isinstance(contact, bytes) else contact: value for contact, value in rows.items()}
+    """Active claims by contact; expired ones are released under their chat locks on the way."""
+    raw = frappe.cache.hgetall(CLAIMS) or {}
+    rows = {(contact.decode() if isinstance(contact, bytes) else contact): json.loads(value)
+            for contact, value in raw.items()}
+    now = time.time()
     for contact, claim in list(rows.items()):
-        if claim['until'] <= time.time():
-            end_claim(contact, claim)
+        if claim['until'] <= now:
+            release_expired_claim(contact)
             del rows[contact]
     return rows
 
 
-def active_claim(contact):
-    return claims().get(contact)
+def active_claim(contact, *, locked=False):
+    """The contact's active claim, or None. Ends an expired claim for this contact only."""
+    claim = read_claim(contact)
+    if not claim:
+        return None
+    if claim['until'] <= time.time():
+        if locked:
+            end_claim(contact, claim)
+        else:
+            release_expired_claim(contact)
+        return None
+    return claim
+
+
+def release_expired_claim(contact, *, commit=True, blocking=True):
+    """End one contact's expired claim under its chat lock. Returns True when no active claim remains."""
+    lock = locks.lock('relay-mcp-chat:' + contact, timeout=LOCK_SECONDS,
+                      blocking_timeout=LOCK_SECONDS if blocking else 0)
+    if not lock.acquire(blocking=blocking):
+        return False
+    try:
+        claim = read_claim(contact)
+        if not claim:
+            return True
+        if claim['until'] > time.time():
+            return False
+        end_claim(contact, claim, commit=commit)
+        return True
+    finally:
+        try:
+            lock.release()
+        except Exception:
+            pass
+
+
+def reap_expired_claims():
+    """Scheduler sweep: end every expired MCP chat claim so automation resumes even in idle chats."""
+    raw = frappe.cache.hgetall(CLAIMS) or {}
+    if not raw:
+        return 0
+    now = time.time()
+    reaped = 0
+    for contact, value in raw.items():
+        contact = contact.decode() if isinstance(contact, bytes) else contact
+        try:
+            claim = json.loads(value)
+        except Exception:
+            continue
+        if claim.get('until', 0) <= now:
+            try:
+                if release_expired_claim(contact, commit=True, blocking=False):
+                    reaped += 1
+            except Exception:
+                frappe.db.rollback()
+                frappe.log_error(title='Relay MCP expired claim reap failed',
+                                 message=f'Could not reap expired claim for {contact}.')
+    return reaped
 
 
 def holder(claim):
@@ -152,11 +217,13 @@ def claim_chat(contact, minutes):
     from relay_core.permissions import readable_contact
     readable_contact(contact)
     with chat_lock(contact):
-        current = active_claim(contact)
+        current = active_claim(contact, locked=True)
         if current and current['user'] != frappe.session.user:
             raise ToolError(f'Chat claimed by {holder(current)} until {stamp(current["until"])}')
         claim = current or {'user': frappe.session.user, 'client': client_name(), **pause_automation(contact)}
         claim['until'] = time.time() + minutes * 60
+        if not current and claim.get('paused_generation'):
+            frappe.db.commit()  # Persist automation_paused=1 before writing the Redis claim.
         frappe.cache.hset(CLAIMS, contact, json.dumps(claim))
     return public_claim(contact, claim)
 
@@ -165,7 +232,7 @@ def release_chat(contact):
     from relay_core.permissions import readable_contact
     readable_contact(contact)
     with chat_lock(contact):
-        claim = active_claim(contact)
+        claim = active_claim(contact, locked=True)
         if not claim:
             return {'contact': contact, 'released': False}
         if claim['user'] != frappe.session.user:
@@ -186,23 +253,39 @@ def pause_automation(contact):
         return {'paused_generation': None, 'ai_paused': False, 'ai_note': core_message(error) or 'automation pause not permitted'}
 
 
-def end_claim(contact, claim):
-    """Drop the claim and resume automation only when nobody changed the takeover since the claim paused it."""
-    frappe.cache.hdel(CLAIMS, contact)
-    if not claim.get('paused_generation'):
-        return
-    generation = frappe.db.get_value('Relay Contact', contact, 'automation_generation')
-    if int(generation or 0) != int(claim['paused_generation']):
-        return
-    from relay_core.automation.service import takeover
-    actor = frappe.session.user
+def _drop_claim_after_commit(contact, expected):
+    """Remove the expired claim from Redis once the DB resume has committed, unless a new claim replaced it."""
     try:
-        frappe.set_user(claim['user'])  # The resume undoes that user's own pause, under that user's rights.
-        takeover(contact, 0)
-    except frappe.PermissionError:
-        frappe.log_error(title='Relay MCP claim could not resume automation')
-    finally:
-        frappe.set_user(actor)
+        if read_claim(contact) == expected:
+            frappe.cache.hdel(CLAIMS, contact)
+    except Exception:
+        frappe.log_error(title='Relay MCP claim cleanup failed',
+                         message=f'Automation resumed for {contact}, but the expired claim could not be removed from cache.')
+
+
+def end_claim(contact, claim, *, commit=True):
+    """Resume automation first when nobody changed the takeover since the claim paused it, then drop the claim."""
+    resumed = False
+    if claim.get('paused_generation'):
+        generation = frappe.db.get_value('Relay Contact', contact, 'automation_generation')
+        if int(generation or 0) == int(claim['paused_generation']):
+            from relay_core.automation.service import takeover
+            actor = frappe.session.user
+            try:
+                frappe.set_user(claim['user'])  # The resume undoes that user's own pause, under that user's rights.
+                takeover(contact, 0)
+                resumed = True
+            except frappe.PermissionError:
+                frappe.log_error(title='Relay MCP claim could not resume automation')
+            finally:
+                frappe.set_user(actor)
+    if resumed and commit:
+        frappe.db.commit()  # Persist automation_paused=0 before removing the Redis claim.
+        frappe.cache.hdel(CLAIMS, contact)
+    elif resumed:
+        frappe.db.after_commit.add(partial(_drop_claim_after_commit, contact, claim))
+    else:
+        frappe.cache.hdel(CLAIMS, contact)
 
 
 def public_claim(contact, claim):
