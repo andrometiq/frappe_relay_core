@@ -90,9 +90,10 @@ def handles_safely(doc) -> bool:
 
 def is_taken_over(contact: str, message=None) -> bool:
     """True when staff own the chat: the Relay automation's rule (a paused contact, or a held episode ticket), less
-    the agent's own holds. A pause for an active MCP claim is the claim's (its guard stops another sender),
-    and a ticket held by the reply of a Relay AI Agent user is the agent's. A staff reply alone does not hold the chat
-    for the agent: it reads the recent messages and decides whether the staff conversation is still going on."""
+    the agent's own holds. A pause for an MCP claim is the claim's (its guard stops another sender while active, and an
+    expired claim is ended on sight), and a ticket held by the reply of a Relay AI Agent user is the agent's. A staff
+    reply alone does not hold the chat for the agent: it reads the recent messages and decides whether the staff
+    conversation is still going on."""
     paused, generation = frappe.db.get_value('Relay Contact', contact, ['automation_paused', 'automation_generation'])
     if paused and not is_claim_pause(contact, generation):
         return True
@@ -111,12 +112,15 @@ def is_agent_user(user: str | None) -> bool:
 
 
 def is_claim_pause(contact: str, generation) -> bool:
-    """The contact's pause belongs to an active MCP chat claim. Reads the claim without ending an expired one."""
-    from relay_core.mcp_tools.coordination import CLAIMS
-    claim = frappe.cache.hget(CLAIMS, contact)
+    """The contact's pause belongs to an MCP chat claim. An expired claim is released so it never strands the chat."""
+    from relay_core.mcp_tools import coordination
+    claim = frappe.cache.hget(coordination.CLAIMS, contact)
     claim = json.loads(claim) if claim else None
-    return bool(claim and claim['until'] > time.time() and claim.get('paused_generation')
-                and int(claim['paused_generation']) == int(generation or 0))
+    if not (claim and claim.get('paused_generation') and int(claim['paused_generation']) == int(generation or 0)):
+        return False
+    if claim['until'] <= time.time():
+        coordination.release_expired_claim(contact, commit=False, blocking=False)
+    return True
 
 
 def held_ticket(message):
@@ -228,6 +232,7 @@ def deliver(message: str) -> None:
     skill = agent_skill(doc)
     if not skill:
         return  # Staff took the chat over, or the skill changed, after the message was queued.
+    frappe.db.commit()  # Commit any expired-claim resume and drop row locks before calling the agent.
     try:
         hand_over(skill.ai_model, ROUTE, payload(doc), headers={'X-Relay-Delivery': doc.name}, timeout=TIMEOUT)
     except HandOverError as error:

@@ -38,13 +38,27 @@ class FakeSite:
                              creation=datetime(2026, 10, 30, 10))]
         self.actions = []
         self.contact = {'automation_paused': 0, 'automation_generation': 4}
-        self.cache = types.SimpleNamespace(hgetall=lambda name: dict(self.hash), hset=self.hset,
-                                           hdel=lambda name, key: self.hash.pop(key, None), lock=self.lock, make_key=lambda key: key,
-                                           get_value=self.values.get, set_value=self.set_value)
-        self.db = types.SimpleNamespace(commit=Mock(), get_value=self.get_value)
+        self.cache = types.SimpleNamespace(hgetall=lambda name: dict(self.hash), hget=lambda name, key: self.hash.get(key),
+                                           hset=self.hset, hdel=lambda name, key: self.hash.pop(key, None), lock=self.lock,
+                                           make_key=lambda key: key, get_value=self.values.get, set_value=self.set_value)
+        self.after_commit_callbacks = []
+        self.db = types.SimpleNamespace(
+            commit=Mock(side_effect=self._commit),
+            rollback=Mock(side_effect=self._rollback),
+            after_commit=types.SimpleNamespace(add=self.after_commit_callbacks.append),
+            get_value=self.get_value,
+        )
         self.log_error = Mock()
         self.PermissionError, self.DoesNotExistError = frappe.PermissionError, frappe.DoesNotExistError
         self.utils = types.SimpleNamespace(now_datetime=datetime.now)
+
+    def _commit(self):
+        callbacks, self.after_commit_callbacks[:] = list(self.after_commit_callbacks), []
+        for fn in callbacks:
+            fn()
+
+    def _rollback(self):
+        self.after_commit_callbacks.clear()
 
     def set_value(self, key, value, expires_in_sec=None):
         self.values[key] = value
@@ -64,7 +78,7 @@ class FakeSite:
 
     def get_value(self, doctype, filters, fields=None, as_dict=False):
         if doctype == 'Relay Contact':
-            return self.contact[fields]
+            return tuple(self.contact[field] for field in fields) if isinstance(fields, list) else self.contact[fields]
         row = next(item for item in self.messages if item.name == filters)
         return Row(relay_contact=row.relay_contact, creation=row.creation) if as_dict else row.relay_contact
 
@@ -183,6 +197,139 @@ class CoordinationTests(unittest.TestCase):
         self.site.hash[CON] = json.dumps(dict(json.loads(self.site.hash[CON]), until=time.time() - 1))
         coordination.claims()
         self.assertEqual(self.site.contact['automation_paused'], 1)
+
+    def test_end_claim_commits_takeover_before_deleting_redis_key(self):
+        registry.call('chat_claim', {'contact': CON, 'minutes': 1})
+        claim = json.loads(self.site.hash[CON])
+        order = []
+        orig_pause = self.pause
+        orig_commit = self.site._commit
+        orig_hdel = self.site.cache.hdel
+
+        def track_takeover(contact, paused):
+            order.append(('takeover', contact, paused))
+            return orig_pause(contact, paused)
+
+        def track_commit():
+            order.append(('commit',))
+            return orig_commit()
+
+        def track_hdel(name, key):
+            order.append(('hdel', name, key))
+            return orig_hdel(name, key)
+
+        self.takeover.side_effect = track_takeover
+        self.site.db.commit.side_effect = track_commit
+        self.site.cache.hdel = track_hdel
+
+        coordination.end_claim(CON, claim)
+
+        self.assertEqual(order, [('takeover', CON, 0), ('commit',), ('hdel', coordination.CLAIMS, CON)])
+        self.assertEqual(self.site.contact['automation_paused'], 0)
+        self.assertNotIn(CON, self.site.hash)
+
+    def test_end_claim_keeps_redis_key_when_takeover_fails_transiently(self):
+        registry.call('chat_claim', {'contact': CON, 'minutes': 1})
+        claim = json.loads(self.site.hash[CON])
+        self.takeover.side_effect = RuntimeError('lock wait timeout')
+        with self.assertRaises(RuntimeError):
+            coordination.end_claim(CON, claim)
+        self.assertIn(CON, self.site.hash)
+        self.assertEqual(self.site.contact['automation_paused'], 1)
+
+    def test_end_claim_without_commit_drops_redis_key_only_after_commit(self):
+        registry.call('chat_claim', {'contact': CON, 'minutes': 1})
+        claim = json.loads(self.site.hash[CON])
+        coordination.end_claim(CON, claim, commit=False)
+        # Before commit, DB change is pending and Redis still holds the claim.
+        self.assertIn(CON, self.site.hash)
+        self.assertEqual(len(self.site.after_commit_callbacks), 1)
+        # If the enclosing transaction rolls back, the Redis claim stays intact.
+        self.site.db.rollback()
+        self.assertIn(CON, self.site.hash)
+
+        # Reset and commit: Redis claim is dropped once the transaction commits.
+        self.site.contact['automation_generation'] = claim['paused_generation']
+        self.site.contact['automation_paused'] = 1
+        coordination.end_claim(CON, claim, commit=False)
+        self.assertIn(CON, self.site.hash)
+        self.site.db.commit()
+        self.assertNotIn(CON, self.site.hash)
+
+        # If a newer claim replaced the Redis entry before commit ran, after_commit must not delete the newer claim.
+        self.site.hash[CON] = json.dumps(claim)
+        self.site.contact['automation_generation'] = claim['paused_generation']
+        self.site.contact['automation_paused'] = 1
+        coordination.end_claim(CON, claim, commit=False)
+        newer = dict(claim, until=time.time() + 600, paused_generation=claim['paused_generation'] + 2)
+        self.site.hash[CON] = json.dumps(newer)
+        self.site.db.commit()
+        self.assertEqual(json.loads(self.site.hash[CON]), newer)
+
+    def test_reap_expired_claims_releases_expired_and_keeps_active(self):
+        other = 'RELAY-CON-0000000002'
+        contacts = {
+            CON: {'automation_paused': 1, 'automation_generation': 5},
+            other: {'automation_paused': 1, 'automation_generation': 8},
+        }
+        self.site.get_value = lambda doctype, name, fields=None, as_dict=False: (
+            contacts[name][fields] if doctype == 'Relay Contact' else FakeSite.get_value(self.site, doctype, name, fields, as_dict)
+        )
+        self.site.db.get_value = self.site.get_value
+        self.takeover.side_effect = lambda contact, paused: contacts[contact].update(
+            automation_paused=paused, automation_generation=contacts[contact]['automation_generation'] + 1
+        ) or {'paused': paused, 'generation': contacts[contact]['automation_generation']}
+
+        expired_claim = {'user': 'agent-a@x.test', 'client': 'agent-a', 'paused_generation': 5, 'ai_paused': True,
+                         'until': time.time() - 10}
+        active_claim = {'user': 'agent-a@x.test', 'client': 'agent-a', 'paused_generation': 8, 'ai_paused': True,
+                        'until': time.time() + 300}
+        self.site.hash[CON] = json.dumps(expired_claim)
+        self.site.hash[other] = json.dumps(active_claim)
+
+        reaped = coordination.reap_expired_claims()
+
+        self.assertEqual(reaped, 1)
+        self.assertNotIn(CON, self.site.hash)
+        self.assertIn(other, self.site.hash)
+        self.assertEqual(contacts[CON]['automation_paused'], 0)
+        self.assertEqual(contacts[other]['automation_paused'], 1)
+        self.takeover.assert_called_once_with(CON, 0)
+
+    def test_reap_expired_claims_skips_locked_and_isolates_failures(self):
+        other = 'RELAY-CON-0000000002'
+        self.site.hash[CON] = json.dumps({'user': 'agent-a@x.test', 'paused_generation': 4, 'ai_paused': True,
+                                          'until': time.time() - 5})
+        self.site.hash[other] = json.dumps({'user': 'agent-a@x.test', 'paused_generation': 4, 'ai_paused': True,
+                                            'until': time.time() - 5})
+        # Lock CON so reaper skips it without blocking, and fail takeover on `other` to verify error isolation.
+        held = self.site.lock('relay-lock:relay-mcp-chat:' + CON)
+        held.acquire()
+        self.takeover.side_effect = RuntimeError('db busy')
+        try:
+            reaped = coordination.reap_expired_claims()
+        finally:
+            held.release()
+        self.assertEqual(reaped, 0)
+        self.assertIn(CON, self.site.hash)
+        self.assertIn(other, self.site.hash)
+        self.site.db.rollback.assert_called_once()
+        self.site.log_error.assert_called_once()
+
+    def test_expired_claim_during_hand_over_resumes_automation_instead_of_locking_out(self):
+        from relay_core.ai import hand_over
+        registry.call('chat_claim', {'contact': CON, 'minutes': 1})
+        stored = json.loads(self.site.hash[CON])
+        self.site.hash[CON] = json.dumps(dict(stored, until=time.time() - 10))
+        with patch.object(hand_over, 'frappe', self.site):
+            self.assertFalse(hand_over.is_taken_over(CON))
+            self.assertEqual(self.site.contact['automation_paused'], 0)
+            self.assertIn(CON, self.site.hash)  # Dropped only when the enclosing transaction commits.
+            self.site.db.commit()
+            self.assertNotIn(CON, self.site.hash)
+            # Human staff takeover (paused with no claim) still blocks hand-over.
+            self.pause(CON, 1)
+            self.assertTrue(hand_over.is_taken_over(CON))
 
     def test_an_already_paused_chat_stays_paused_after_release(self):
         self.site.contact['automation_paused'] = 1

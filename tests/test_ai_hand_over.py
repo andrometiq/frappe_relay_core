@@ -200,16 +200,42 @@ class HandOverTests(unittest.TestCase):
     def test_a_chat_staff_took_over_is_not_handed_over(self):
         contact = {'paused': 1, 'generation': 4}
         self.frappe.db.get_value.side_effect = lambda doctype, name, field=None, **kwargs: (contact['paused'], contact['generation'])
-        self.assertFalse(hand_over.handles(message()))
-        # A pause made by an active MCP claim (the agent's own claim during its turn) is not a takeover.
-        claim = {'user': 'agent@relay.test', 'until': 2e9, 'paused_generation': 4}
-        self.frappe.cache.hget.return_value = json.dumps(claim)
-        self.assertTrue(hand_over.handles(message()))
-        # Staff took over again after the claim paused it, or the claim expired: a takeover.
-        contact['generation'] = 5
-        self.assertFalse(hand_over.handles(message()))
-        self.frappe.cache.hget.return_value = json.dumps(dict(claim, until=1, paused_generation=5))
-        self.assertFalse(hand_over.handles(message()))
+        with patch('relay_core.mcp_tools.coordination.release_expired_claim') as release:
+            # Manual staff takeover with no claim: blocked.
+            self.assertFalse(hand_over.handles(message()))
+            release.assert_not_called()
+            # A pause made by an active MCP claim (the agent's own claim during its turn) is not a takeover.
+            claim = {'user': 'agent@relay.test', 'until': 2e9, 'paused_generation': 4}
+            self.frappe.cache.hget.return_value = json.dumps(claim)
+            self.assertTrue(hand_over.handles(message()))
+            release.assert_not_called()
+            # Staff took over again after the claim paused it: a real staff takeover (generation mismatch).
+            contact['generation'] = 5
+            self.assertFalse(hand_over.handles(message()))
+            release.assert_not_called()
+            # Chat was already paused by staff before the claim (paused_generation is None): still a staff takeover.
+            self.frappe.cache.hget.return_value = json.dumps({'user': 'agent@relay.test', 'until': 1, 'paused_generation': None})
+            self.assertFalse(hand_over.handles(message()))
+            release.assert_not_called()
+            # An expired AI claim matching the current generation is released cleanly instead of locking out the chat.
+            self.frappe.cache.hget.return_value = json.dumps(dict(claim, until=1, paused_generation=5))
+            self.assertTrue(hand_over.handles(message()))
+            release.assert_called_once_with('RELAY-CON-0000000001', commit=False, blocking=False)
+
+    def test_deliver_commits_expired_claim_resume_before_calling_agent(self):
+        contact = {'paused': 1, 'generation': 4}
+        self.frappe.db.get_value.side_effect = lambda doctype, name, field=None, **kwargs: (contact['paused'], contact['generation'])
+        self.frappe.cache.hget.return_value = json.dumps({'user': 'agent@relay.test', 'until': 1, 'paused_generation': 4})
+        order = []
+        self.frappe.db.commit.side_effect = lambda: order.append('commit')
+        self.frappe.get_doc.return_value = message()
+        with patch('relay_core.mcp_tools.coordination.release_expired_claim',
+                   side_effect=lambda *args, **kwargs: order.append('release')) as release, \
+             patch.object(hand_over, 'payload', return_value={'version': 1}), \
+             patch.object(conversation, 'hand_over', side_effect=lambda *args, **kwargs: order.append('hand_over')):
+            hand_over.deliver('RELAY-MSG-0000000001')
+        release.assert_called_once_with('RELAY-CON-0000000001', commit=False, blocking=False)
+        self.assertEqual(order, ['release', 'commit', 'hand_over'])
 
     def test_a_ticket_held_by_staff_is_a_takeover_but_one_held_by_an_ai_agent_user_is_not(self):
         self.frappe.get_roles.side_effect = lambda user: ['Relay AI Agent'] if user == 'agent@relay.test' else ['Relay Communication User']

@@ -21,6 +21,7 @@ scheduler_events = {
             "recover_messages", "recover_learning", "recover_summaries", "recover_campaigns",
             "recover_translations", "recover_voice_transcripts", "recover_feedback_transcripts",
             "recover_business_events")],
+        "*/5 * * * *": ["relay_core.scheduled_jobs.reap_expired_claims"],
         "*/10 * * * *": ["relay_core.scheduled_jobs.sync_whatsapp_templates",
                          "relay_core.scheduled_jobs.summarise_recent_contacts"],
         "0 2 * * *": ["relay_core.scheduled_jobs.summarise_contacts_daily"],
@@ -124,6 +125,6 @@ for _doctype in ('Relay AI Skill', 'Relay AI Knowledge',
     permission_query_conditions[_doctype] = 'relay_core.ai_features.query_condition'
     doc_events.setdefault(_doctype, {})['validate'] = 'relay_core.ai_features.validate_document'
 
-# frappe.clear_cache() (migrate, install, site setup) deletes every site-scoped key. relay_core.locks keys and the
-# bulk refresh marks keep theirs, so a running job still owns its lock and no other job takes it.
-persistent_cache_keys = ['relay-lock:*', 'relay-bulk-dirty', 'relay-ticket-comment:*']
+# frappe.clear_cache() (migrate, install, site setup) deletes every site-scoped key. relay_core.locks keys, the
+# bulk refresh marks and active MCP chat claims keep theirs so locks and claim-owned pauses are never orphaned.
+persistent_cache_keys = ['relay-lock:*', 'relay-bulk-dirty', 'relay-ticket-comment:*', 'relay-mcp-claims']
