@@ -125,6 +125,6 @@ for _doctype in ('Relay AI Skill', 'Relay AI Knowledge',
     permission_query_conditions[_doctype] = 'relay_core.ai_features.query_condition'
     doc_events.setdefault(_doctype, {})['validate'] = 'relay_core.ai_features.validate_document'
 
-# frappe.clear_cache() (migrate, install, site setup) deletes every site-scoped key. relay_core.locks keys, the
-# bulk refresh marks and active MCP chat claims keep theirs so locks and claim-owned pauses are never orphaned.
-persistent_cache_keys = ['relay-lock:*', 'relay-bulk-dirty', 'relay-ticket-comment:*', 'relay-mcp-claims']
+# frappe.clear_cache() (migrate, install, site setup) deletes every site-scoped key. relay_core.locks keys and the
+# bulk refresh marks keep theirs so running jobs never lose a lock across a migrate or cache clear.
+persistent_cache_keys = ['relay-lock:*', 'relay-bulk-dirty', 'relay-ticket-comment:*']

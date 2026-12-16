@@ -1,0 +1,92 @@
+{
+  "doctype": "DocType",
+  "name": "Relay Chat Claim",
+  "module": "Relay Core",
+  "engine": "InnoDB",
+  "autoname": "field:relay_contact",
+  "description": "Active MCP chat claim leases. Persisted in MariaDB alongside Relay Contact takeover state so cache flushes and Redis restarts never orphan a claim-owned automation pause.",
+  "fields": [
+    {
+      "fieldname": "relay_contact",
+      "label": "Relay Contact",
+      "fieldtype": "Link",
+      "options": "Relay Contact",
+      "reqd": 1,
+      "unique": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "claimed_by_user",
+      "label": "Claimed By",
+      "fieldtype": "Link",
+      "options": "User",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "client_name",
+      "label": "Client",
+      "fieldtype": "Data",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "claimed_until",
+      "label": "Claimed Until (UTC)",
+      "fieldtype": "Datetime",
+      "reqd": 1,
+      "search_index": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "until_epoch",
+      "label": "Claimed Until Epoch",
+      "fieldtype": "Float",
+      "reqd": 1,
+      "search_index": 1
+    },
+    {
+      "fieldname": "paused_generation",
+      "label": "Paused Generation",
+      "fieldtype": "Int"
+    },
+    {
+      "fieldname": "ai_paused",
+      "label": "AI Paused",
+      "fieldtype": "Check",
+      "default": "0"
+    },
+    {
+      "fieldname": "ai_note",
+      "label": "AI Note",
+      "fieldtype": "Small Text"
+    }
+  ],
+  "field_order": [
+    "relay_contact",
+    "claimed_by_user",
+    "client_name",
+    "claimed_until",
+    "until_epoch",
+    "paused_generation",
+    "ai_paused",
+    "ai_note"
+  ],
+  "permissions": [
+    {
+      "role": "Relay Communication Manager",
+      "read": 1,
+      "report": 1,
+      "export": 1,
+      "print": 1
+    },
+    {
+      "role": "System Manager",
+      "read": 1,
+      "delete": 1,
+      "report": 1,
+      "export": 1,
+      "print": 1
+    }
+  ],
+  "modified": "2026-12-16 12:00:00.000000"
+}

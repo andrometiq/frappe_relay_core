@@ -119,8 +119,9 @@ class AvailabilityTests(unittest.TestCase):
 class ClaimTests(unittest.TestCase):
     def claim(self, user, seconds):
         fake = fake_frappe()
-        fake.cache.hget = Mock(return_value=json.dumps({'user': user, 'until': time.time() + seconds}))
         with patch.object(ai_reply, 'frappe', fake), \
+                patch('relay_core.mcp_tools.coordination.read_claim',
+                      return_value={'user': user, 'until': time.time() + seconds}), \
                 patch.object(ai_reply.hand_over, 'is_agent_user', side_effect=lambda name: name == 'agent@relay.test'):
             return ai_reply.staff_claim(CHAT)
 

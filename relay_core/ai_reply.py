@@ -34,9 +34,8 @@ def update_template(kind: str) -> tuple[str, str]:
 
 def staff_claim(contact: str) -> dict | None:
     """An active MCP chat claim of a person, not of an AI agent user. Reads the claim without ending an expired one."""
-    from relay_core.mcp_tools.coordination import CLAIMS
-    claim = frappe.cache.hget(CLAIMS, contact)
-    claim = json.loads(claim) if claim else None
+    from relay_core.mcp_tools import coordination
+    claim = coordination.read_claim(contact)
     if claim and claim['until'] > time.time() and not hand_over.is_agent_user(claim['user']):
         return claim
     return None

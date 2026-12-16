@@ -114,8 +114,7 @@ def is_agent_user(user: str | None) -> bool:
 def is_claim_pause(contact: str, generation) -> bool:
     """The contact's pause belongs to an MCP chat claim. An expired claim is released so it never strands the chat."""
     from relay_core.mcp_tools import coordination
-    claim = frappe.cache.hget(coordination.CLAIMS, contact)
-    claim = json.loads(claim) if claim else None
+    claim = coordination.read_claim(contact)
     if not (claim and claim.get('paused_generation') and int(claim['paused_generation']) == int(generation or 0)):
         return False
     if claim['until'] <= time.time():
