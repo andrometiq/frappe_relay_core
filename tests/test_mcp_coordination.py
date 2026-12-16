@@ -1,3 +1,4 @@
+import copy
 import json
 import threading
 import time
@@ -27,44 +28,63 @@ class Row(dict):
 
 
 class FakeSite:
-    """Stands in for the frappe module: the surface coordination uses: Redis hash and locks, messages, actions and Activity Log rows."""
+    """Stands in for the frappe module: transactional MariaDB claims/contacts, Redis locks/values, messages and Activity Log."""
 
     def __init__(self):
         self.local = threading.local()
-        self.hash, self.locks, self.logs = {}, {}, []
+        self.locks, self.logs = {}, []
         self.values = {'relay-mcp-client:agent-a@x.test': 'agent-a'}
         self.sent = {}
         self.messages = [Row(name='RELAY-MSG-0000000001', relay_contact=CON, direction='Incoming', content='Hi',
                              creation=datetime(2026, 10, 30, 10))]
         self.actions = []
-        self.contact = {'automation_paused': 0, 'automation_generation': 4}
-        self.cache = types.SimpleNamespace(hgetall=lambda name: dict(self.hash), hget=lambda name, key: self.hash.get(key),
-                                           hset=self.hset, hdel=lambda name, key: self.hash.pop(key, None), lock=self.lock,
-                                           make_key=lambda key: key, get_value=self.values.get, set_value=self.set_value)
+        # Transactional tables: working copy vs committed snapshot.
+        self.contacts = {CON: {'automation_paused': 0, 'automation_generation': 4}}
+        self.committed_contacts = copy.deepcopy(self.contacts)
+        self.claim_rows = {}
+        self.committed_claim_rows = {}
+        self.cache = types.SimpleNamespace(
+            lock=self.lock,
+            make_key=lambda key: key,
+            get_value=self.values.get,
+            set_value=self.set_value,
+        )
         self.after_commit_callbacks = []
         self.db = types.SimpleNamespace(
             commit=Mock(side_effect=self._commit),
             rollback=Mock(side_effect=self._rollback),
             after_commit=types.SimpleNamespace(add=self.after_commit_callbacks.append),
             get_value=self.get_value,
+            exists=self.exists,
+            set_value=Mock(side_effect=self._db_set_value),
+            delete=Mock(side_effect=self._db_delete),
         )
         self.log_error = Mock()
         self.PermissionError, self.DoesNotExistError = frappe.PermissionError, frappe.DoesNotExistError
         self.utils = types.SimpleNamespace(now_datetime=datetime.now)
 
+    @property
+    def contact(self):
+        return self.contacts[CON]
+
+    def clear_cache(self):
+        """Simulate bench clear-cache / full Redis restart: wipe every volatile Redis entry."""
+        self.values.clear()
+
     def _commit(self):
+        self.committed_contacts = copy.deepcopy(self.contacts)
+        self.committed_claim_rows = copy.deepcopy(self.claim_rows)
         callbacks, self.after_commit_callbacks[:] = list(self.after_commit_callbacks), []
         for fn in callbacks:
             fn()
 
     def _rollback(self):
+        self.contacts = copy.deepcopy(self.committed_contacts)
+        self.claim_rows = copy.deepcopy(self.committed_claim_rows)
         self.after_commit_callbacks.clear()
 
     def set_value(self, key, value, expires_in_sec=None):
         self.values[key] = value
-
-    def hset(self, name, key, value):
-        self.hash[key] = value
 
     def lock(self, key, **kwargs):
         return self.locks.setdefault(key, threading.Lock())
@@ -76,9 +96,53 @@ class FakeSite:
     def set_user(self, user):
         self.local.user = user
 
-    def get_value(self, doctype, filters, fields=None, as_dict=False):
+    def exists(self, doctype, name):
+        if doctype == coordination.CLAIM_DOCTYPE:
+            return name in self.claim_rows
+        return False
+
+    def _db_set_value(self, doctype, name, values, **kwargs):
+        if doctype == coordination.CLAIM_DOCTYPE:
+            if name not in self.claim_rows:
+                raise KeyError(name)
+            self.claim_rows[name].update(values)
+
+    def _db_delete(self, doctype, filters=None, **kwargs):
+        if doctype == coordination.CLAIM_DOCTYPE:
+            name = (filters or {}).get('name') or (filters or {}).get('relay_contact')
+            self.claim_rows.pop(name, None)
+
+    def insert_claim(self, contact, *, user='agent-a@x.test', client='agent-a', until, paused_generation=None,
+                     ai_paused=True, ai_note='', commit=True):
+        row = Row(
+            name=contact,
+            relay_contact=contact,
+            claimed_by_user=user,
+            client_name=client,
+            claimed_until=coordination._utc_datetime(until),
+            until_epoch=float(until),
+            paused_generation=int(paused_generation) if paused_generation else 0,
+            ai_paused=1 if ai_paused else 0,
+            ai_note=ai_note,
+        )
+        self.claim_rows[contact] = row
+        if commit:
+            self.committed_claim_rows[contact] = copy.deepcopy(row)
+        return row
+
+    def get_value(self, doctype, filters, fields=None, as_dict=False, for_update=False):
         if doctype == 'Relay Contact':
-            return tuple(self.contact[field] for field in fields) if isinstance(fields, list) else self.contact[fields]
+            row = self.contacts.get(filters)
+            if not row:
+                return None
+            return tuple(row[field] for field in fields) if isinstance(fields, list) else row[fields]
+        if doctype == coordination.CLAIM_DOCTYPE:
+            row = self.claim_rows.get(filters)
+            if not row:
+                return None
+            if isinstance(fields, list):
+                return Row({field: row.get(field) for field in fields}) if as_dict else tuple(row.get(field) for field in fields)
+            return row.get(fields)
         row = next(item for item in self.messages if item.name == filters)
         return Row(relay_contact=row.relay_contact, creation=row.creation) if as_dict else row.relay_contact
 
@@ -89,13 +153,29 @@ class FakeSite:
         rows = sorted(rows, key=lambda row: row.name, reverse='desc' in order_by)[:limit_page_length or None]
         return [row[pluck] for row in rows] if pluck else rows
 
-    def get_all(self, doctype, filters=None, fields=None, **kwargs):
+    def get_all(self, doctype, filters=None, fields=None, pluck=None, **kwargs):
+        if doctype == coordination.CLAIM_DOCTYPE:
+            rows = [Row(row) for row in self.claim_rows.values()]
+            if filters and 'until_epoch' in filters:
+                op, cutoff = filters['until_epoch']
+                if op == '<=':
+                    rows = [row for row in rows if float(row['until_epoch']) <= cutoff]
+            if pluck:
+                return [row[pluck] for row in rows]
+            return rows
         if doctype == 'Relay Message Action':
             return [row for row in self.actions if row.outbound_message in filters['outbound_message'][1]]
         names = filters.get('link_name', ['in', None])[1]
         return [Row(link_name=log['link_name'], content=log['content']) for log in self.logs if names is None or log['link_name'] in names]
 
     def get_doc(self, values):
+        if values.get('doctype') == coordination.CLAIM_DOCTYPE:
+            def insert(ignore_permissions=False):
+                contact = values['relay_contact']
+                row = Row(name=contact, **{key: val for key, val in values.items() if key != 'doctype'})
+                self.claim_rows[contact] = row
+                return row
+            return types.SimpleNamespace(insert=insert)
         return types.SimpleNamespace(insert=lambda ignore_permissions: self.logs.append(values))
 
     def send(self, text, key=None):
@@ -130,8 +210,9 @@ class CoordinationTests(unittest.TestCase):
             item.stop()
 
     def pause(self, contact, paused):
-        self.site.contact.update(automation_paused=paused, automation_generation=self.site.contact['automation_generation'] + 1)
-        return {'paused': paused, 'generation': self.site.contact['automation_generation']}
+        state = self.site.contacts.setdefault(contact, {'automation_paused': 0, 'automation_generation': 4})
+        state.update(automation_paused=paused, automation_generation=state['automation_generation'] + 1)
+        return {'paused': paused, 'generation': state['automation_generation']}
 
     def reply(self, user, text, after='RELAY-MSG-0000000001', results=None):
         self.site.set_user(user)
@@ -170,6 +251,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual((claim['claimed_by'], claim['ai_paused']), ('agent-a@x.test (agent-a)', True))
         self.takeover.assert_called_once_with(CON, 1)
         self.assertEqual(self.site.contact['automation_paused'], 1)
+        self.assertIn(CON, self.site.committed_claim_rows)
 
         refused = self.reply('agent-b@x.test', 'Me too')
         self.assertTrue(refused['isError'])
@@ -184,124 +266,166 @@ class CoordinationTests(unittest.TestCase):
         self.assertTrue(registry.call('chat_release', {'contact': CON})['structuredContent']['released'])
         self.takeover.assert_called_with(CON, 0)
         self.assertEqual(self.site.contact['automation_paused'], 0)
+        self.assertNotIn(CON, self.site.committed_claim_rows)
+
+    def test_extending_claim_updates_expiry_without_re_pausing(self):
+        first = registry.call('chat_claim', {'contact': CON, 'minutes': 2})['structuredContent']
+        first_epoch = self.site.committed_claim_rows[CON]['until_epoch']
+        extended = registry.call('chat_claim', {'contact': CON, 'minutes': 15})['structuredContent']
+        self.takeover.assert_called_once_with(CON, 1)
+        self.assertGreater(self.site.committed_claim_rows[CON]['until_epoch'], first_epoch)
+        self.assertEqual(extended['claimed_by'], first['claimed_by'])
+
+    def test_claim_survives_full_cache_flush_and_reaper_resumes_automation_after_expiry(self):
+        """Regression test: bench clear-cache / Redis restart can NEVER orphan automation_paused = 1."""
+        registry.call('chat_claim', {'contact': CON, 'minutes': 5})
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 1)
+        self.assertIn(CON, self.site.committed_claim_rows)
+
+        # Wipe every key in Redis (simulates bench clear-cache or Redis restart).
+        self.site.clear_cache()
+
+        # Claim is still durable in MariaDB and still blocks other agents while active.
+        active = coordination.active_claim(CON)
+        self.assertIsNotNone(active)
+        self.assertEqual(active['user'], 'agent-a@x.test')
+        self.assertEqual(coordination.reap_expired_claims(), 0)
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 1)
+
+        # Once expired, the scheduler reaper finds it in MariaDB and cleanly resumes automation_paused = 0.
+        self.site.claim_rows[CON]['until_epoch'] = time.time() - 5
+        self.site.committed_claim_rows[CON]['until_epoch'] = self.site.claim_rows[CON]['until_epoch']
+        reaped = coordination.reap_expired_claims()
+
+        self.assertEqual(reaped, 1)
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 0)
+        self.assertNotIn(CON, self.site.committed_claim_rows)
+        self.takeover.assert_called_with(CON, 0)
+
+    def test_claim_chat_rolls_back_pause_if_claim_insert_fails(self):
+        """Atomicity: automation_paused = 1 must never commit without its durable Relay Chat Claim row."""
+        orig_get_doc = self.site.get_doc
+
+        def failing_get_doc(values):
+            if values.get('doctype') == coordination.CLAIM_DOCTYPE:
+                return types.SimpleNamespace(insert=Mock(side_effect=RuntimeError('db write error')))
+            return orig_get_doc(values)
+
+        self.site.get_doc = failing_get_doc
+        with self.assertRaisesRegex(RuntimeError, 'db write error'):
+            coordination.claim_chat(CON, 5)
+        self.assertEqual(self.site.contact['automation_paused'], 0)
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 0)
+        self.assertNotIn(CON, self.site.claim_rows)
+        self.assertNotIn(CON, self.site.committed_claim_rows)
 
     def test_expired_claim_resumes_automation_but_not_a_later_staff_pause(self):
         registry.call('chat_claim', {'contact': CON, 'minutes': 1})
-        stored = json.loads(self.site.hash[CON])
-        self.site.hash[CON] = json.dumps(dict(stored, until=time.time() - 1))
+        self.site.claim_rows[CON]['until_epoch'] = time.time() - 1
+        self.site.committed_claim_rows[CON]['until_epoch'] = self.site.claim_rows[CON]['until_epoch']
         self.assertEqual(coordination.claims(), {})
         self.assertEqual(self.site.contact['automation_paused'], 0)
 
         registry.call('chat_claim', {'contact': CON, 'minutes': 1})
         self.pause(CON, 1)  # Staff paused automation again by hand during the claim.
-        self.site.hash[CON] = json.dumps(dict(json.loads(self.site.hash[CON]), until=time.time() - 1))
+        self.site._commit()
+        self.site.claim_rows[CON]['until_epoch'] = time.time() - 1
+        self.site.committed_claim_rows[CON]['until_epoch'] = self.site.claim_rows[CON]['until_epoch']
         coordination.claims()
         self.assertEqual(self.site.contact['automation_paused'], 1)
+        self.assertNotIn(CON, self.site.committed_claim_rows)
 
-    def test_end_claim_commits_takeover_before_deleting_redis_key(self):
+    def test_end_claim_resumes_and_deletes_claim_in_one_atomic_transaction(self):
         registry.call('chat_claim', {'contact': CON, 'minutes': 1})
-        claim = json.loads(self.site.hash[CON])
+        claim = coordination.read_claim(CON)
         order = []
         orig_pause = self.pause
         orig_commit = self.site._commit
-        orig_hdel = self.site.cache.hdel
+        orig_delete = self.site._db_delete
 
         def track_takeover(contact, paused):
             order.append(('takeover', contact, paused))
             return orig_pause(contact, paused)
 
+        def track_delete(doctype, filters=None, **kwargs):
+            order.append(('delete', doctype, (filters or {}).get('name')))
+            return orig_delete(doctype, filters, **kwargs)
+
         def track_commit():
             order.append(('commit',))
             return orig_commit()
 
-        def track_hdel(name, key):
-            order.append(('hdel', name, key))
-            return orig_hdel(name, key)
-
         self.takeover.side_effect = track_takeover
+        self.site.db.delete.side_effect = track_delete
         self.site.db.commit.side_effect = track_commit
-        self.site.cache.hdel = track_hdel
 
         coordination.end_claim(CON, claim)
 
-        self.assertEqual(order, [('takeover', CON, 0), ('commit',), ('hdel', coordination.CLAIMS, CON)])
-        self.assertEqual(self.site.contact['automation_paused'], 0)
-        self.assertNotIn(CON, self.site.hash)
+        self.assertEqual(order, [('takeover', CON, 0), ('delete', coordination.CLAIM_DOCTYPE, CON), ('commit',)])
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 0)
+        self.assertNotIn(CON, self.site.committed_claim_rows)
 
-    def test_end_claim_keeps_redis_key_when_takeover_fails_transiently(self):
+    def test_end_claim_keeps_claim_row_when_takeover_fails_transiently(self):
         registry.call('chat_claim', {'contact': CON, 'minutes': 1})
-        claim = json.loads(self.site.hash[CON])
+        claim = coordination.read_claim(CON)
         self.takeover.side_effect = RuntimeError('lock wait timeout')
         with self.assertRaises(RuntimeError):
             coordination.end_claim(CON, claim)
-        self.assertIn(CON, self.site.hash)
+        self.assertIn(CON, self.site.claim_rows)
         self.assertEqual(self.site.contact['automation_paused'], 1)
 
-    def test_end_claim_without_commit_drops_redis_key_only_after_commit(self):
+    def test_end_claim_without_commit_participates_in_enclosing_transaction_and_rolls_back_atomically(self):
         registry.call('chat_claim', {'contact': CON, 'minutes': 1})
-        claim = json.loads(self.site.hash[CON])
+        claim = coordination.read_claim(CON)
+
         coordination.end_claim(CON, claim, commit=False)
-        # Before commit, DB change is pending and Redis still holds the claim.
-        self.assertIn(CON, self.site.hash)
-        self.assertEqual(len(self.site.after_commit_callbacks), 1)
-        # If the enclosing transaction rolls back, the Redis claim stays intact.
+        # In the uncommitted working transaction both changes are staged; committed snapshot still holds both.
+        self.assertEqual(self.site.contact['automation_paused'], 0)
+        self.assertNotIn(CON, self.site.claim_rows)
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 1)
+        self.assertIn(CON, self.site.committed_claim_rows)
+
+        # Rolling back the enclosing transaction restores BOTH automation_paused=1 and the claim row atomically.
         self.site.db.rollback()
-        self.assertIn(CON, self.site.hash)
+        self.assertEqual(self.site.contact['automation_paused'], 1)
+        self.assertIn(CON, self.site.claim_rows)
 
-        # Reset and commit: Redis claim is dropped once the transaction commits.
-        self.site.contact['automation_generation'] = claim['paused_generation']
-        self.site.contact['automation_paused'] = 1
+        # Committing the enclosing transaction persists BOTH automation_paused=0 and claim deletion atomically.
         coordination.end_claim(CON, claim, commit=False)
-        self.assertIn(CON, self.site.hash)
         self.site.db.commit()
-        self.assertNotIn(CON, self.site.hash)
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 0)
+        self.assertNotIn(CON, self.site.committed_claim_rows)
 
-        # If a newer claim replaced the Redis entry before commit ran, after_commit must not delete the newer claim.
-        self.site.hash[CON] = json.dumps(claim)
-        self.site.contact['automation_generation'] = claim['paused_generation']
-        self.site.contact['automation_paused'] = 1
-        coordination.end_claim(CON, claim, commit=False)
-        newer = dict(claim, until=time.time() + 600, paused_generation=claim['paused_generation'] + 2)
-        self.site.hash[CON] = json.dumps(newer)
-        self.site.db.commit()
-        self.assertEqual(json.loads(self.site.hash[CON]), newer)
-
-    def test_reap_expired_claims_releases_expired_and_keeps_active(self):
+    def test_reap_expired_claims_releases_expired_keeps_active_and_never_touches_manual_takeover(self):
         other = 'RELAY-CON-0000000002'
-        contacts = {
+        manual = 'RELAY-CON-0000000003'
+        self.site.contacts = {
             CON: {'automation_paused': 1, 'automation_generation': 5},
             other: {'automation_paused': 1, 'automation_generation': 8},
+            manual: {'automation_paused': 1, 'automation_generation': 2},
         }
-        self.site.get_value = lambda doctype, name, fields=None, as_dict=False: (
-            contacts[name][fields] if doctype == 'Relay Contact' else FakeSite.get_value(self.site, doctype, name, fields, as_dict)
-        )
-        self.site.db.get_value = self.site.get_value
-        self.takeover.side_effect = lambda contact, paused: contacts[contact].update(
-            automation_paused=paused, automation_generation=contacts[contact]['automation_generation'] + 1
-        ) or {'paused': paused, 'generation': contacts[contact]['automation_generation']}
+        self.site.committed_contacts = copy.deepcopy(self.site.contacts)
 
-        expired_claim = {'user': 'agent-a@x.test', 'client': 'agent-a', 'paused_generation': 5, 'ai_paused': True,
-                         'until': time.time() - 10}
-        active_claim = {'user': 'agent-a@x.test', 'client': 'agent-a', 'paused_generation': 8, 'ai_paused': True,
-                        'until': time.time() + 300}
-        self.site.hash[CON] = json.dumps(expired_claim)
-        self.site.hash[other] = json.dumps(active_claim)
+        self.site.insert_claim(CON, paused_generation=5, until=time.time() - 10)
+        self.site.insert_claim(other, paused_generation=8, until=time.time() + 300)
+        # `manual` has automation_paused=1 with NO Relay Chat Claim row (human staff takeover).
 
         reaped = coordination.reap_expired_claims()
 
         self.assertEqual(reaped, 1)
-        self.assertNotIn(CON, self.site.hash)
-        self.assertIn(other, self.site.hash)
-        self.assertEqual(contacts[CON]['automation_paused'], 0)
-        self.assertEqual(contacts[other]['automation_paused'], 1)
+        self.assertNotIn(CON, self.site.committed_claim_rows)
+        self.assertIn(other, self.site.committed_claim_rows)
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 0)
+        self.assertEqual(self.site.committed_contacts[other]['automation_paused'], 1)
+        self.assertEqual(self.site.committed_contacts[manual]['automation_paused'], 1)
         self.takeover.assert_called_once_with(CON, 0)
 
     def test_reap_expired_claims_skips_locked_and_isolates_failures(self):
         other = 'RELAY-CON-0000000002'
-        self.site.hash[CON] = json.dumps({'user': 'agent-a@x.test', 'paused_generation': 4, 'ai_paused': True,
-                                          'until': time.time() - 5})
-        self.site.hash[other] = json.dumps({'user': 'agent-a@x.test', 'paused_generation': 4, 'ai_paused': True,
-                                            'until': time.time() - 5})
+        self.site.contacts[other] = {'automation_paused': 1, 'automation_generation': 4}
+        self.site.committed_contacts = copy.deepcopy(self.site.contacts)
+        self.site.insert_claim(CON, paused_generation=4, until=time.time() - 5)
+        self.site.insert_claim(other, paused_generation=4, until=time.time() - 5)
         # Lock CON so reaper skips it without blocking, and fail takeover on `other` to verify error isolation.
         held = self.site.lock('relay-lock:relay-mcp-chat:' + CON)
         held.acquire()
@@ -311,31 +435,36 @@ class CoordinationTests(unittest.TestCase):
         finally:
             held.release()
         self.assertEqual(reaped, 0)
-        self.assertIn(CON, self.site.hash)
-        self.assertIn(other, self.site.hash)
+        self.assertIn(CON, self.site.committed_claim_rows)
+        self.assertIn(other, self.site.committed_claim_rows)
         self.site.db.rollback.assert_called_once()
         self.site.log_error.assert_called_once()
 
     def test_expired_claim_during_hand_over_resumes_automation_instead_of_locking_out(self):
         from relay_core.ai import hand_over
         registry.call('chat_claim', {'contact': CON, 'minutes': 1})
-        stored = json.loads(self.site.hash[CON])
-        self.site.hash[CON] = json.dumps(dict(stored, until=time.time() - 10))
+        self.site.claim_rows[CON]['until_epoch'] = time.time() - 10
+        self.site.committed_claim_rows[CON]['until_epoch'] = self.site.claim_rows[CON]['until_epoch']
         with patch.object(hand_over, 'frappe', self.site):
             self.assertFalse(hand_over.is_taken_over(CON))
             self.assertEqual(self.site.contact['automation_paused'], 0)
-            self.assertIn(CON, self.site.hash)  # Dropped only when the enclosing transaction commits.
+            # Pending until the enclosing hand-over transaction commits.
+            self.assertIn(CON, self.site.committed_claim_rows)
             self.site.db.commit()
-            self.assertNotIn(CON, self.site.hash)
+            self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 0)
+            self.assertNotIn(CON, self.site.committed_claim_rows)
             # Human staff takeover (paused with no claim) still blocks hand-over.
             self.pause(CON, 1)
+            self.site._commit()
             self.assertTrue(hand_over.is_taken_over(CON))
 
     def test_an_already_paused_chat_stays_paused_after_release(self):
         self.site.contact['automation_paused'] = 1
+        self.site._commit()
         registry.call('chat_claim', {'contact': CON, 'minutes': 3})
         registry.call('chat_release', {'contact': CON})
         self.takeover.assert_not_called()
+        self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 1)
 
     def test_cursor_returns_replies_of_other_actors(self):
         cursor = registry.call('changes_since', {})['structuredContent']['cursor']
