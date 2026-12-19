@@ -48,29 +48,58 @@ class RelayChatTests(unittest.TestCase):
         self.assertIsNone(relay_chats.key_of(message(legacy_triage=1)))
 
     def test_the_first_message_creates_the_row_once_even_when_two_arrive_together(self):
-        rows = iter([None, _dict(name='RC-1', last_message=None, last_message_at=None, unread_count=0)])
-        self.fake.db.get_value.side_effect = lambda doctype, *args, **kwargs: next(rows) if doctype == relay_chats.CHAT else 'Kestrel Traders'
         relay_chats.on_message(message())
-        insert = self.fake.db.bulk_insert.call_args
-        self.assertEqual(insert.args[0], relay_chats.CHAT)
-        self.assertTrue(insert.kwargs['ignore_duplicates'], 'A concurrent first message reuses the row')
-        self.assertEqual(insert.args[2][0][5:], ('Customer', 'C1', 'Kestrel Traders'))
-        self.assertEqual(self.written(), {'last_message': 'RELAY-MSG-0000000005', 'last_message_at': AT, 'last_contact': 'R1',
-                                          'last_channel': 'CH-1', 'last_message_preview': 'Hello', 'title': 'Kestrel Traders',
-                                          'unread_count': 1, 'is_unread': 1})
+        self.assertEqual(self.fake.db.sql.call_count, 1)
+        sql, params = self.fake.db.sql.call_args.args
+        self.assertIn('INSERT INTO `tabRelay Chat`', sql)
+        self.assertIn('ON DUPLICATE KEY UPDATE', sql)
+        self.assertIn('unread_count = COALESCE(unread_count, 0) + 1', sql)
+        self.assertNotIn('FOR UPDATE', sql.upper())
+        self.assertEqual(params['business_doctype'], 'Customer')
+        self.assertEqual(params['business_name'], 'C1')
+        self.assertEqual(params['title'], 'Kestrel Traders')
+        self.assertEqual(params['last_message'], 'RELAY-MSG-0000000005')
+        self.assertEqual(params['last_message_at'], AT)
+        self.assertEqual(params['last_contact'], 'R1')
+        self.assertEqual(params['last_channel'], 'CH-1')
+        self.assertEqual(params['last_message_preview'], 'Hello')
+        self.assertEqual((params['unread_count'], params['is_unread']), (1, 1))
+        self.fake.db.get_value.assert_called_once_with('Customer', 'C1', 'customer_name')
 
     def test_an_older_message_only_counts_as_unread_and_a_reply_recounts_its_chat(self):
-        self.row = _dict(name='RC-1', last_message='RELAY-MSG-0000000009', last_message_at=AT, unread_count=2)
+        # Older live incoming still runs atomic upsert with conditional last_message update + unread increment
         relay_chats.on_message(message(at=AT - datetime.timedelta(minutes=5)))
-        self.assertEqual(self.written(), {'unread_count': 3, 'is_unread': 1})
-        self.fake.db.set_value.reset_mock()
+        sql, params = self.fake.db.sql.call_args.args
+        self.assertIn('CASE WHEN (last_message_at IS NULL OR %(last_message_at)s > last_message_at', sql)
+        self.assertIn('unread_count = COALESCE(unread_count, 0) + 1, is_unread = 1', sql)
+        self.assertEqual(params['last_message_at'], AT - datetime.timedelta(minutes=5))
+
+        # Outgoing message runs atomic upsert (no unread increment) then lock-free unread lowering if needed
+        self.fake.db.sql.reset_mock()
+        self.fake.db.get_value.side_effect = lambda doctype, *args, **kwargs: (
+            2 if doctype == relay_chats.CHAT else 'Kestrel Traders'
+        )
         with patch.object(relay_chats, 'thread_unread', return_value={('R1', 'CH-2', '922'): (1, 'M-7', 'M-7')}) as unread:
             relay_chats.on_message(message(direction='Outgoing', at=AT - datetime.timedelta(minutes=5)))
         unread.assert_called_once_with(('Customer', 'C1'))
-        self.assertEqual(self.written(), {'unread_count': 1, 'is_unread': 1}, 'A reply answers only its own thread')
-        self.fake.db.set_value.reset_mock()
+        self.assertEqual(self.fake.db.sql.call_count, 2)
+        upsert_sql = self.fake.db.sql.call_args_list[0].args[0]
+        lower_sql, lower_params = self.fake.db.sql.call_args_list[1].args
+        self.assertNotIn('unread_count = COALESCE(unread_count, 0) + 1', upsert_sql)
+        self.assertIn('UPDATE `tabRelay Chat`', lower_sql)
+        self.assertIn('LEAST(unread_count, %(unread)s)', lower_sql)
+        self.assertEqual(lower_params, {'business_doctype': 'Customer', 'business_name': 'C1', 'unread': 1})
+        # Ensure no FOR UPDATE was used on the chat unread check
+        chat_get_calls = [c for c in self.fake.db.get_value.call_args_list if c.args[0] == relay_chats.CHAT]
+        self.assertEqual(len(chat_get_calls), 1)
+        self.assertFalse(chat_get_calls[0].kwargs.get('for_update', False))
+
+        # Legacy incoming message does not increment unread_count
+        self.fake.db.sql.reset_mock()
         relay_chats.on_message(message(legacy_source='old', at=AT - datetime.timedelta(minutes=5)))
-        self.fake.db.set_value.assert_not_called()
+        legacy_sql, legacy_params = self.fake.db.sql.call_args.args
+        self.assertEqual((legacy_params['unread_count'], legacy_params['is_unread']), (0, 0))
+        self.assertNotIn('unread_count = COALESCE(unread_count, 0) + 1', legacy_sql)
 
     def test_a_read_recounts_every_thread_and_a_full_read_reads_each_unread_thread(self):
         self.row = _dict(name='RC-1', last_message='RELAY-MSG-0000000009', last_message_at=AT, unread_count=3)
@@ -94,9 +123,10 @@ class RelayChatTests(unittest.TestCase):
         statement, values = self.fake.db.sql.call_args.args
         self.assertEqual(values, {'doctype': 'Customer', 'name': 'C1'})
         self.assertIn("m.direction='Incoming'", statement)
-        self.assertIn("x.direction='Outgoing' OR x.name IN (SELECT message FROM `tabRelay Message Read`)", statement)
-        self.assertIn("c.thread_endpoint=COALESCE(m.sender_endpoint, '')", statement, 'The read position is per thread')
-        self.assertIn('m.name>COALESCE(c.seen', statement)
+        self.assertIn("x.direction='Outgoing'", statement)
+        self.assertIn('`tabRelay Message Read`', statement)
+        self.assertIn("COALESCE(m.sender_endpoint, '')=active.thread_endpoint", statement, 'The read position is per thread')
+        self.assertIn('m.name>active.seen', statement)
         self.assertNotIn('LIMIT', statement.upper(), 'No scan window can drop an older unread thread')
         relay_chats.thread_unread(('Relay Contact', 'R1'))
         self.assertEqual(self.fake.db.sql.call_args.args[1], {'contact': 'R1'})
@@ -121,6 +151,21 @@ class RelayChatTests(unittest.TestCase):
         self.fake.db.sql.reset_mock()
         self.assertEqual(relay_chats.unread_by_chat([]), {})
         self.fake.db.sql.assert_not_called()
+
+    def test_unread_by_chat_groups_multiple_records_per_doctype_into_in_predicate(self):
+        self.fake.db.sql.return_value = [('Customer', 'C1', 'R1', 'CH-1', '911', 2, 'M-5', 'M-8')]
+        relay_chats.unread_by_chat([('Customer', 'C1'), ('Customer', 'C2'), ('Customer', 'C3')])
+        statement, values = self.fake.db.sql.call_args.args
+        self.assertEqual(values, {'doctype_0': 'Customer', 'names_0': ('C1', 'C2', 'C3')})
+        self.assertIn('(m.business_doctype=%(doctype_0)s AND m.business_name IN %(names_0)s)', statement)
+
+    def test_install_index_adds_covering_and_sort_composite_indexes(self):
+        relay_chats.install_index()
+        self.fake.db.add_unique.assert_called_once_with(relay_chats.CHAT, ['business_doctype', 'business_name'], 'relay_chat_record')
+        added = {call.args[2]: call.args[1] for call in self.fake.db.add_index.call_args_list}
+        self.assertEqual(added['relay_chat_type_time'], ['business_doctype', 'last_message_at', 'name'])
+        self.assertEqual(added['relay_chat_covering'],
+                         ['business_doctype', 'business_name', 'last_channel', 'last_message_at', 'unread_count', 'is_unread'])
 
     def test_a_read_that_lowers_nothing_writes_nothing(self):
         self.row = _dict(name='RC-1', last_message='RELAY-MSG-0000000009', last_message_at=AT, unread_count=0)
@@ -175,6 +220,68 @@ class RelayChatPermissionTests(unittest.TestCase):
         self.assertEqual(self.fake.db.sql.call_args.args, ('SELECT 1 FROM `tabRelay Chat` WHERE name=%s AND (scope)', 'RC-1'))
         with patch.object(relay_chats, 'query', return_value=''):
             self.assertTrue(relay_chats.permission(_dict(name='RC-1')))
+
+
+class UnreadThreadsSqlBehaviorTests(unittest.TestCase):
+    def test_unread_threads_sql_counts_incoming_after_outgoing_or_read_per_thread_in_sqlite(self):
+        import sqlite3
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript('''
+            CREATE TABLE `tabRelay Message` (
+                name TEXT PRIMARY KEY, relay_contact TEXT, channel TEXT, sender_endpoint TEXT,
+                direction TEXT, business_doctype TEXT, business_name TEXT, legacy_source TEXT, legacy_triage INTEGER
+            );
+            CREATE TABLE `tabRelay Message Read` (message TEXT, user TEXT);
+            INSERT INTO `tabRelay Message` VALUES
+                ('M-001', 'R1', 'CH-1', '911', 'Incoming', 'Customer', 'C1', NULL, 0),
+                ('M-002', 'R1', 'CH-1', '911', 'Outgoing', 'Customer', 'C1', NULL, 0),
+                ('M-003', 'R1', 'CH-1', '911', 'Incoming', 'Customer', 'C1', NULL, 0),
+                ('M-004', 'R1', 'CH-1', '911', 'Incoming', 'Customer', 'C1', '', 0),
+                ('M-005', 'R1', 'CH-1', '911', 'Incoming', 'Customer', 'C1', 'import', 0),
+                ('M-006', 'R1', 'CH-2', NULL, 'Incoming', 'Customer', 'C1', NULL, 0),
+                ('M-007', 'R1', 'CH-2', '', 'Incoming', 'Customer', 'C1', NULL, 0),
+                ('M-008', 'R2', 'CH-1', '922', 'Incoming', 'Customer', 'C2', NULL, 0),
+                ('M-009', 'R2', 'CH-1', '922', 'Incoming', 'Customer', 'C2', NULL, 0);
+            INSERT INTO `tabRelay Message Read` VALUES ('M-009', 'agent');
+        ''')
+        fake = fake_frappe()
+        def run_sql(query, values=None):
+            import re
+            params = []
+            def repl(match):
+                val = values[match.group(1)]
+                if isinstance(val, (tuple, list)):
+                    params.extend(val)
+                    return '(' + ','.join('?' for _ in val) + ')'
+                params.append(val)
+                return '?'
+            sql = re.sub(r'%\(([^)]+)\)s', repl, query)
+            return db.execute(sql, params).fetchall()
+        fake.db.sql.side_effect = run_sql
+        with patch.object(relay_chats, 'frappe', fake):
+            self.assertEqual(relay_chats.thread_unread(('Customer', 'C1')), {
+                ('R1', 'CH-1', '911'): (2, 'M-003', 'M-004'),
+                ('R1', 'CH-2', ''): (2, 'M-006', 'M-007'),
+            })
+            self.assertEqual(relay_chats.thread_unread(('Customer', 'C1'), contacts=('R1',)), {
+                ('R1', 'CH-1', '911'): (2, 'M-003', 'M-004'),
+                ('R1', 'CH-2', ''): (2, 'M-006', 'M-007'),
+            })
+            self.assertEqual(relay_chats.thread_unread(('Customer', 'C2')), {},
+                             'A read on the newest incoming message clears the thread')
+
+    def test_relay_message_install_indexes_adds_composite_indexes(self):
+        from relay_core.relay_core.doctype.relay_message import relay_message
+        fake = fake_frappe()
+        with patch.object(relay_message, 'frappe', fake):
+            relay_message.install_indexes()
+        added = {call.args[2]: call.args[1] for call in fake.db.add_index.call_args_list}
+        self.assertEqual(added['relay_unread_messages'], ['direction', 'relay_contact', 'name', 'legacy_source', 'channel'])
+        self.assertEqual(added['relay_contact_endpoint_name'], ['relay_contact', 'channel', 'sender_endpoint', 'name'])
+        self.assertEqual(added['relay_business_contact_thread'], ['business_doctype', 'business_name', 'relay_contact', 'channel', 'sender_endpoint'])
+        self.assertEqual(added['relay_dir_thread_name'], ['direction', 'relay_contact', 'channel', 'sender_endpoint', 'name'])
+        self.assertEqual(added['relay_business_dir_contact_name'], ['business_doctype', 'business_name', 'direction', 'relay_contact', 'name'])
 
 
 if __name__ == '__main__':

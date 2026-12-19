@@ -26,6 +26,15 @@ test('the tab bar uses the same gating as the rail', () => {
   assert.deepEqual(names(more), ['Contacts'])
 })
 
+test('Templates tab hides when the templates WhatsApp section is disabled', () => {
+  const admin = { configure: true, teams: true, enabled_channels: ['WhatsApp'] }
+  const items = navigation.filter(item => navAllowed(item, admin))
+  const withoutTemplates = splitMobileNav(items, [{ name: 'campaigns', label: 'Bulk campaigns' }])
+  assert.deepEqual(names(withoutTemplates.tabs), ['Messages', 'Tickets'])
+  const withTemplates = splitMobileNav(items, [{ name: 'templates', label: 'Templates' }, { name: 'campaigns', label: 'Bulk campaigns' }])
+  assert.deepEqual(names(withTemplates.tabs), ['Messages', 'Tickets', 'WhatsApp'])
+})
+
 test('Templates lights only on its own section; other WhatsApp sections and More pages light More', () => {
   const { tabs } = splitMobileNav(navigation)
   assert.equal(activeMobileTab(tabs, 'WhatsApp', 'templates'), 'WhatsApp')

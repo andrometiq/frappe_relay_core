@@ -33,12 +33,29 @@ class RelayContactType(Document):
             self.grouping_field = ''
 
     def on_update(self):
+        from relay_core.business_access import clear_enabled_business_types_cache
         from relay_core.queue_counts import invalidate
+        clear_enabled_business_types_cache()
         invalidate()
         # Each level groups a direct business field; the chat join already has a unique record index.
-        from relay_core.business_groups import install_indexes
-        # MariaDB index DDL commits implicitly; finish saving the configuration first.
-        frappe.db.after_commit.add(lambda: install_indexes(self.business_doctype, config=self))
+        # MariaDB index DDL commits implicitly and can block Save on large tables; finish saving
+        # the configuration first, then reconcile indexes asynchronously on the long worker queue.
+        if getattr(getattr(frappe, 'flags', None), 'in_test', False) in (True, 1):
+            from relay_core.business_groups import install_indexes
+            frappe.db.after_commit.add(lambda: install_indexes(self.business_doctype, config=self))
+            return
+        frappe.enqueue(
+            'relay_core.business_groups.install_indexes',
+            doctype=self.business_doctype,
+            queue='long',
+            enqueue_after_commit=True,
+        )
+
+    def on_trash(self):
+        from relay_core.business_access import clear_enabled_business_types_cache
+        from relay_core.queue_counts import invalidate
+        clear_enabled_business_types_cache()
+        invalidate()
 
 
 def _is_grouping_field(field):

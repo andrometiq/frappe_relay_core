@@ -12,33 +12,41 @@ export const myProfile = ref(null)
 
 // Colleague cards for avatars, fetched in batches like linked titles and dropped when any profile changes.
 // Profile events carry no user, so they only refresh cards; they never touch this user's theme or density.
-const cards = reactive(new Map()), pending = new Set()
+const cards = reactive(new Map()), pending = new Set(), inFlight = new Set()
 let timer, generation = 0
 export function profilesChanged(event) {
   if (!['user_profiles', 'reconnect'].includes(event?.kind)) return
-  generation++; clearTimeout(timer); timer = null; pending.clear(); cards.clear()
+  generation++; clearTimeout(timer); timer = null; pending.clear(); inFlight.clear(); cards.clear()
 }
 onRealtime(profilesChanged)
 
 async function resolve() {
   timer = null
   const current = generation
-  const batch = [...pending].slice(0, 100)
-  for (const user of batch) pending.delete(user)
+  const batch = [...pending].filter(user => !inFlight.has(user)).slice(0, 100)
+  for (const user of batch) { pending.delete(user); inFlight.add(user) }
+  if (!batch.length) return
   try {
     const { items } = await coreApi('user_profiles.cards', { users: JSON.stringify(batch) })
     if (current !== generation) return
     for (const item of items) cards.set(item.user, item)
   } catch { /* An avatar without a card keeps its initials. */ }
-  if (pending.size) timer = setTimeout(resolve, 0)
+  finally {
+    if (current === generation) {
+      for (const user of batch) inFlight.delete(user)
+    }
+  }
+  if (pending.size && !timer) timer = setTimeout(resolve, 20)
 }
 
 export function userCard(user) {
   if (!user || user === 'Guest') return null
   if (!cards.has(user)) {
     cards.set(user, null)
-    pending.add(user)
-    if (!timer) timer = setTimeout(resolve, 0)
+    if (!inFlight.has(user)) {
+      pending.add(user)
+      if (!timer) timer = setTimeout(resolve, 20)
+    }
   }
   return cards.get(user)
 }
@@ -80,5 +88,6 @@ export async function saveMyProfile(values) {
   myProfile.value = await coreApi('user_profiles.update', values, true)
   applyPreferences({ theme: 'theme' in values && myProfile.value.theme, density: 'density' in values && myProfile.value.density })
   cards.delete(myProfile.value.user)
+  inFlight.delete(myProfile.value.user)
   return myProfile.value
 }

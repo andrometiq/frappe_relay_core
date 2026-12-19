@@ -39,6 +39,67 @@ class ScheduledJobTests(unittest.TestCase):
                 get_attr.assert_called_once_with('relay_core.messaging.recover')
                 target.assert_called_once_with()
 
+    def test_idle_recovery_job_sets_jittered_cooldown_and_short_circuits(self):
+        store = {}
+
+        class FakeCache:
+            def __init__(self):
+                self.ttls = {}
+
+            def make_key(self, key):
+                return 'site|' + key
+
+            def get_value(self, key):
+                return store.get(key)
+
+            def set_value(self, key, value, expires_in_sec=None):
+                store[key] = value
+                self.ttls[key] = expires_in_sec
+
+            def delete_value(self, key):
+                store.pop(key, None)
+                store.pop(self.make_key(key), None)
+
+            def set(self, key, value, nx=False, ex=None):
+                if nx and key in store:
+                    return None
+                store[key] = value
+                return True
+
+        cache = FakeCache()
+        target = Mock(return_value=0)
+        with patch.object(scheduled_jobs.frappe, 'conf', {'relay_hub_url': 'https://hub.example/mcp'}), \
+             patch.object(scheduled_jobs.frappe, 'cache', cache), \
+             patch.object(scheduled_jobs.frappe, 'get_attr', return_value=target) as get_attr:
+            scheduled_jobs.recover_messages()
+            scheduled_jobs.recover_messages()
+        get_attr.assert_called_once_with('relay_core.messaging.recover')
+        target.assert_called_once_with()
+        idle_key = 'relay-sched-idle:relay_core.messaging.recover'
+        self.assertIn(idle_key, store)
+        self.assertTrue(scheduled_jobs.RECOVERY_COOLDOWN_SECONDS <= cache.ttls[idle_key]
+                        < scheduled_jobs.RECOVERY_COOLDOWN_SECONDS + scheduled_jobs.RECOVERY_JITTER_SECONDS)
+
+        # Active work skips cooldown so the next tick drains immediately.
+        store.clear()
+        busy = Mock(return_value={'recovered': 2})
+        with patch.object(scheduled_jobs.frappe, 'conf', {'relay_hub_url': 'https://hub.example/mcp'}), \
+             patch.object(scheduled_jobs.frappe, 'cache', cache), \
+             patch.object(scheduled_jobs.frappe, 'get_attr', return_value=busy):
+            scheduled_jobs.recover_messages()
+            scheduled_jobs.recover_messages()
+        self.assertEqual(busy.call_count, 2)
+        self.assertNotIn(idle_key, store)
+
+        # Overlapping run while lease is held short-circuits without running target.
+        store.clear()
+        store[cache.make_key('relay-sched-run:relay_core.messaging.recover')] = '1'
+        with patch.object(scheduled_jobs.frappe, 'conf', {'relay_hub_url': 'https://hub.example/mcp'}), \
+             patch.object(scheduled_jobs.frappe, 'cache', cache), \
+             patch.object(scheduled_jobs.frappe, 'get_attr', return_value=busy) as get_attr:
+            scheduled_jobs.recover_messages()
+        get_attr.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

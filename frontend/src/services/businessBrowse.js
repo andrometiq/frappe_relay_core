@@ -97,3 +97,13 @@ export function searchLabel(state, fields = []) {
   if (state.record || state.unlinked) return 'Search name, number or email'
   return state.doctype ? 'Search ' + levelLabel(state, fields) : 'Search business types'
 }
+
+export function campaignGroupRoute(state) {
+  const params = new URLSearchParams({ tab: 'campaigns' })
+  if (state.doctype) params.set('business_type', state.doctype)
+  if (state.path?.length) {
+    params.set('group_path', JSON.stringify(state.path))
+    if (state.pathFields?.length) params.set('group_fields', JSON.stringify(state.pathFields))
+  }
+  return '#/whatsapp?' + params.toString()
+}

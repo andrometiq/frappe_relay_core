@@ -34,17 +34,117 @@ def on_message(doc, method=None):
 
 
 def record(key, message):
-    """Move the chat to a newer message and count an incoming live message as unread; a reply answers its thread."""
-    chat = locked(key)
-    values = newer_values(chat, key, message)
-    if message.get('direction') == 'Incoming' and not message.get('legacy_source'):
-        values.update(unread_count=(chat.unread_count or 0) + 1, is_unread=1)
-    elif message.get('direction') == 'Outgoing' and chat.unread_count:
-        unread = unread_total(key)
-        if unread < chat.unread_count:
-            values.update(unread_count=unread, is_unread=int(unread > 0))
-    if values:
-        frappe.db.set_value(CHAT, chat.name, values, update_modified=False)
+    """Move the chat to a newer message and count an incoming live message as unread; a reply answers its thread.
+
+    Uses an atomic INSERT ... ON DUPLICATE KEY UPDATE instead of SELECT ... FOR UPDATE so concurrent message
+    inserts never serialize behind a row lock."""
+    stamp = frappe.utils.get_datetime(message.get('sent_at') or message.creation)
+    is_live_incoming = message.get('direction') == 'Incoming' and not message.get('legacy_source')
+    _upsert_chat(key, message, stamp, is_live_incoming)
+    if message.get('direction') == 'Outgoing':
+        current_unread = frappe.db.get_value(CHAT, {'business_doctype': key[0], 'business_name': key[1]}, 'unread_count') or 0
+        if current_unread:
+            unread = unread_total(key)
+            if unread < current_unread:
+                _lower_unread(key, unread)
+
+
+def _upsert_chat(key, message, stamp, is_live_incoming):
+    """Atomically create or advance one Relay Chat row without SELECT ... FOR UPDATE."""
+    now, user = frappe.utils.now_datetime(), frappe.session.user
+    latest = latest_values(message, stamp)
+    params = {
+        'name': frappe.generate_hash(length=12),
+        'creation': now,
+        'modified': now,
+        'owner': user,
+        'modified_by': user,
+        'business_doctype': key[0],
+        'business_name': key[1],
+        'title': (title(key) or '')[:140],
+        'last_message': latest['last_message'],
+        'last_message_at': latest['last_message_at'],
+        'last_contact': latest['last_contact'],
+        'last_channel': latest['last_channel'],
+        'last_message_preview': latest['last_message_preview'],
+        'unread_count': 1 if is_live_incoming else 0,
+        'is_unread': 1 if is_live_incoming else 0,
+    }
+    if getattr(getattr(frappe, 'conf', None), 'db_type', None) == 'postgres':
+        newer = (
+            '("tabRelay Chat".last_message_at IS NULL '
+            'OR %(last_message_at)s > "tabRelay Chat".last_message_at '
+            'OR (%(last_message_at)s = "tabRelay Chat".last_message_at '
+            "AND %(last_message)s > COALESCE(\"tabRelay Chat\".last_message, '')))"
+        )
+        unread_clause = (
+            ', unread_count = COALESCE("tabRelay Chat".unread_count, 0) + 1, is_unread = 1'
+            if is_live_incoming else ''
+        )
+        frappe.db.sql(
+            f"""INSERT INTO "tabRelay Chat" (
+                name, creation, modified, owner, modified_by,
+                business_doctype, business_name, title,
+                last_message, last_message_at, last_contact, last_channel, last_message_preview,
+                unread_count, is_unread
+            ) VALUES (
+                %(name)s, %(creation)s, %(modified)s, %(owner)s, %(modified_by)s,
+                %(business_doctype)s, %(business_name)s, %(title)s,
+                %(last_message)s, %(last_message_at)s, %(last_contact)s, %(last_channel)s, %(last_message_preview)s,
+                %(unread_count)s, %(is_unread)s
+            )
+            ON CONFLICT (business_doctype, business_name) DO UPDATE SET
+                title = CASE WHEN {newer} THEN %(title)s ELSE "tabRelay Chat".title END,
+                last_contact = CASE WHEN {newer} THEN %(last_contact)s ELSE "tabRelay Chat".last_contact END,
+                last_channel = CASE WHEN {newer} THEN %(last_channel)s ELSE "tabRelay Chat".last_channel END,
+                last_message_preview = CASE WHEN {newer} THEN %(last_message_preview)s ELSE "tabRelay Chat".last_message_preview END,
+                last_message = CASE WHEN {newer} THEN %(last_message)s ELSE "tabRelay Chat".last_message END,
+                last_message_at = CASE WHEN "tabRelay Chat".last_message_at IS NULL OR %(last_message_at)s > "tabRelay Chat".last_message_at THEN %(last_message_at)s ELSE "tabRelay Chat".last_message_at END{unread_clause}""",
+            params,
+        )
+        return
+    # MariaDB evaluates ON DUPLICATE KEY UPDATE assignments left-to-right; keep last_message and
+    # last_message_at at the end so earlier CASE expressions inspect the pre-update values.
+    newer = (
+        '(last_message_at IS NULL '
+        'OR %(last_message_at)s > last_message_at '
+        "OR (%(last_message_at)s = last_message_at AND %(last_message)s > COALESCE(last_message, '')))"
+    )
+    unread_clause = ', unread_count = COALESCE(unread_count, 0) + 1, is_unread = 1' if is_live_incoming else ''
+    frappe.db.sql(
+        f"""INSERT INTO `tabRelay Chat` (
+            name, creation, modified, owner, modified_by,
+            business_doctype, business_name, title,
+            last_message, last_message_at, last_contact, last_channel, last_message_preview,
+            unread_count, is_unread
+        ) VALUES (
+            %(name)s, %(creation)s, %(modified)s, %(owner)s, %(modified_by)s,
+            %(business_doctype)s, %(business_name)s, %(title)s,
+            %(last_message)s, %(last_message_at)s, %(last_contact)s, %(last_channel)s, %(last_message_preview)s,
+            %(unread_count)s, %(is_unread)s
+        )
+        ON DUPLICATE KEY UPDATE
+            title = CASE WHEN {newer} THEN %(title)s ELSE title END,
+            last_contact = CASE WHEN {newer} THEN %(last_contact)s ELSE last_contact END,
+            last_channel = CASE WHEN {newer} THEN %(last_channel)s ELSE last_channel END,
+            last_message_preview = CASE WHEN {newer} THEN %(last_message_preview)s ELSE last_message_preview END,
+            last_message = CASE WHEN {newer} THEN %(last_message)s ELSE last_message END,
+            last_message_at = CASE WHEN last_message_at IS NULL OR %(last_message_at)s > last_message_at THEN %(last_message_at)s ELSE last_message_at END{unread_clause}""",
+        params,
+    )
+
+
+def _lower_unread(key, unread):
+    """Atomically lower a chat's unread count without holding a prior row lock."""
+    frappe.db.sql(
+        """UPDATE `tabRelay Chat`
+           SET unread_count = LEAST(unread_count, %(unread)s),
+               is_unread = CASE WHEN LEAST(unread_count, %(unread)s) > 0 THEN 1 ELSE 0 END
+           WHERE business_doctype = %(business_doctype)s
+             AND business_name = %(business_name)s
+             AND unread_count > %(unread)s""",
+        {'business_doctype': key[0], 'business_name': key[1], 'unread': int(unread)},
+    )
 
 
 def newer_values(chat, key, message):
@@ -132,22 +232,43 @@ def unread_total(key):
     return sum(count for count, _, _ in thread_unread(key).values())
 
 
-def thread_unread(key):
+def thread_unread(key, contacts=None):
     """{(relay_contact, channel, endpoint): (unread count, first unread, newest unread)} of the chat's unread threads."""
-    return unread_by_thread(*chat_condition(key))
+    where, values = chat_condition(key)
+    if contacts is None and key[0] == CONTACT:
+        contacts = (key[1],)
+    return unread_by_thread(where, values, contacts=contacts)
 
 
 def unread_by_chat(keys):
     """thread_unread of several chats in one query: {(doctype, name): {(relay_contact, channel, endpoint): (count, first, newest)}}."""
     if not keys:
         return {}
+    # Group multiple records of the same business DocType into a single IN predicate so MariaDB can use
+    # `relay_business_name` range scans instead of falling back to full table scans on huge OR chains.
+    by_doctype = {}
+    order = []
+    for doctype, name in keys:
+        if doctype not in by_doctype:
+            by_doctype[doctype] = []
+            order.append(doctype)
+        by_doctype[doctype].append(name)
     parts, values = [], {}
-    for index, key in enumerate(keys):
-        where, params = chat_condition(key)
-        for name in params:
-            where = where.replace(f'%({name})s', f'%({name}_{index})s')
-        parts.append(f'({where})')
-        values.update({f'{name}_{index}': value for name, value in params.items()})
+    for index, doctype in enumerate(order):
+        names = list(dict.fromkeys(by_doctype[doctype]))
+        if len(names) == 1:
+            where, params = chat_condition((doctype, names[0]))
+            for name in params:
+                where = where.replace(f'%({name})s', f'%({name}_{index})s')
+            parts.append(f'({where})')
+            values.update({f'{name}_{index}': value for name, value in params.items()})
+        elif doctype == CONTACT:
+            parts.append(f"(m.relay_contact IN %(contacts_{index})s AND COALESCE(m.business_name, '')='' AND COALESCE(m.legacy_triage, 0)=0)")
+            values[f'contacts_{index}'] = tuple(names)
+        else:
+            parts.append(f'(m.business_doctype=%(doctype_{index})s AND m.business_name IN %(names_{index})s)')
+            values[f'doctype_{index}'] = doctype
+            values[f'names_{index}'] = tuple(names)
     # Each message's chat: its business record, else its contact, as chat_condition splits them.
     chat = [f"IF(COALESCE(m.business_name, '')='', '{CONTACT}', m.business_doctype)",
             "IF(COALESCE(m.business_name, '')='', m.relay_contact, m.business_name)"]
@@ -157,9 +278,9 @@ def unread_by_chat(keys):
     return result
 
 
-def unread_by_thread(where, values=None):
+def unread_by_thread(where, values=None, contacts=None):
     """thread_unread of the messages matching `where`."""
-    return {tuple(row[:3]): tuple(row[3:]) for row in unread_threads(where, values)}
+    return {tuple(row[:3]): tuple(row[3:]) for row in unread_threads(where, values, contacts=contacts)}
 
 
 def chat_condition(key):
@@ -170,25 +291,70 @@ def chat_condition(key):
     return 'm.business_doctype=%(doctype)s AND m.business_name=%(name)s', {'doctype': key[0], 'name': key[1]}
 
 
-def unread_threads(where, values=None, key=()):
+def unread_threads(where, values=None, key=(), contacts=None):
     """Rows of (*key, relay_contact, channel, endpoint, unread count, first unread, newest unread) for the threads of the
     messages matching `where` (SQL on alias m) that have unread messages. `key` adds SQL columns of m to group by.
 
     This is the one unread rule: a thread is one contact endpoint on one channel, and its unread messages are its live
     incoming messages after the newest reply or operator read on that thread. Each thread keeps its own position, so
-    reading or answering one thread never hides the unread messages of another."""
+    reading or answering one thread never hides the unread messages of another.
+
+    Uses Loose Index Scans (`GROUP BY x.direction, x.relay_contact, x.channel, x.sender_endpoint`) on
+    `relay_dir_thread_name` to identify only threads with `MAX(Incoming) > MAX(Outgoing/Read)` in O(#threads)
+    before touching `tabRelay Message` rows."""
     columns = [*key, 'm.relay_contact', 'm.channel', "COALESCE(m.sender_endpoint, '')"]
     groups = ', '.join(str(index) for index in range(1, len(columns) + 1))
-    return frappe.db.sql(f"""SELECT {', '.join(columns)}, COUNT(*), MIN(m.name), MAX(m.name) FROM `tabRelay Message` m
-        LEFT JOIN (SELECT x.relay_contact AS thread_contact, x.channel AS thread_channel,
-                COALESCE(x.sender_endpoint, '') AS thread_endpoint, MAX(x.name) AS seen
-            FROM `tabRelay Message` x
-            WHERE x.relay_contact IN (SELECT m.relay_contact FROM `tabRelay Message` m WHERE {where})
-                AND (x.direction='Outgoing' OR x.name IN (SELECT message FROM `tabRelay Message Read`))
-            GROUP BY 1, 2, 3) c
-            ON c.thread_contact=m.relay_contact AND c.thread_channel=m.channel AND c.thread_endpoint=COALESCE(m.sender_endpoint, '')
-        WHERE ({where}) AND m.direction='Incoming' AND COALESCE(m.legacy_source, '')='' AND m.name>COALESCE(c.seen, '')
-        GROUP BY {groups}""", values or {})
+    params = dict(values or {})
+    contact_clause = ''
+    if contacts:
+        contact_list = tuple(dict.fromkeys(contacts))
+        if len(contact_list) == 1 and params.get('contact') == contact_list[0]:
+            contact_clause = ' AND x.relay_contact=%(contact)s'
+        else:
+            params['_relay_contacts'] = contact_list
+            contact_clause = ' AND x.relay_contact IN %(_relay_contacts)s'
+    return frappe.db.sql(f"""SELECT {', '.join(columns)}, COUNT(*), MIN(m.name), MAX(m.name)
+        FROM (
+            SELECT i.thread_contact, i.thread_channel, i.thread_endpoint, COALESCE(s.seen, '') AS seen
+            FROM (
+                SELECT relay_contact AS thread_contact, channel AS thread_channel,
+                       COALESCE(sender_endpoint, '') AS thread_endpoint, MAX(max_inc) AS max_inc
+                FROM (
+                    SELECT x.relay_contact, x.channel, x.sender_endpoint, MAX(x.name) AS max_inc
+                    FROM `tabRelay Message` x
+                    WHERE x.direction='Incoming'{contact_clause}
+                    GROUP BY x.direction, x.relay_contact, x.channel, x.sender_endpoint
+                ) raw_inc
+                GROUP BY 1, 2, 3
+            ) i
+            LEFT JOIN (
+                SELECT thread_contact, thread_channel, COALESCE(thread_endpoint, '') AS thread_endpoint, MAX(seen) AS seen
+                FROM (
+                    SELECT x.relay_contact AS thread_contact, x.channel AS thread_channel,
+                           x.sender_endpoint AS thread_endpoint, MAX(x.name) AS seen
+                    FROM `tabRelay Message` x
+                    WHERE x.direction='Outgoing'{contact_clause}
+                    GROUP BY x.direction, x.relay_contact, x.channel, x.sender_endpoint
+                    UNION ALL
+                    SELECT x.relay_contact, x.channel, x.sender_endpoint, MAX(x.name)
+                    FROM `tabRelay Message Read` r
+                    JOIN `tabRelay Message` x ON x.name=r.message
+                    WHERE 1=1{contact_clause}
+                    GROUP BY x.relay_contact, x.channel, x.sender_endpoint
+                ) seen_parts
+                GROUP BY 1, 2, 3
+            ) s
+              ON s.thread_contact=i.thread_contact AND s.thread_channel=i.thread_channel AND s.thread_endpoint=i.thread_endpoint
+            WHERE i.max_inc>COALESCE(s.seen, '')
+        ) active
+        JOIN `tabRelay Message` m
+          ON m.direction='Incoming'
+         AND m.relay_contact=active.thread_contact
+         AND m.channel=active.thread_channel
+         AND COALESCE(m.sender_endpoint, '')=active.thread_endpoint
+         AND m.name>active.seen
+        WHERE ({where}) AND (m.legacy_source IS NULL OR m.legacy_source='')
+        GROUP BY {groups}""", params)
 
 
 def changed():
@@ -201,6 +367,17 @@ def changed():
 
 def install_index():
     frappe.db.add_unique(CHAT, ['business_doctype', 'business_name'], 'relay_chat_record')
+    for name, columns in (
+        ('relay_chat_type_time', ['business_doctype', 'last_message_at', 'name']),
+        ('relay_chat_type_unread_time', ['business_doctype', 'is_unread', 'last_message_at', 'name']),
+        ('relay_chat_unread_time', ['is_unread', 'last_message_at', 'name']),
+        ('relay_chat_channel_time', ['last_channel', 'last_message_at', 'name']),
+        ('relay_chat_covering', ['business_doctype', 'business_name', 'last_channel', 'last_message_at', 'unread_count', 'is_unread']),
+    ):
+        try:
+            frappe.db.add_index(CHAT, columns, name)
+        except Exception:
+            frappe.logger('relay_core').warning(f'Could not add chat index {name} on {CHAT}({columns})', exc_info=True)
 
 
 def query(user=None):

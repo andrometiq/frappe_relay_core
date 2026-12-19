@@ -115,5 +115,5 @@ async function removeLink(link) {
 .contact-link-form-actions { display:flex; justify-content:flex-end; gap:8px; }
 .info-item-copy > a { max-width:100%; }
 .info-switch-label { flex:none; color:var(--relay-ink-3); font-size:11.5px; }
-@media (max-width:768px) { .info-group-action, .info-item-copy > a { display:flex; align-items:center; min-height:44px; } .info-item-copy small a { display:inline-flex; align-items:center; min-height:44px; } .contact-links :deep(:is(button,input)) { min-height:44px !important; min-width:44px !important; } }
+@media (max-width:820px) { .info-group-action, .info-item-copy > a { display:flex; align-items:center; min-height:36px; } .info-item-copy small a { display:inline-flex; align-items:center; min-height:32px; } }
 </style>

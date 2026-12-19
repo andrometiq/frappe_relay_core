@@ -133,7 +133,7 @@ class BillingTests(unittest.TestCase):
                 RelaySettings.validate(settings)
         with open(billing.__file__.replace('billing.py', 'relay_core/doctype/relay_settings/relay_settings.json')) as file:
             fields = {field['fieldname']: field for field in json.load(file)['fields']}
-        self.assertEqual(fields['allowed_ai_auth_types']['default'], 'ChatGPT Login')
+        self.assertEqual(fields['allowed_ai_auth_types']['default'], 'ChatGPT Login\nAPI Key')
 
     def test_only_system_managers_read_and_save_the_margin(self):
         settings = Mock(whatsapp_margin_percent=30)

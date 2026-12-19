@@ -1044,7 +1044,7 @@ def mentioned_tickets():
 def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=None, ticket_type=None,
               exclude_assignees=None, business_type=None, state=None, assigned=None, unlinked=None,
               resolved_today=None, mentioned=None, contact=None, limit=30, with_total=0, group=None,
-              created_after=None, created_before=None, resolved_after=None, resolved_before=None):
+              group_path=None, created_after=None, created_before=None, resolved_after=None, resolved_before=None):
     """Newest tickets first, `limit` (at most 200) per page; `after` continues below the given ticket.
 
     Every word of `query` is in the subject or the brief. `ticket_status` is one status or a JSON list of them.
@@ -1103,23 +1103,38 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         scopes.append(contact_tickets(contact))
     if resolved is not None:
         scopes.append(resolved_between(*resolved))
-    if group is not None:
-        scopes.append(group_tickets(business_type, group, filters.get('ticket_status'), created_after, created_before))
+    if group is not None and group_path is not None:
+        frappe.throw('Use either group or group_path, not both')
+    group_criterion = None
+    if group is not None or (group_path is not None and group_path not in ('', '[]', [])):
+        group_criterion = group_tickets(business_type, group, filters.get('ticket_status'), created_after, created_before,
+                                        group_path=group_path)
     for scope in scopes:
         names = set(scope)
         if 'name' in filters:
             names &= set(filters['name'][1])
         filters['name'] = ['in', sorted(names) or ['']]
-    total = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=[{'COUNT': 'name', 'as': 'tickets'}],
-                            order_by='')[0].tickets if frappe.utils.cint(with_total) else None
+    if group_criterion is not None:
+        total = (frappe.qb.get_query('Relay Ticket', filters=staff_filters(filters, *groups),
+                                     fields=[{'COUNT': 'name', 'as': 'tickets'}], ignore_permissions=False, order_by='')
+                 .where(group_criterion).run(as_dict=True)[0].tickets
+                 if frappe.utils.cint(with_total) else None)
+    else:
+        total = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=[{'COUNT': 'name', 'as': 'tickets'}],
+                                order_by='')[0].tickets if frappe.utils.cint(with_total) else None
     if after:
         validate_reference(after, 'TKT')
         created = frappe.db.get_value('Relay Ticket', after, 'creation')
         if not created:
             frappe.throw('Invalid ticket cursor')
         filters['creation'] = ['<', created]
-    rows = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=LIST_FIELDS,
-                           order_by='creation desc', page_length=limit + 1)
+    if group_criterion is not None:
+        rows = (frappe.qb.get_query('Relay Ticket', filters=staff_filters(filters, *groups), fields=LIST_FIELDS,
+                                    ignore_permissions=False, order_by='creation desc', limit=limit + 1)
+                .where(group_criterion).run(as_dict=True))
+    else:
+        rows = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=LIST_FIELDS,
+                               order_by='creation desc', page_length=limit + 1)
     page = rows[:limit]
     from relay_core.business_groups import ticket_values
     columns = ticket_values(page, business_type)
@@ -1165,24 +1180,22 @@ def resolved_window(after=None, before=None):
     return filter_time(after), filter_time(before)
 
 
-def group_tickets(business_type, group, ticket_status=None, created_after=None, created_before=None):
-    """Tickets of the `business_type` records whose first grouping field is `group`, as the dashboard counts them, in the
-    list's `ticket_status` filter and creation window, so a group reads only the tickets the list can show."""
+def group_tickets(business_type, group=None, ticket_status=None, created_after=None, created_before=None, *, group_path=None):
+    """SQL subquery criterion for tickets of `business_type` records matching `group` or multi-level `group_path`."""
     if not business_type or business_type == 'none':
         frappe.throw('Choose a business type for the group')
     from relay_core.business_groups import group_records
-    records = group_records(business_type, group)
+    records = group_records(business_type, group) if group_path is None else group_records(business_type, group_path=group_path)
     ticket = frappe.qb.DocType('Relay Ticket')
-    query = (frappe.qb.from_(ticket).select(ticket.name).where(ticket.business_doctype == business_type)
-             .where(ticket.business_name.isin(records)))
+    condition = (ticket.business_doctype == business_type) & ticket.business_name.isin(records)
     if ticket_status:
-        query = query.where(ticket.ticket_status.isin(ticket_status[1]) if isinstance(ticket_status, list)
-                            else ticket.ticket_status == ticket_status)
+        condition = condition & (ticket.ticket_status.isin(ticket_status[1]) if isinstance(ticket_status, list)
+                                 else ticket.ticket_status == ticket_status)
     if created_after:
-        query = query.where(ticket.creation >= filter_time(created_after))
+        condition = condition & (ticket.creation >= filter_time(created_after))
     if created_before:
-        query = query.where(ticket.creation < filter_time(created_before))
-    return query.run(pluck=True)
+        condition = condition & (ticket.creation < filter_time(created_before))
+    return condition
 
 
 def contact_tickets(contact):

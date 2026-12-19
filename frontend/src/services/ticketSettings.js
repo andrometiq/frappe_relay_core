@@ -61,7 +61,7 @@ export function assigneeChartRows(rows, label) {
 
 const VIEWS = ['dashboard', 'tickets', 'settings']
 const ROUTE_FILTERS = ['query', 'ticket_status', 'mine', 'state', 'assigned', 'resolved_today', 'assigned_to',
-  'ticket_type', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned', 'group', 'created_after', 'created_before',
+  'ticket_type', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned', 'group', 'group_path', 'created_after', 'created_before',
   'resolved_after', 'resolved_before']
 // An empty value of these is itself a filter: no owner, no type, no group value.
 const EMPTY_FILTERS = ['assigned_to', 'ticket_type', 'group']

@@ -22,16 +22,16 @@ const rows = computed(() => props.people.map(person => ({ ...person, label: pers
       <tbody>
         <tr v-for="row in rows" :key="row.user">
           <td class="dashboard-person" data-label="Person">
-            <a :href="row.routes.open" :aria-label="`Show ${row.label}'s open tickets`"><UserAvatar v-if="row.user" :user="row.user" :label="row.label" size="sm" /><span>{{ row.label }}</span></a>
+            <a class="hit-zone" :href="row.routes.open" :aria-label="`Show ${row.label}'s open tickets`"><UserAvatar v-if="row.user" :user="row.user" :label="row.label" size="sm" /><span>{{ row.label }}</span></a>
           </td>
-          <td data-label="Open"><a :href="row.routes.open" :aria-label="`${row.open} open tickets of ${row.label}`">{{ row.open }}</a></td>
-          <td data-label="Open > 2 days"><a :href="row.routes.overdue" :class="{ 'dashboard-alert': row.overdue }" :aria-label="`${row.overdue} tickets of ${row.label} open more than 2 days`">{{ row.overdue }}</a></td>
+          <td data-label="Open"><a :href="row.routes.open" class="hit-zone" :aria-label="`${row.open} open tickets of ${row.label}`">{{ row.open }}</a></td>
+          <td data-label="Open > 2 days"><a :href="row.routes.overdue" class="hit-zone" :class="{ 'dashboard-alert': row.overdue }" :aria-label="`${row.overdue} tickets of ${row.label} open more than 2 days`">{{ row.overdue }}</a></td>
           <td data-label="Oldest">
-            <button v-if="row.oldest_open" type="button" class="dashboard-link" :title="recordTitle(row.oldest_open, 'Ticket')" @click="emit('open', row.oldest_open)">{{ relativeTime(row.oldest_open.creation) }}</button>
+            <button v-if="row.oldest_open" type="button" class="dashboard-link hit-zone" :title="recordTitle(row.oldest_open, 'Ticket')" @click="emit('open', row.oldest_open)">{{ relativeTime(row.oldest_open.creation) }}</button>
             <span v-else class="dashboard-muted">—</span>
           </td>
-          <td data-label="Resolved"><a :href="row.routes.resolved" :aria-label="`${row.resolved} tickets resolved by ${row.label}`">{{ row.resolved }}</a></td>
-          <td data-label="Avg resolution"><a :href="row.routes.resolved" :aria-label="`Average resolution ${duration(row.resolution_avg)}`">{{ duration(row.resolution_avg) }}</a></td>
+          <td data-label="Resolved"><a :href="row.routes.resolved" class="hit-zone" :aria-label="`${row.resolved} tickets resolved by ${row.label}`">{{ row.resolved }}</a></td>
+          <td data-label="Avg resolution"><a :href="row.routes.resolved" class="hit-zone" :aria-label="`Average resolution ${duration(row.resolution_avg)}`">{{ duration(row.resolution_avg) }}</a></td>
           <td data-label="First response">
             <span>{{ duration(row.first_response.avg) }}</span>
             <small v-if="row.first_response.waiting" class="dashboard-muted"> · {{ row.first_response.waiting }} waiting</small>
@@ -49,7 +49,7 @@ const rows = computed(() => props.people.map(person => ({ ...person, label: pers
 .dashboard-table th { padding: 6px 8px; border-bottom: 1px solid var(--outline-gray-2); color: var(--ink-gray-6); font-size: 12px; font-weight: 500; text-align: right; white-space: nowrap; }
 .dashboard-table td { padding: 6px 8px; border-bottom: 1px solid var(--outline-gray-1); text-align: right; white-space: nowrap; }
 .dashboard-table th:first-child, .dashboard-table td:first-child { text-align: left; }
-.dashboard-table a, .dashboard-link { color: var(--ink-gray-9); border-radius: 4px; }
+.dashboard-table a, .dashboard-link { display: inline-flex; align-items: center; color: var(--ink-gray-9); border-radius: 4px; }
 .dashboard-table a:hover, .dashboard-link:hover { text-decoration: underline; }
 .dashboard-person a { display: inline-flex; align-items: center; gap: 8px; max-width: 260px; }
 .dashboard-person span { overflow: hidden; text-overflow: ellipsis; }
@@ -58,8 +58,8 @@ const rows = computed(() => props.people.map(person => ({ ...person, label: pers
 @media (max-width: 900px) {
   .dashboard-table thead { display: none; }
   .dashboard-table, .dashboard-table tbody { display: block; }
-  .dashboard-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 10px 0; border-bottom: 1px solid var(--outline-gray-2); }
-  .dashboard-table td { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; border: 0; white-space: normal; }
+  .dashboard-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--outline-gray-2); }
+  .dashboard-table td { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0; border: 0; white-space: normal; }
   .dashboard-table td::before { content: attr(data-label); color: var(--ink-gray-6); font-size: 12px; }
   .dashboard-table td.dashboard-person { grid-column: 1 / -1; }
   .dashboard-table td.dashboard-person::before { content: none; }

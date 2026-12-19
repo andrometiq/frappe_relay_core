@@ -93,6 +93,8 @@ def install_indexes():
             ('relay_channel_time',['relay_contact','channel']),
             ('relay_endpoint_time',['relay_contact','channel','sender_endpoint']),
             ('relay_business_time',['business_doctype','business_name']),
+            ('relay_business_endpoint_time',['business_doctype','business_name','channel','sender_endpoint']),
+            ('relay_business_contact_time',['business_doctype','business_name','relay_contact','channel']),
         ):
             frappe.db.add_index('Relay Message',scope+['relay_timeline_time','name'],name)
         # The unread count of a record reads its messages in name order (relay_chats.unread_threads).
@@ -104,6 +106,8 @@ def install_indexes():
         ('relay_channel_time', 'relay_contact, channel'),
         ('relay_endpoint_time', 'relay_contact, channel, sender_endpoint'),
         ('relay_business_time', 'business_doctype, business_name'),
+        ('relay_business_endpoint_time', 'business_doctype, business_name, channel, sender_endpoint'),
+        ('relay_business_contact_time', 'business_doctype, business_name, relay_contact, channel'),
     ):
         frappe.db.sql(f'CREATE INDEX IF NOT EXISTS "{name}" ON "tabRelay Message" ({scope}, (COALESCE(sent_at, creation)), name)')
     frappe.db.sql('CREATE INDEX IF NOT EXISTS "relay_business_name" ON "tabRelay Message" (business_doctype, business_name, name)')

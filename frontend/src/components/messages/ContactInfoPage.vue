@@ -10,7 +10,7 @@ const emit = defineEmits(['close', 'cases', 'notes', 'changed'])
 const phone = ref('')
 const menu = computed(() => [
   ...(props.canOrganize ? [{ label: 'Internal notes', icon: 'message-square', onClick: () => emit('notes') }] : []),
-  ...(props.contact ? [{ label: 'Edit Contact in Desk', icon: 'external-link', onClick: () => { location.href = '/desk/contact/' + encodeURIComponent(props.contact) } }] : []),
+  ...(props.contact ? [{ label: 'Edit Contact in Desk', icon: 'external-link', onClick: () => { location.href = '/app/contact/' + encodeURIComponent(props.contact) } }] : []),
 ])
 </script>
 

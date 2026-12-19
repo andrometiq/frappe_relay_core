@@ -24,15 +24,22 @@ def threads(contact=None, doctype=None, name=None):
         validate_reference(contact, 'CON')
         readable_contact(contact)
         scope = message.relay_contact == contact
-        unread = relay_chats.unread_by_thread('m.relay_contact=%(contact)s AND COALESCE(m.legacy_triage, 0)=0', {'contact': contact})
+        unread = relay_chats.unread_by_thread(
+            'm.relay_contact=%(contact)s AND COALESCE(m.legacy_triage, 0)=0',
+            {'contact': contact},
+            contacts=(contact,),
+        )
     else:
-        from relay_core.business_access import business_document
-        from relay_core.business_inbox import check_type, timeline_scope
+        from relay_core.business_access import require_business_access
+        from relay_core.business_inbox import _contact_condition, check_type, timeline_scope
         check_type(doctype)
-        business_document(doctype, name)
+        require_business_access(doctype, name)
         linked, scope = timeline_scope(doctype, name)
-        scope = scope & message.relay_contact.isin(linked)
-        unread = relay_chats.thread_unread((doctype, name))
+        contact_cond = _contact_condition(message, linked)
+        if contact_cond is None:
+            return {'items': []}
+        scope = scope & contact_cond
+        unread = relay_chats.thread_unread((doctype, name), contacts=tuple(linked) if isinstance(linked, list) else None)
     return {'items': thread_items(newest_by_thread(scope), unread)}
 
 
@@ -46,15 +53,46 @@ def newest_by_thread(scope):
     return {(contact, channel, endpoint or ''): newest for contact, channel, endpoint, newest in rows}
 
 
-def thread_items(newest, unread):
+def newest_messages_by_thread(scope):
+    """({(relay_contact, channel, endpoint): newest message name}, {name: row}) in one SQL query."""
+    from pypika.functions import Max
+    readable = frappe.qb.get_query('Relay Message', fields=['name', 'relay_contact', 'channel', 'sender_endpoint'], filters={},
+                                   ignore_permissions=False, order_by='').where(scope).as_('readable')
+    grouped = (frappe.qb.from_(readable)
+               .select(readable.relay_contact, readable.channel, readable.sender_endpoint, Max(readable.name).as_('newest'))
+               .groupby(readable.relay_contact, readable.channel, readable.sender_endpoint)
+               .limit(MAX_THREADS)
+               .as_('latest'))
+    msg = frappe.qb.DocType('Relay Message')
+    select_fields = [getattr(msg, field) for field in LAST_FIELDS]
+    rows = (frappe.qb.from_(grouped)
+            .join(msg).on(msg.name == grouped.newest)
+            .select(grouped.relay_contact.as_('_t_contact'), grouped.channel.as_('_t_channel'),
+                    grouped.sender_endpoint.as_('_t_endpoint'), *select_fields)
+            .run(as_dict=True))
+    newest = {}
+    last_rows = {}
+    for row in rows:
+        key = (row._t_contact, row._t_channel, row._t_endpoint or '')
+        newest[key] = row.name
+        last_rows[row.name] = row
+    return newest, last_rows
+
+
+def thread_items(newest, unread, channels=None, people=None, last_rows=None):
     """Thread rows sorted WhatsApp, Telegram, Email, then by our channel and the contact endpoint.
 
     `unread` maps a thread to (unread count, first unread, newest unread), as relay_chats.unread_threads counts them."""
-    channels = {row.name: row for row in frappe.get_list('Relay Channel', fields=['name', 'channel', 'label', 'title', 'address'],
-                                                          limit_page_length=0)}
-    last = {row.name: row for row in frappe.get_all('Relay Message', filters={'name': ['in', list(newest.values())]},
-                                                     fields=LAST_FIELDS)} if newest else {}
-    people, items = {}, []
+    if channels is None:
+        channels = {row.name: row for row in frappe.get_list('Relay Channel', fields=['name', 'channel', 'label', 'title', 'address'],
+                                                             limit_page_length=0)}
+    if last_rows is not None:
+        last = last_rows
+    else:
+        last = {row.name: row for row in frappe.get_all('Relay Message', filters={'name': ['in', list(newest.values())]},
+                                                         fields=LAST_FIELDS)} if newest else {}
+    people = dict(people) if people is not None else {}
+    items = []
     for thread, name in newest.items():
         person, channel, endpoint = thread
         if channel not in channels:
@@ -69,14 +107,15 @@ def thread_items(newest, unread):
     for item in items:
         item['contact_label'] = renamed.get(item['relay_contact']) or item['contact_label']
     telegram = [item for item in items if item['provider'] == 'Telegram']
-    # Each Telegram thread's public @username, from its newest incoming message, read for all threads at once.
-    newest = telegram_usernames({item['relay_contact'] for item in telegram}, {item['channel'] for item in telegram})
-    for item in telegram:
-        item['handle'] = newest.get((item['relay_contact'], item['channel'], item['endpoint']), (None, ''))[1]
-    labels = telegram_labels([(item['channel'], item['endpoint']) for item in telegram],
-                             {(item['channel'], item['endpoint']): item['handle'] for item in telegram if item['handle']})
-    for item in telegram:
-        item['endpoint_label'] = labels.get((item['channel'], item['endpoint']), '')
+    if telegram:
+        # Each Telegram thread's public @username, from its newest incoming message, read for all threads at once.
+        newest_tg = telegram_usernames({item['relay_contact'] for item in telegram}, {item['channel'] for item in telegram})
+        for item in telegram:
+            item['handle'] = newest_tg.get((item['relay_contact'], item['channel'], item['endpoint']), (None, ''))[1]
+        labels = telegram_labels([(item['channel'], item['endpoint']) for item in telegram],
+                                 {(item['channel'], item['endpoint']): item['handle'] for item in telegram if item['handle']})
+        for item in telegram:
+            item['endpoint_label'] = labels.get((item['channel'], item['endpoint']), '')
     return sorted(items, key=lambda item: (provider_rank(item['provider']), item['channel_label'], item['endpoint'], item['contact_label']))
 
 

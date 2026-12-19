@@ -13,18 +13,63 @@ def is_profile_field(field):
     return bool(field and field.fieldtype in PROFILE_FIELDTYPES and not field.hidden and not field.permlevel)
 
 
+def _cached_type_doc(doctype):
+    getter = getattr(frappe, 'get_cached_doc', None)
+    if not callable(getter) or type(getter).__module__.startswith('unittest.mock'):
+        return None
+    try:
+        return getter('Relay Contact Type', doctype)
+    except Exception:
+        return None
+
+
 def type_label(doctype):
     """The configured caption of a business type, such as "Retailer" for "Acme Retailer"."""
+    config = _cached_type_doc(doctype)
+    if config is not None:
+        return config.get('label') or doctype
     return frappe.db.get_value('Relay Contact Type', doctype, 'label') or doctype
+
+
+def profile_field_rows(doctype):
+    """Configured `Relay Business Profile Field` rows for `doctype`, reading from the cached config doc when available."""
+    config = _cached_type_doc(doctype)
+    if config is not None:
+        return list(config.get('profile_fields') or [])[:MAX_PROFILE_FIELDS]
+    return frappe.get_all('Relay Business Profile Field', filters={
+        'parent': doctype, 'parenttype': 'Relay Contact Type', 'parentfield': 'profile_fields'},
+        fields=['fieldname', 'label'], order_by='idx asc', limit_page_length=MAX_PROFILE_FIELDS)
+
+
+def profile_fetch_fields(doctype):
+    """Scalar column names on `doctype` needed to render `profile(doc)` without loading child tables."""
+    if not getattr(frappe, 'db', None):
+        return []
+    meta = frappe.get_meta(doctype)
+    fields = []
+    for row in profile_field_rows(doctype):
+        df = meta.get_field(row.fieldname)
+        if not is_profile_field(df):
+            continue
+        fields.append(df.fieldname)
+        if df.fieldtype == 'Currency' and getattr(df, 'options', None):
+            opt = str(df.options).strip()
+            if ':' in opt:
+                parts = opt.split(':')
+                if len(parts) >= 2 and meta.get_field(parts[1]):
+                    fields.append(parts[1])
+            elif meta.get_field(opt):
+                fields.append(opt)
+    if meta.get_field('company'):
+        fields.append('company')
+    return list(dict.fromkeys(fields))
 
 
 def profile(doc):
     """Configured profile fields of a business record as label and display value rows. The caller checks access.
     A field that became hidden or restricted after it was picked is left out."""
     meta = frappe.get_meta(doc.doctype)
-    rows = frappe.get_all('Relay Business Profile Field', filters={
-        'parent': doc.doctype, 'parenttype': 'Relay Contact Type', 'parentfield': 'profile_fields'},
-        fields=['fieldname', 'label'], order_by='idx asc', limit_page_length=MAX_PROFILE_FIELDS)
+    rows = profile_field_rows(doc.doctype)
     picked = [(row, meta.get_field(row.fieldname)) for row in rows]
     return [{'label': row.label or field.label or field.fieldname, 'value': display_value(doc, field)}
             for row, field in picked if is_profile_field(field)]

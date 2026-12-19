@@ -25,6 +25,21 @@ SKIPPED_KINDS = ('system', 'reaction')
 GROUP_CHAT_TYPES = ('group', 'supergroup', 'channel')
 CONTACT_DETAIL = re.compile(r'@|^[\d\s()+.-]+$')
 STAFF_REPLY_HOURS = 24
+_CONVERSATION_AVAILABLE = None
+
+
+def _conversation_module():
+    """Return `frappe_tools.ai.conversation` when installed, caching unavailability cleanly without error logs."""
+    global _CONVERSATION_AVAILABLE
+    if _CONVERSATION_AVAILABLE is False:
+        return None
+    try:
+        from frappe_tools.ai import conversation
+    except (ImportError, ModuleNotFoundError):
+        _CONVERSATION_AVAILABLE = False
+        return None
+    _CONVERSATION_AVAILABLE = True
+    return conversation
 
 
 def is_group(doc) -> bool:
@@ -36,11 +51,13 @@ def is_group(doc) -> bool:
 def live_agent_skill(doc):
     """The first Live skill of Relay AI's candidates for the message whose AI Model is a conversation agent. A message
     with no business record has no candidates, so it falls back to the channel's default skill."""
-    from frappe_tools.ai.conversation import is_conversation_agent
+    conv = _conversation_module()
+    if conv is None:
+        return None
 
     from relay_core.ai.matching import candidates
     return next((skill for skill in candidates(doc) or default_skills(doc)
-                 if skill.mode == 'Automatic' and skill.ai_model and is_conversation_agent(skill.ai_model)), None)
+                 if skill.mode == 'Automatic' and skill.ai_model and conv.is_conversation_agent(skill.ai_model)), None)
 
 
 def default_skills(doc):
@@ -162,6 +179,8 @@ def job_id(message: str) -> str:
 def on_message(doc, method=None):
     """after_insert queues the hand-over job right after the message commits, with no read during the insert. In the
     inbound drain it queues the job again only when no job took the message, such as when Redis failed at commit."""
+    if _conversation_module() is None:
+        return
     if method == 'after_insert':
         if is_customer_turn(doc):
             frappe.db.after_commit.add(partial(enqueue, doc.name))
@@ -224,7 +243,9 @@ def payload(doc) -> dict:
 
 def deliver(message: str) -> None:
     """The background job: hand the message to its skill's agent at most once. A refusal is logged, never retried."""
-    from frappe_tools.ai.conversation import HandOverError, hand_over
+    conv = _conversation_module()
+    if conv is None:
+        return
     if not frappe.cache.set(frappe.cache.make_key(CLAIM + message), '1', nx=True, ex=CLAIM_SECONDS):
         return  # Another job of this message ran: a retried or second job never posts it twice.
     doc = frappe.get_doc('Relay Message', message)
@@ -233,6 +254,6 @@ def deliver(message: str) -> None:
         return  # Staff took the chat over, or the skill changed, after the message was queued.
     frappe.db.commit()  # Commit any expired-claim resume and drop row locks before calling the agent.
     try:
-        hand_over(skill.ai_model, ROUTE, payload(doc), headers={'X-Relay-Delivery': doc.name}, timeout=TIMEOUT)
-    except HandOverError as error:
+        conv.hand_over(skill.ai_model, ROUTE, payload(doc), headers={'X-Relay-Delivery': doc.name}, timeout=TIMEOUT)
+    except conv.HandOverError as error:
         frappe.log_error(title='Relay AI hand-over failed', message=f'Message {doc.name} was not accepted: {error}')

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { Button, Dialog, ErrorMessage, FeatherIcon, FormControl } from '@relay/ui'
-import { coreApi } from '../../services/coreApi'
+import { coreApi, postForm } from '../../services/coreApi'
 import { stableSubmission } from '../../services/submission'
 import { formatBytes } from '../../services/mediaCache'
 import { randomUUID } from '../../services/crypto'
@@ -33,7 +33,17 @@ function read(file) {
 async function upload(row) {
   row.status = 'uploading'; row.error = ''
   try {
-    const uploaded = await coreApi('ai_reply.upload', { contact: props.contact, filename: row.file.name, content_base64: await read(row.file) }, true)
+    const sendForm = typeof postForm === 'function' ? postForm : coreApi?.postForm
+    let uploaded
+    if (typeof File !== 'undefined' && row.file instanceof File && typeof FormData !== 'undefined' && sendForm) {
+      const form = new FormData()
+      form.append('contact', props.contact)
+      form.append('filename', row.file.name)
+      form.append('file', row.file, row.file.name)
+      uploaded = await sendForm('ai_reply.upload', form)
+    } else {
+      uploaded = await coreApi('ai_reply.upload', { contact: props.contact, filename: row.file.name, content_base64: await read(row.file) }, true)
+    }
     Object.assign(row, { name: uploaded.name, status: 'done' })
   } catch (e) { Object.assign(row, { status: 'failed', error: e.message }) }
 }

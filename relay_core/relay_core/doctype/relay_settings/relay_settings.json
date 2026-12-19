@@ -174,8 +174,8 @@
       "fieldname": "allowed_ai_auth_types",
       "label": "Allowed AI auth types",
       "fieldtype": "Small Text",
-      "default": "ChatGPT Login",
-      "description": "AI Provider Account auth types that Relay AI may use, one per line. Empty means ChatGPT Login only. API Key and Setup Token accounts use paid API credit: add them only on purpose."
+      "default": "ChatGPT Login\nAPI Key",
+      "description": "AI Provider Account auth types that Relay AI may use, one per line. Empty defaults to ChatGPT Login and API Key."
     },
     {
       "fieldname": "allow_ai_write_actions",

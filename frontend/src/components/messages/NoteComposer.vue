@@ -112,7 +112,7 @@ function resize() {
 .note-summary { font-size:12px; overflow-wrap:anywhere; }
 .note-add.relay-button, .note-add.relay-button:hover:not(:disabled) { flex:none; background:var(--relay-note-ink); border-color:var(--relay-note-ink); color:var(--relay-note-on-solid); }
 .note-add.relay-button:disabled { opacity:.55; }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .note-input { padding:5px; }
   .note-input textarea { font-size:16px; }
   .note-add :deep(svg) { display:none; }

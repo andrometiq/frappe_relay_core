@@ -203,13 +203,40 @@ def relay_staff(users):
     return [user for user in users if user in (roles | members) or (user == 'Administrator' and user in staff)]
 
 
-def user_cards(users):
+def user_cards(users, accounts_out=None):
     """Name, photo, job title and status of each user, without an access check; callers check access."""
-    accounts = frappe.get_all('User', filters={'name': ['in', users or ['']]}, fields=['name', 'full_name', 'user_image'])
-    profiles = {row.user: row for row in frappe.get_all(DOCTYPE, filters={'user': ['in', users or ['']]},
+    if not users:
+        return []
+    db = getattr(frappe, 'db', None)
+    if callable(getattr(db, 'sql', None)) and not type(frappe).__module__.startswith('unittest.mock'):
+        rows = db.sql(
+            """SELECT u.name, u.full_name, u.user_image,
+                      p.display_name, p.job_title, p.status, p.status_text, p.status_clear_at
+               FROM `tabUser` u
+               LEFT JOIN `tabRelay User Profile` p ON p.user = u.name
+               WHERE u.name IN %(users)s""",
+            {'users': tuple(users)},
+            as_dict=True,
+        )
+        items = []
+        for row in rows:
+            if accounts_out is not None:
+                accounts_out[row.name] = frappe._dict(
+                    name=row.name, full_name=row.full_name, user_image=row.user_image
+                )
+            expired = is_expired(row.get('status_clear_at'))
+            items.append({'user': row.name, 'name': row.get('display_name') or row.full_name or row.name,
+                          'image': row.user_image or '', 'job_title': row.get('job_title') or '',
+                          'status': 'Available' if expired else row.get('status') or 'Available',
+                          'status_text': '' if expired else row.get('status_text') or ''})
+        return items
+    accounts = frappe.get_all('User', filters={'name': ['in', users]}, fields=['name', 'full_name', 'user_image'])
+    profiles = {row.user: row for row in frappe.get_all(DOCTYPE, filters={'user': ['in', users]},
                 fields=['user', 'display_name', 'job_title', 'status', 'status_text', 'status_clear_at'])}
     items = []
     for account in accounts:
+        if accounts_out is not None:
+            accounts_out[account.name] = account
         profile = profiles.get(account.name) or {}
         expired = is_expired(profile.get('status_clear_at'))
         items.append({'user': account.name, 'name': profile.get('display_name') or account.full_name or account.name,

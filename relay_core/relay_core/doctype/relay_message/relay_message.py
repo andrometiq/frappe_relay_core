@@ -27,6 +27,27 @@ class RelayMessage(Document):
         )
 
 
+def install_indexes():
+    """Ensure composite indexes on `tabRelay Message` exist for unread aggregation, thread grouping, and history."""
+    for name, columns in (
+        # Unread counts seek to each contact's read position and read only this index.
+        ('relay_unread_messages', ['direction', 'relay_contact', 'name', 'legacy_source', 'channel']),
+        # Loose index scan for conversation_threads.newest_by_thread (contact-scoped) and watermark MAX(name) lookups.
+        ('relay_contact_endpoint_name', ['relay_contact', 'channel', 'sender_endpoint', 'name']),
+        # Covering index for business-scoped conversation_threads.newest_by_thread (InnoDB appends PK `name`).
+        ('relay_business_contact_thread', ['business_doctype', 'business_name', 'relay_contact', 'channel', 'sender_endpoint']),
+        # Loose index scan for relay_chats.unread_threads (MAX(name) per direction + thread).
+        ('relay_dir_thread_name', ['direction', 'relay_contact', 'channel', 'sender_endpoint', 'name']),
+        # Business-scoped direction + contact covering index for unread_threads and business timelines.
+        ('relay_business_dir_contact_name', ['business_doctype', 'business_name', 'direction', 'relay_contact', 'name']),
+    ):
+        try:
+            frappe.db.add_index('Relay Message', columns, name)
+        except Exception:
+            frappe.logger('relay_core').warning(
+                f'Could not add message index {name} on Relay Message({columns})', exc_info=True
+            )
+
+
 def on_doctype_update():
-    # Unread counts seek to each contact's read position and read only this index.
-    frappe.db.add_index('Relay Message', ['direction', 'relay_contact', 'name', 'legacy_source', 'channel'], 'relay_unread_messages')
+    install_indexes()

@@ -50,8 +50,15 @@ onBeforeUnmount(() => { stopRoom?.(); stopRealtime?.() })
     <h2 id="onboarding-ready-title">Test and finish</h2>
     <ErrorMessage :message="error" />
     <template v-if="others.length">
-      <p>Your Relay provider connected these channels:</p>
-      <ul class="list-disc space-y-1 pl-5"><li v-for="row in others" :key="row.name">{{ row.channel }}: {{ row.label || row.address }}<template v-if="row.label && row.address"> ({{ row.address }})</template></li></ul>
+      <div class="onboarding-other-channels">
+        <p class="font-medium">Connected channels from Relay</p>
+        <ul class="onboarding-other-list">
+          <li v-for="row in others" :key="row.name">
+            <Badge :label="row.channel" :theme="row.channel === 'Email' ? 'blue' : 'green'" />
+            <span>{{ row.label || row.address }}<template v-if="row.label && row.address"> ({{ row.address }})</template></span>
+          </li>
+        </ul>
+      </div>
     </template>
     <p v-if="!channels.length">No WhatsApp number is connected yet. <a class="v1-link" href="#/setup?step=number">Connect a number</a></p>
     <article v-for="channel in channels" :key="channel.name" class="onboarding-number space-y-4">
@@ -89,3 +96,8 @@ onBeforeUnmount(() => { stopRoom?.(); stopRealtime?.() })
     </div>
   </section>
 </template>
+<style scoped>
+.onboarding-other-channels { display:flex; flex-direction:column; gap:8px; padding:12px 14px; border:1px solid var(--relay-stroke); border-radius:9px; background:var(--relay-panel); }
+.onboarding-other-list { display:flex; flex-direction:column; gap:6px; margin:0; padding:0; list-style:none; }
+.onboarding-other-list li { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--relay-ink); }
+</style>

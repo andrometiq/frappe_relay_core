@@ -12,6 +12,7 @@ MAX_PROMPT_LENGTH = 12000
 MAX_JSON_PROMPT_LENGTH = 48000
 MAX_MODEL_JSON_DEPTH = 32
 DEFAULT_AUTH_TYPE = 'ChatGPT Login'
+DEFAULT_AUTH_TYPES = frozenset({'ChatGPT Login', 'API Key'})
 # The reserved input size of one image observation: about 2,000 tokens.
 IMAGE_PROMPT_CHARS = 8000
 PRIVACY_REPLY = 'Sorry, I can only help with business questions about your own records and customer-facing information.'
@@ -120,9 +121,8 @@ def auth_types(value: str | None) -> set[str]:
 
 
 def allowed_auth_types() -> set[str]:
-    """The auth types Relay AI may use. Others use paid API credit; an owner allows them in Relay Settings, never by
-    default."""
-    return auth_types(frappe.db.get_single_value('Relay Settings', 'allowed_ai_auth_types')) or {DEFAULT_AUTH_TYPE}
+    """The auth types Relay AI may use. Defaults to ChatGPT Login and standard API Key when unset in Relay Settings."""
+    return auth_types(frappe.db.get_single_value('Relay Settings', 'allowed_ai_auth_types')) or set(DEFAULT_AUTH_TYPES)
 
 
 def route(ai_model, timeout=20):

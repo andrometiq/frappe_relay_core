@@ -44,6 +44,13 @@ export function sharedQueueCounts(read, watchChanges) {
     let released = false
     return {
       counts: entry.counts,
+      adjustUnread(delta) {
+        if (!delta) return
+        for (const item of entries.values()) {
+          const next = Math.max(0, (Number(item.counts.value.unread) || 0) + delta)
+          item.counts.value = { ...item.counts.value, unread: next }
+        }
+      },
       release() {
         if (released) return
         released = true

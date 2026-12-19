@@ -4,14 +4,14 @@ import { sha256Hex, randomUUID } from '../services/crypto.js';
 import { computed, inject, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { composerKinds, defaultSendSource } from "../services/enabledChannels.js";
 import { coordinates } from "../components/formValidation";
-import { coreApi } from "../services/coreApi";
+import { coreApi, postForm, seedReaders } from "../services/coreApi";
 import { messageData, objectValue } from "../components/messageContent";
 import { closeRoute, openRoute } from "../useViewRoute.js";
 import { announceOwnSend, recordOwnMessages } from "../services/ownSends.js";
 
 // `threads`: the caller opens one thread (channel and contact endpoint) at a time with openThread, so opening a chat
 // or a record loads no mixed timeline.
-export function useMessages({ threads = false } = {}) {
+export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
   const capabilities = inject('relayCapabilities', ref({}));
   const contacts = ref([]),
     query = ref(""),
@@ -131,7 +131,8 @@ export function useMessages({ threads = false } = {}) {
   }
   const businessType = ref(""),
     businessName = ref(""),
-    businessContext = ref(null);
+    businessContext = ref(null),
+    openingBusiness = ref("");
   const conversationIdentity = () => businessName.value
     ? JSON.stringify(['business',businessType.value,businessName.value])
     : selected.value ? JSON.stringify(['contact',selected.value]) : '';
@@ -205,15 +206,19 @@ export function useMessages({ threads = false } = {}) {
     restoredRefreshPending = true;
     return true;
   }
-  let positionTimer, pendingPosition, savedPosition = '';
+  let positionTimer, pendingPosition, savedPosition = '', savedScope = '', savedAtBottom = false, savedMessage = '', savedOffset = 0;
   function flushPosition() {
     clearTimeout(positionTimer);
     if(!pendingPosition)return;
     const values=pendingPosition;pendingPosition=null;
-    // A re-layout reports the same position again; only a real move is saved.
+    // A re-layout (e.g. toggling the details drawer) reports the same anchor or bottom state; only a real move is saved.
+    const scope=values.business?JSON.stringify([values.doctype,values.name]):JSON.stringify([values.contact,values.channel]);
+    const atBottom=Boolean(values.at_bottom);
     const position=JSON.stringify(values);
     if(position===savedPosition)return;
+    if(scope===savedScope && ((atBottom && savedAtBottom) || (!atBottom && !savedAtBottom && values.message===savedMessage && Math.abs((values.offset||0)-savedOffset)<2)))return;
     savedPosition=position;
+    savedScope=scope;savedAtBottom=atBottom;savedMessage=values.message;savedOffset=values.offset||0;
     const method=values.business?'business_inbox.save_view':'inbox.save_view';
     if(values.business)delete values.business;
     coreApi(method,values,true,{keepalive:true}).catch(()=>{});
@@ -468,14 +473,14 @@ export function useMessages({ threads = false } = {}) {
     channel.value=thread.channel;endpoint.value=thread.endpoint||'';
     rows.value=[];source.value=null;pinnedSource.value=null;quoting.value=false;viewPosition.value=null;
     restored.value='';firstUnread.value='';newArrivals.value=0;before.value=null;last.value=null;newer.value=false;more.value=false;
-    if (restoreWindow()) return refreshVisible();
-    return run(async () => {
+    if (restoreWindow()) { loadFailed.value = null; return refreshVisible(); }
+    return run(loading(async () => {
       await history();
       const unread = thread.first_unread;
       if (!unread || !rows.value.some(row => row.name === unread)) return;
       firstUnread.value = unread; restored.value = unread;
       viewPosition.value = { name: unread, offset: UNREAD_OFFSET, atBottom: false };
-    });
+    }));
   }
 
   // The newest page refreshes the newest rows in place; older loaded rows stay, so a quiet reload never moves the reader.
@@ -519,6 +524,7 @@ export function useMessages({ threads = false } = {}) {
     if (busy.value || !contact) return;
     clearRecipient();saveWindow();clearArrivals();
     ++requestSequence;
+    openingBusiness.value = "";
     businessName.value = "";
     businessType.value = "";
     businessContext.value = null;
@@ -566,16 +572,76 @@ export function useMessages({ threads = false } = {}) {
   }
   function clearSelection(updateRoute = true) {
     clearRecipient();saveWindow();clearArrivals();++requestSequence;loadFailed.value=null;
+    openingBusiness.value="";
     selected.value="";businessName.value="";businessType.value="";businessContext.value=null;
     rows.value=[];source.value=null;quoting.value=false;endpoint.value="";if(threads)channel.value="";
     if(updateRoute && location.hash.split('?')[0]==='#/messages')closeRoute("#/messages");
+  }
+  function isOpenFallbackError(err) {
+    return err?.status === 404 || err?.status === 501 || err?.exceptionType === 'NotImplementedError'
+      || /unexpected method|not implemented|has no attribute|failed to get method/i.test(String(err?.message || ''));
+  }
+  function hydrateOpen(res) {
+    if (!res || typeof res !== 'object') return;
+    if (res.context !== undefined) businessContext.value = res.context;
+    const threadList = Array.isArray(res.threads) ? res.threads : (res.threads?.items || []);
+    const active = typeof res.active_thread === 'string'
+      ? (threadList.find(item => item.key === res.active_thread) || null)
+      : (res.active_thread || null);
+    if (active) {
+      channel.value = active.channel || '';
+      endpoint.value = active.endpoint || '';
+    }
+    const page = Array.isArray(res.messages)
+      ? { items: res.messages, has_more: false, has_newer: false, first: res.messages[0]?.name || null, last: res.messages.at(-1)?.name || null, ingestion_cursor: res.messages.at(-1)?.name || 'RELAY-MSG-0000000000' }
+      : (res.messages || null);
+    if (page) {
+      const items = page.items || [];
+      clearArrivals();
+      rows.value = items;
+      ingestionCursor.value = page.ingestion_cursor || items.at(-1)?.name || 'RELAY-MSG-0000000000';
+      before.value = page.first ?? items[0]?.name ?? null;
+      last.value = page.last ?? items.at(-1)?.name ?? null;
+      more.value = Boolean(page.has_more);
+      newer.value = Boolean(page.has_newer);
+      updateChannels();
+      if (threads && channel.value) source.value = pinnedSource.value = threadSource(rows.value);
+      else if (!businessName.value) source.value = defaultSendSource(rows.value, capabilities.value);
+      const unread = active?.first_unread;
+      if (unread && rows.value.some(row => row.name === unread)) {
+        firstUnread.value = unread; restored.value = unread;
+        viewPosition.value = { name: unread, offset: UNREAD_OFFSET, atBottom: false };
+      } else {
+        firstUnread.value = ''; restored.value = ''; viewPosition.value = null;
+      }
+    }
+    if (res.pending !== undefined) {
+      ++pendingSequence;
+      const scope = selected.value || (businessName.value ? businessType.value + ':' + businessName.value : '');
+      const pendingPage = Array.isArray(res.pending) ? { items: res.pending, next: null } : (res.pending || {});
+      const pendingItems = pendingPage.items || [];
+      pendingCursor.value = pendingPage.next || null;
+      if (scope) {
+        pendingMessages.value = [
+          ...pendingMessages.value.filter(row => row.scope !== scope || (!row.action && !pendingItems.some(item => item.emailRequest && item.emailRequest === row.emailRequest))),
+          ...pendingItems,
+        ].sort((a, b) => String(a.creation).localeCompare(String(b.creation)));
+      }
+    }
+    if (!onBusinessOpen && res.readers !== undefined && rows.value.length) {
+      const names = rows.value.filter(row => !row._pending).map(row => row.name).slice(-150);
+      const seed = typeof seedReaders === 'function' ? seedReaders : coreApi?.seedReaders;
+      if (seed && names.length) seed(names, res.readers);
+    }
   }
   function openBusiness(doctype, record, updateRoute = true) {
     const name=typeof record==='string'?record:record?.name;
     if (busy.value || !doctype || !name) return;
     const switching=!!(selected.value||businessName.value);
     clearRecipient();saveWindow();clearArrivals();
-    ++requestSequence;
+    const generation = ++requestSequence;
+    const scopeKey = JSON.stringify([doctype, name]);
+    openingBusiness.value = scopeKey;
     selected.value = "";
     businessType.value = doctype;
     businessName.value = name;
@@ -584,6 +650,7 @@ export function useMessages({ threads = false } = {}) {
     } : null;
     rows.value = [];
     source.value = null;
+    pinnedSource.value = null;
     quoting.value = false;
     attachment.value = null;
     body.value = "";
@@ -592,17 +659,44 @@ export function useMessages({ threads = false } = {}) {
     ingestionCursor.value = 'RELAY-MSG-0000000000';
     newer.value = false;
     restored.value = "";firstUnread.value = "";
+    viewPosition.value = null;
     more.value = false;
     channel.value = "";
     endpoint.value = "";
     channels.value = [];
     clearRecipient();
     if(updateRoute)businessRoute(doctype,name,switching);
-    return run(loading(async()=>{
-      businessContext.value=await coreApi('business_inbox.context',{doctype,name});
-      if(!threads && !restoreWindow())await restoreSavedView();
-      await restorePending();
-    }));
+    const params = new URLSearchParams(location.hash.split('?')[1] || '');
+    const routedThread = params.get('business_doctype') === doctype && params.get('business_name') === name
+      ? (params.get('thread') || '') : '';
+    const identity = conversationIdentity();
+    return run(async () => {
+      try {
+        await loading(async () => {
+          try {
+            const res = await coreApi('business_inbox.open', {
+              business_doctype: doctype,
+              business_name: name,
+              ...(routedThread ? { thread: routedThread } : {}),
+              limit: 50,
+            });
+            if (generation !== requestSequence || identity !== conversationIdentity()) return;
+            hydrateOpen(res);
+            if (typeof onBusinessOpen === 'function') onBusinessOpen(res, { doctype, name, scope: scopeKey });
+            return;
+          } catch (e) {
+            if (generation !== requestSequence || identity !== conversationIdentity()) return;
+            if (!isOpenFallbackError(e)) throw e;
+          }
+          if (openingBusiness.value === scopeKey) openingBusiness.value = '';
+          businessContext.value = await coreApi('business_inbox.context', { doctype, name });
+          if (!threads && !restoreWindow()) await restoreSavedView();
+          await restorePending();
+        })();
+      } finally {
+        if (openingBusiness.value === scopeKey) openingBusiness.value = '';
+      }
+    });
   }
   // Paging has its own flag: it must not disable the chat or wait for a send.
   // A failed page shows its own retry and does not block the chat.
@@ -872,14 +966,24 @@ export function useMessages({ threads = false } = {}) {
     uploading.value = true;
     error.value = "";
     try {
-      const content = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result.split(",")[1]);
-        reader.onerror = () => reject(Error("Could not read the attachment"));
-        reader.readAsDataURL(file);
-      });
-      const uploaded = await coreApi("attachments.upload",
-        { message: message.name, filename: file.name, content_base64: content }, true);
+      const sendForm = typeof postForm === "function" ? postForm : coreApi?.postForm;
+      let uploaded;
+      if (typeof File !== "undefined" && file instanceof File && typeof FormData !== "undefined" && sendForm) {
+        const form = new FormData();
+        form.append("message", message.name);
+        form.append("filename", file.name);
+        form.append("file", file, file.name);
+        uploaded = await sendForm("attachments.upload", form);
+      } else {
+        const content = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result.split(",")[1]);
+          reader.onerror = () => reject(Error("Could not read the attachment"));
+          reader.readAsDataURL(file);
+        });
+        uploaded = await coreApi("attachments.upload",
+          { message: message.name, filename: file.name, content_base64: content }, true);
+      }
       if (windowKey() !== scope) return false;
       attachment.value = uploaded;
     } catch (e) {
@@ -918,6 +1022,8 @@ export function useMessages({ threads = false } = {}) {
     businessType,
     businessName,
     businessContext,
+    openingBusiness,
+    hydrateOpen,
     openBusiness,
     attachment,
     uploadAttachment,

@@ -81,7 +81,7 @@ function keydown(event) {
 .thread-tab-new { display:grid; flex:none; place-items:center; width:32px; min-height:40px; border:0; border-radius:6px; background:none; color:var(--relay-ink-3); cursor:pointer; }
 .thread-tab-new:hover { background:var(--relay-hover); color:var(--relay-ink); }
 @keyframes thread-pop { from { transform:scale(.6); opacity:0; } to { transform:none; opacity:1; } }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .thread-tabs { padding:0 4px 0 8px; }
   .thread-tab { min-height:44px; }
   .thread-tab-endpoint, .thread-tab-person, .thread-tab-via { max-width:120px; }

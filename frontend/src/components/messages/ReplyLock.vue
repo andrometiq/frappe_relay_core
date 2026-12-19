@@ -19,5 +19,5 @@ defineProps({ lock: { type: Object, required: true } })
 .reply-lock[data-provider="WhatsApp"] .reply-lock-icon { color:var(--relay-whatsapp, #1fa855); }
 .reply-lock[data-provider="Telegram"] .reply-lock-icon { color:var(--relay-telegram, #229ed9); }
 .reply-lock[data-provider="Email"] .reply-lock-icon { color:var(--relay-email, #e5484d); }
-@media (max-width:768px) { .reply-lock { padding:6px 12px 0; } }
+@media (max-width:820px) { .reply-lock { padding:6px 12px 0; } }
 </style>

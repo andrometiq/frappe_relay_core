@@ -223,6 +223,44 @@ class InboxRecordTests(unittest.TestCase):
         for call in [call for call in self.fake.get_list.call_args_list if call.args[0] == CHAT]:
             self.assertIn("`direction`='Outgoing'", call.kwargs['filters'][1].get_sql(quote_char='`'))
 
+    def test_multi_level_group_path_and_batch_title_fetching(self):
+        import json as _json
+        self.fake.parse_json = _json.loads
+        self.enterContext(patch('relay_core.business_groups.frappe', self.fake))
+        self.enterContext(patch('relay_core.business_groups.configuration', return_value=['territory', 'customer_group']))
+        path_filters = inbox_records.scope_filters(
+            business_type='Customer',
+            group_path='[{"field": "territory", "value": "India"}, {"field": "customer_group", "value": "Retail"}]',
+        )
+        sql = path_filters[1].get_sql(quote_char='`')
+        self.assertIn("`territory`='India'", sql)
+        self.assertIn("`customer_group`='Retail'", sql)
+        with self.assertRaises(ValueError):
+            inbox_records.scope_filters(business_type='Customer', group='Retail',
+                                        group_path='[{"field": "territory", "value": "India"}]')
+        with self.assertRaises(ValueError):
+            inbox_records.scope_filters(group_path='[{"field": "territory", "value": "India"}]')
+        # Batch title fetch: 2 Customers + 1 Supplier -> 1 get_all per DocType (never N+1 relay_chats.title).
+        self.chats = [chat('RC-1', doctype='Customer', record='C1', title='Old C1'),
+                      chat('RC-2', doctype='Customer', record='C2', title='Old C2'),
+                      chat('RC-3', doctype='Supplier', record='S1', title='Old S1')]
+        get_all_calls = []
+
+        def fake_get_all(doctype, **kwargs):
+            get_all_calls.append((doctype, kwargs.get('filters')))
+            if doctype == 'Customer':
+                return [('C1', 'Live C1'), ('C2', 'Live C2')]
+            if doctype == 'Supplier':
+                return [('S1', 'Live S1')]
+            return []
+
+        self.fake.get_all.side_effect = fake_get_all
+        with patch('relay_core.relay_chats.title', side_effect=AssertionError('N+1 title() must not be called')):
+            rows = inbox_records.items(self.chats)
+        self.assertEqual([row['title'] for row in rows], ['Live C1', 'Live C2', 'Live S1'])
+        title_calls = [dt for dt, _ in get_all_calls if dt in ('Customer', 'Supplier')]
+        self.assertEqual(title_calls, ['Customer', 'Supplier'])
+
 
 if __name__ == '__main__':
     unittest.main()

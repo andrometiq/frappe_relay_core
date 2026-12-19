@@ -46,9 +46,11 @@ def endpoint_contacts(pattern):
     return frappe.qb.from_(endpoints).select(endpoints.relay_contact).where(endpoints.endpoint.like(pattern))
 
 
-def scope_filters(mode='all', channels=None, business_type=None, business_name=None, contacts=None, reply=None, group=None):
+def scope_filters(mode='all', channels=None, business_type=None, business_name=None, contacts=None, reply=None,
+                  group=None, group_path=None):
     """Relay Chat filters for a tab, channels, a business type or record (`none`: chats without one), chosen chats, a
-    reply state (`needed` or `waiting`, as chat_conditions defines them) and a group of the business type's records."""
+    reply state (`needed` or `waiting`, as chat_conditions defines them) and a group or multi-level `group_path` of the
+    business type's records."""
     filters = [[CHAT, 'is_unread', '=', 1]] if mode == 'unread' else [[CHAT, 'is_unread', '=', 0]] if mode == 'read' else []
     if mode == 'unlinked' or business_type == 'none':
         filters.append([CHAT, 'business_doctype', '=', CONTACT])
@@ -65,11 +67,15 @@ def scope_filters(mode='all', channels=None, business_type=None, business_name=N
     condition = reply_condition(reply)
     if condition is not None:
         filters.append(condition)
-    if group is not None:
+    if group is not None and group_path is not None:
+        frappe.throw('Use either group or group_path, not both')
+    has_group = group is not None or (group_path is not None and group_path not in ('', '[]', []))
+    if has_group:
         if not business_type or business_type == 'none':
             frappe.throw('Choose a business type for the group')
         from relay_core.business_groups import group_records
-        filters.append(frappe.qb.DocType(CHAT).business_name.isin(group_records(business_type, group)))
+        records = group_records(business_type, group) if group_path is None else group_records(business_type, group_path=group_path)
+        filters.append(frappe.qb.DocType(CHAT).business_name.isin(records))
     return filters
 
 
@@ -85,7 +91,7 @@ def unlinked_condition():
     return frappe.qb.DocType(CHAT).business_name.isin(people)
 
 
-def search_filters(query):
+def search_filters(query, business_type=None):
     """A record whose title or name has every word, in order, or a chat whose last writer has that number or email."""
     words = query.split()[:MAX_WORDS]
     pattern = '%' + '%'.join(like(word)[1:-1] for word in words) + '%'
@@ -93,13 +99,16 @@ def search_filters(query):
     from relay_core.business_groups import title_field
     chat = frappe.qb.DocType(CHAT)
     titles = (chat.business_doctype == CONTACT) & chat.title.like(pattern)
-    for doctype in sorted(allowed_types()):
-        field = title_field(doctype)
-        if field == 'name':
-            continue
-        record = frappe.qb.DocType(doctype)
-        matches = frappe.qb.from_(record).select(record.name).where(record[field].like(pattern))
-        titles |= (chat.business_doctype == doctype) & chat.business_name.isin(matches)
+    if business_type != 'none':
+        allowed = allowed_types()
+        doctypes = [business_type] if business_type and business_type in allowed else sorted(allowed)
+        for doctype in doctypes:
+            field = title_field(doctype)
+            if field == 'name':
+                continue
+            record = frappe.qb.DocType(doctype)
+            matches = frappe.qb.from_(record).select(record.name).where(record[field].like(pattern))
+            titles |= (chat.business_doctype == doctype) & chat.business_name.isin(matches)
     found = titles | chat.business_name.like(pattern)
     values = search_values(query)
     if 'endpoint' in values:
@@ -126,20 +135,21 @@ def decode_cursor(value):
 
 
 def page(*, query='', mode='all', after=None, since=None, channels=None, business_type=None, business_name=None, contacts=None, limit=PAGE,
-         reply=None, group=None):
+         reply=None, group=None, group_path=None):
     """One page of inbox rows, newest activity first, in one Relay Chat query under its permission query. `limit` is 1 to MAX_PAGE rows."""
     try:
         size = min(max(int(limit), 1), MAX_PAGE)
     except (TypeError, ValueError):
         size = PAGE
-    filters = scope_filters(mode, channels, business_type, business_name, contacts, reply, group)
+    filters = scope_filters(mode, channels, business_type, business_name, contacts, reply, group, group_path)
     if after:
         at, names = decode_cursor(after)
         filters += [[CHAT, 'last_message_at', '<=', at], [CHAT, 'name', 'not in', names]]
     if since:
         filters.append([CHAT, 'last_message_at', '>=', since])
     if query.strip():
-        filters += search_filters(query)
+        search_type = 'none' if mode == 'unlinked' else business_type
+        filters += search_filters(query, business_type=search_type)
     rows = frappe.get_list(CHAT, fields=FIELDS, filters=filters,
                            order_by='last_message_at desc, name desc', limit_page_length=size + 1)
     more = len(rows) > size
@@ -147,9 +157,11 @@ def page(*, query='', mode='all', after=None, since=None, channels=None, busines
     return {'items': items(rows), 'previous': None, 'next': {'after': encode_cursor(rows)} if more else None}
 
 
-def counts(channels=None, business_type=None, business_name=None, reply=None, group=None):
+def counts(channels=None, business_type=None, business_name=None, reply=None, group=None, group_path=None):
     """Row counts for the All, Unread, Read, Unlinked and Assigned to me views and the unread message total, with the same business-link predicate as the queue."""
     scope = dict(reply=reply, group=group)
+    if group_path is not None:
+        scope['group_path'] = group_path
     rows = frappe.get_list(CHAT, filters=scope_filters('all', channels, business_type, business_name, **scope), group_by='business_doctype',
                            fields=['business_doctype', {'COUNT': '*', 'as': 'total'}, {'SUM': 'is_unread', 'as': 'unread'},
                                    {'SUM': 'unread_count', 'as': 'messages'}], order_by='business_doctype')
@@ -161,27 +173,54 @@ def counts(channels=None, business_type=None, business_name=None, reply=None, gr
             'unread_messages': sum(int(row.messages or 0) for row in rows)}
 
 
-def assigned_count(channels=None, business_type=None, business_name=None, reply=None, group=None):
+def assigned_count(channels=None, business_type=None, business_name=None, reply=None, group=None, group_path=None):
     """Rows whose last writer is a chat assigned to the session user, as the Assigned to me view lists them."""
     from relay_core.inbox import chosen_contacts
     contacts = chosen_contacts(assigned='me')
     if not contacts:
         return 0
-    found = frappe.get_list(CHAT, filters=scope_filters('all', channels, business_type, business_name, contacts, reply, group),
+    found = frappe.get_list(CHAT, filters=scope_filters('all', channels, business_type, business_name, contacts, reply, group, group_path),
                             fields=[{'COUNT': '*', 'as': 'total'}])
     return int(found[0].total or 0) if found else 0
 
 
+def record_titles(rows):
+    """Batch-fetch current display titles of business records per DocType (avoiding N+1 `relay_chats.title` queries)."""
+    from relay_core.business_groups import title_field
+    by_doctype = {}
+    for row in rows:
+        if row.business_doctype != CONTACT:
+            by_doctype.setdefault(row.business_doctype, []).append(row.business_name)
+    resolved = {}
+    for doctype, names in by_doctype.items():
+        unique = list(dict.fromkeys(names))
+        field = title_field(doctype)
+        if field == 'name':
+            for name in unique:
+                resolved[(doctype, name)] = name
+            continue
+        fetched = dict(frappe.get_all(doctype, filters={'name': ['in', unique]},
+                                      fields=['name', field], as_list=True, order_by='', limit_page_length=0))
+        for name in unique:
+            value = fetched.get(name)
+            if value:
+                resolved[(doctype, name)] = value
+    return resolved
+
+
 def items(rows):
-    from relay_core.relay_chats import title
     providers = dict(frappe.get_list('Relay Channel', fields=['name', 'channel'], as_list=True, limit_page_length=0))
     chats = contact_rows([row.business_name for row in rows if row.business_doctype == CONTACT])
     channels, directions, tickets = row_channels(rows, providers), last_directions(rows), open_tickets(rows)
+    titles = record_titles(rows)
     from relay_core.endpoint_labels import contact_titles
     renamed = contact_titles({row.business_name: row.title for row in rows if row.business_doctype == CONTACT})
     result = []
     for row in rows:
-        caption = renamed.get(row.business_name) or row.title if row.business_doctype == CONTACT else title((row.business_doctype, row.business_name))
+        if row.business_doctype == CONTACT:
+            caption = renamed.get(row.business_name) or row.title
+        else:
+            caption = titles.get((row.business_doctype, row.business_name)) or row.title or row.business_name
         item = {'id': row.name, 'title': caption, 'display_name': caption, 'channel': row.last_channel,
                 'provider': providers.get(row.last_channel), 'latest_preview': row.last_message_preview or '',
                 'latest_at': row.last_message_at, 'last_message_at': str(row.last_message_at), 'unread': row.unread_count or 0,
@@ -270,7 +309,7 @@ def last_directions(rows):
     names = [row.last_message for row in rows if row.last_message]
     if not names:
         return {}
-    return dict(frappe.get_all('Relay Message', filters={'name': ['in', names]}, fields=['name', 'direction'], as_list=True))
+    return dict(frappe.get_all('Relay Message', filters={'name': ['in', names]}, fields=['name', 'direction'], as_list=True, order_by=''))
 
 
 def open_tickets(rows):

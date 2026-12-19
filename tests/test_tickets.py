@@ -493,18 +493,37 @@ class TicketTests(unittest.TestCase):
                 self.module.directory(**bad)
 
     def test_directory_group_needs_a_business_type_and_keeps_its_tickets(self):
+        from frappe.query_builder.utils import get_query_builder
         self.statuses()
-        self.f.get_list = Mock(return_value=[])
-        self.module.group_tickets = Mock(return_value=['TKT-00003'])
+        qb = get_query_builder('mariadb')
+        ticket = qb.DocType('Relay Ticket')
+        criterion = (ticket.business_doctype == 'Customer') & ticket.business_name.isin(
+            qb.from_('tabCustomer').select('name').where(qb.Field('customer_group') == 'Retail'))
+        where_calls = []
+
+        class FakeQuery:
+            def where(self, cond):
+                where_calls.append(cond)
+                return self
+
+            def run(self, as_dict=True):
+                return []
+
+        self.f.qb = types.SimpleNamespace(DocType=qb.DocType, from_=qb.from_, get_query=Mock(return_value=FakeQuery()))
+        self.module.group_tickets = Mock(return_value=criterion)
         with patch('relay_core.business_inbox.check_type'), patch('relay_core.business_groups.ticket_values', return_value=[]):
             self.module.directory(state='Open', business_type='Customer', group='Retail')
-        self.module.group_tickets.assert_called_once_with('Customer', 'Retail', ['in', ['Open', 'Started']], None, None)
-        self.assertEqual(listed(self.f.get_list.call_args), {'business_doctype': 'Customer', 'ticket_status': ['in', ['Open', 'Started']],
-                                                             'name': ['in', ['TKT-00003']]})
+        self.module.group_tickets.assert_called_once_with('Customer', 'Retail', ['in', ['Open', 'Started']], None, None, group_path=None)
+        self.assertEqual(where_calls, [criterion])
+        self.assertEqual(listed(self.f.qb.get_query.call_args), {'business_doctype': 'Customer', 'ticket_status': ['in', ['Open', 'Started']]})
         self.module.group_tickets = self.group_tickets
         for bad in (dict(group='Retail'), dict(group='Retail', unlinked='1')):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.module.directory(**bad)
+        with patch('relay_core.business_inbox.check_type'):
+            with self.assertRaises(ValueError):
+                self.module.directory(business_type='Customer', group='Retail',
+                                      group_path='[{"field":"customer_group","value":"Retail"}]')
         with patch('relay_core.business_inbox.check_type'), patch('relay_core.business_groups.group_records',
                                                                     side_effect=ValueError('Invalid group or search value')):
             with self.assertRaises(ValueError): self.module.directory(business_type='Customer', group='x' * 141)
@@ -513,17 +532,23 @@ class TicketTests(unittest.TestCase):
         from frappe.query_builder.utils import get_query_builder
         self.f.qb = get_query_builder('mariadb')
         self.f.utils = types.SimpleNamespace(get_datetime=str)
-        records = self.f.qb.from_('tabCustomer').select('name').where(self.f.qb.Field('customer_group') == 'Retail')
-        ran = []
-        with patch('relay_core.business_groups.group_records', return_value=records), \
-                patch.object(type(records), 'run', lambda query, **kwargs: ran.append(query.get_sql(quote_char='`')) or ['TKT-00003'], create=True):
-            self.assertEqual(self.module.group_tickets('Customer', 'Retail', ['in', ['Open', 'Started']],
-                                                       '2026-10-01 00:00:00', '2026-10-08 00:00:00'), ['TKT-00003'])
-            self.module.group_tickets('Customer', 'Retail', 'Closed')
-        self.assertIn("`ticket_status` IN ('Open','Started')", ran[0])
-        self.assertIn("`creation`>='2026-10-01 00:00:00' AND `creation`<'2026-10-08 00:00:00'", ran[0])
-        self.assertIn("`ticket_status`='Closed'", ran[1])
-        self.assertNotIn('`creation`', ran[1])
+        customer = self.f.qb.DocType('Customer')
+        records = self.f.qb.from_(customer).select(customer.name).where(customer.customer_group == 'Retail')
+        with patch('relay_core.business_groups.group_records', return_value=records) as mock_records:
+            cond1 = self.module.group_tickets('Customer', 'Retail', ['in', ['Open', 'Started']],
+                                              '2026-10-01 00:00:00', '2026-10-08 00:00:00')
+            cond2 = self.module.group_tickets('Customer', 'Retail', 'Closed')
+            cond3 = self.module.group_tickets('Customer', group_path=[{'field': 'customer_group', 'value': 'Retail'}])
+        sql1 = cond1.get_sql(quote_char='`')
+        sql2 = cond2.get_sql(quote_char='`')
+        sql3 = cond3.get_sql(quote_char='`')
+        self.assertIn("`business_name` IN (SELECT `name` FROM `tabCustomer` WHERE `customer_group`='Retail')", sql1)
+        self.assertIn("`ticket_status` IN ('Open','Started')", sql1)
+        self.assertIn("`creation`>='2026-10-01 00:00:00' AND `creation`<'2026-10-08 00:00:00'", sql1)
+        self.assertIn("`ticket_status`='Closed'", sql2)
+        self.assertNotIn('`creation`', sql2)
+        self.assertIn("`business_doctype`='Customer'", sql3)
+        self.assertEqual(mock_records.call_args_list[-1].kwargs, {'group_path': [{'field': 'customer_group', 'value': 'Retail'}]})
 
     def test_linked_drafts_recheck_document_and_scope_without_accounting_fields(self):
         self.doc.name = 'TKT-00001'

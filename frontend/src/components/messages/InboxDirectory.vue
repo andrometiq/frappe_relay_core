@@ -15,7 +15,6 @@ import { INBOX_ROWS, useQueueCounts } from '../../composables/useQueueCounts'
 import { useMobileLayout } from '../../composables/useMobileLayout'
 import InboxFilterPanel from './InboxFilterPanel.vue'
 import InboxFolders from './InboxFolders.vue'
-import InboxSidebar from './InboxSidebar.vue'
 import InboxRow from './InboxRow.vue'
 import InboxRowActions from './InboxRowActions.vue'
 import { useChatFolders } from '../../composables/useChatFolders'
@@ -42,16 +41,14 @@ const browseParams = computed(() => filterParams(filters.value, options.value))
 const params = computed(() => ({ ...browseParams.value, ...replyParams(filters.value) }))
 const activeFilters = computed(() => filterChips(filters.value, options.value))
 // Each readable business record is one row; chats that no readable record covers stay contact rows.
-const { counts } = useQueueCounts(medium, computed(() => ({ ...params.value, ...INBOX_ROWS })))
+const { counts, adjustUnread } = useQueueCounts(medium, computed(() => ({ ...params.value, ...INBOX_ROWS })))
 const mode = ref(filters.value.tab), view = ref(filters.value.view || 'all'), folder = ref(''), query = ref(''), rows = ref([]), next = ref(null), loading = ref(false), error = ref('')
 const requestParams = computed(() => listParams(filters.value, options.value, view.value))
-// The sidebar's Numbers pick one WhatsApp number, the same filter as ticking it in the filter panel.
-const numbers = computed(() => channelOptions(capabilities.value, 'WhatsApp'))
-const channelFilter = computed({ get: () => filters.value.channels, set: channels => { filters.value = { ...filters.value, channels } } })
-const viewsOpen = ref(false), folderDialogs = ref(null)
+const folderDialogs = ref(null)
 // Browsing by business type is its own view; every tab lists the chat rows, newest activity first.
 const groupingView = computed(() => mode.value === 'business' && params.value.business_type !== 'none')
 const filtersOpen = ref(false), filterButton = ref(null), mobileFilterButton = ref(null)
+watch(() => [props.selected, props.businessName], () => { filtersOpen.value = false })
 watch(mode, value => { if (value !== 'business') filters.value = { ...filters.value, tab: value } })
 // Picking a view or folder leaves the record browser for the chat list.
 watch([view, folder], ([value]) => {
@@ -73,6 +70,54 @@ readRouteFilters()
 onMounted(() => globalThis.addEventListener?.('hashchange', readRouteFilters))
 onBeforeUnmount(() => globalThis.removeEventListener?.('hashchange', readRouteFilters))
 function browse() { mode.value = 'business' }
+// Calm 3-pane single-list quick view switcher: Groups | Unread | Mine | Unlinked (plus All/Read tabs)
+const activeQuickView = computed(() => {
+  if (groupingView.value) return 'groups'
+  if (view.value === 'mine') return 'mine'
+  if (view.value === 'unlinked') return 'unlinked'
+  if (mode.value === 'unread' && view.value === 'all' && !folder.value) return 'unread'
+  return 'all'
+})
+function pickQuickView(target) {
+  if (target === 'groups') {
+    folder.value = ''
+    if (view.value === 'unlinked') view.value = 'all'
+    if (filters.value.businessType === 'none') filters.value = withoutFilter(filters.value, 'business')
+    mode.value = 'business'
+    return
+  }
+  if (target === 'unread') {
+    folder.value = ''
+    view.value = 'all'
+    mode.value = 'unread'
+    return
+  }
+  if (target === 'mine') {
+    folder.value = ''
+    if (view.value !== 'mine' || mode.value === 'business') mode.value = 'all'
+    view.value = 'mine'
+    return
+  }
+  if (target === 'unlinked') {
+    folder.value = ''
+    if (view.value !== 'unlinked' || mode.value === 'business') mode.value = 'all'
+    view.value = 'unlinked'
+    return
+  }
+  folder.value = ''
+  view.value = 'all'
+  mode.value = 'all'
+}
+function selectFolder(name) {
+  folder.value = name || ''
+  if (name) { view.value = 'all'; if (mode.value === 'business') mode.value = 'all' }
+}
+function selectView(name) {
+  folder.value = ''
+  view.value = name
+  if (mode.value === 'business') mode.value = 'all'
+}
+const badgeCount = computed(() => activeFilters.value.length + (folder.value ? 1 : 0) + (view.value === 'starred' ? 1 : 0))
 let generation = 0, searchTimer
 function directoryPage(cursor) {
   return coreApi('inbox.directory', { rows: 'business', mode: mode.value, query: query.value, medium: medium.value === 'all' ? undefined : medium.value,
@@ -135,7 +180,7 @@ function watchHidden() {
     if (shown && hidden) node.scrollTop = lastTop
     hidden = !shown
   })
-  resizes.observe(rowList.value)
+  if (rowList.value) resizes.observe(rowList.value)
 }
 onBeforeUnmount(() => resizes?.disconnect())
 const { folders, changes, moved } = useChatFolders()
@@ -147,9 +192,7 @@ watch(moved, value => {
 watch(changes, () => { if (folder.value) load() })
 watch(folders, list => { if (folder.value && !list.some(item => item.name === folder.value)) folder.value = '' })
 // A chat with no saved name shows its number; the number is the Frappe Contact name for such chats.
-const listTitle = computed(() => folder.value ? folderLabel(folders.value, folder.value) || 'Folder' : VIEWS.find(([value]) => value === view.value)?.[1] || 'All chats')
-const channelCount = computed(() => (capabilities.value.inbox_channels || []).length)
-const subtitle = computed(() => channelCount.value ? `${channelCount.value} ${channelCount.value === 1 ? 'channel' : 'channels'}` : '')
+const listTitle = computed(() => folder.value ? folderLabel(folders.value, folder.value) || 'Folder' : groupingView.value ? 'Groups' : VIEWS.find(([value]) => value === view.value)?.[1] || 'Inbox')
 const isOpen = row => row.kind === 'business' ? props.businessType === row.doctype && props.businessName === row.record : props.selected === row.name
 const rowActions = ref()
 function openRowMenu(event, row) {
@@ -174,7 +217,18 @@ function openRow(row) {
 const canLink = row => canLinkRow(row, capabilities.value.manage)
 const linkRow = row => rowActions.value.link(row)
 const openActions = (event, target, row) => rowActions.value.open(event, target, row)
-function rowChanged(row, values) { Object.assign(row, values) }
+function rowChanged(row, values) {
+  if ('unread' in values) {
+    const wasUnread = Number(row.unread || 0) > 0
+    const nextUnread = Number(values.unread || 0) > 0
+    if (wasUnread !== nextUnread) adjustUnread?.(nextUnread ? 1 : -1)
+    if (!nextUnread && Array.isArray(row.threads)) row.threads = row.threads.map(thread => ({ ...thread, unread: false }))
+  }
+  Object.assign(row, values)
+  if (mode.value === 'unread' && 'unread' in values && !Number(values.unread || 0)) {
+    rows.value = rows.value.filter(item => item !== row)
+  }
+}
 // Rows near the top slide to their new place after a live change; a scroll or a page load animates nothing.
 function slideRows(change) {
   const node = rowList.value
@@ -209,50 +263,115 @@ async function refreshFirstPage(kinds) {
     else live.hold(kinds)
   } catch { if (ticket === generation) return load() }
 }
+// Local read mutations update the affected row and unread badge optimistically without refetching the directory.
+function applyOwnReads(ownReads = []) {
+  let delta = 0, needLoad = false
+  for (const event of ownReads) {
+    const method = event?.method, values = event?.values || {}, result = event?.result || {}
+    const doctype = values.doctype || values.business_doctype || ''
+    const record = values.name || values.business_name || ''
+    const contact = values.contact || ''
+    const match = row => doctype && record
+      ? row.kind === 'business' && row.doctype === doctype && row.record === record
+      : contact && row.kind !== 'business' && (row.name === contact || row.contact === contact)
+    const row = rows.value.find(match)
+    const wasUnread = Number(row?.unread || 0) > 0
+    if (method === 'message_reads.mark_chat') {
+      const nextUnread = Number(result.unread ?? (values.read ? 0 : 1))
+      if (row) {
+        row.unread = nextUnread
+        if (nextUnread === 0 && Array.isArray(row.threads)) row.threads = row.threads.map(thread => ({ ...thread, unread: false }))
+        if (mode.value === 'unread' && nextUnread === 0) rows.value = rows.value.filter(item => item !== row)
+      } else if (mode.value === 'unread' && nextUnread > 0) {
+        needLoad = true
+      }
+      if (wasUnread && nextUnread === 0) delta -= 1
+      else if (!wasUnread && nextUnread > 0) delta += 1
+    } else if (row) {
+      const unreadThreads = Array.isArray(row.threads) ? row.threads.filter(thread => thread.unread) : []
+      if (unreadThreads.length <= 1) {
+        row.unread = 0
+        if (Array.isArray(row.threads)) row.threads = row.threads.map(thread => ({ ...thread, unread: false }))
+        if (mode.value === 'unread') rows.value = rows.value.filter(item => item !== row)
+        if (wasUnread) delta -= 1
+      }
+    }
+  }
+  if (delta) adjustUnread?.(delta)
+  if (needLoad) return load()
+}
 // Receipts change no row; new messages alone fetch only the changed rows.
-function refresh({ kinds } = {}) {
+function refresh({ kinds, ownReads } = {}) {
   const kind = listRefresh(kinds)
   if (groupingView.value || kind === 'none') return
+  if (kind === 'own_reads') return applyOwnReads(ownReads)
+  if (ownReads?.length) applyOwnReads(ownReads)
   if (kind === 'reload') return load()
   return kind === 'loaded' && !kinds.has('reads') && !kinds.has('chats') ? refreshChanged(kinds) : refreshFirstPage(kinds)
 }
 const live = heldRefresh(() => loading.value, refresh)
-useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads', 'chats', 'permissions', 'contacts'], live.refresh)
+useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads', 'chats', 'own_reads', 'permissions', 'contacts'], live.refresh)
 </script>
 <template>
-  <InboxSidebar v-model:view="view" v-model:folder="folder" v-model:channels="channelFilter" v-model:query="query" v-model:open="viewsOpen" :counts="counts" :folders="folders"
-    :numbers="numbers" :can-folders="!!capabilities.folders" :subtitle="subtitle" @start="emit('start')" @edit-folder="folderDialogs?.openEditor($event)" @delete-folder="folderDialogs?.confirmRemove($event)" />
   <InboxFolders v-if="capabilities.folders" ref="folderDialogs" v-model="folder" />
   <div class="inbox-list">
-    <header class="inbox-list-head">
-      <h2>{{ listTitle }}</h2>
-      <span ref="filterButton" class="inbox-filter-trigger"><Button icon="filter" variant="ghost" :aria-pressed="activeFilters.length > 0 || mode === 'business'" :aria-expanded="filtersOpen" aria-label="Filter chats" title="Filter chats" @click="filtersOpen = !filtersOpen" /><span v-if="activeFilters.length" class="inbox-filter-count" aria-hidden="true">{{ activeFilters.length }}</span></span>
-      <Button variant="solid" icon-left="plus" label="New" aria-label="New chat" title="New chat" @click="emit('start')" />
-    </header>
-    <Teleport v-if="isMobile && !selected && !businessName" to="#relay-header-actions" defer>
-      <span ref="mobileFilterButton" class="inbox-filter-trigger"><Button icon="filter" variant="ghost" class="relay-header-icon hit-zone" :aria-pressed="activeFilters.length > 0 || mode === 'business'" :aria-expanded="filtersOpen" aria-label="Filter chats" title="Filter chats" @click="filtersOpen = !filtersOpen" /><span v-if="activeFilters.length" class="inbox-filter-count" aria-hidden="true">{{ activeFilters.length }}</span></span>
-      <Button icon="plus" variant="ghost" class="relay-header-icon relay-header-new hit-zone" aria-label="New chat" title="New chat" @click="emit('start')" />
-    </Teleport>
-    <form v-if="isMobile && !groupingView" class="directory-search inbox-filters" role="search" @submit.prevent="load()">
-      <TextInput v-model="query" type="search" aria-label="Search chats" placeholder="Search chats, contacts" maxlength="80"><template #prefix><FeatherIcon name="search" :size="16" /></template></TextInput>
-    </form>
-    <nav class="inbox-tabs" aria-label="Inbox queues">
-      <button v-if="isMobile" type="button" class="inbox-view-picker hit-zone" aria-haspopup="dialog" :aria-expanded="viewsOpen" @click="viewsOpen = true">
-        <span>{{ listTitle }}</span><FeatherIcon name="chevron-down" :size="14" /></button>
-      <button v-for="[value, label, hint] in TABS" :key="value" type="button" class="inbox-tab hit-zone" :title="hint" :aria-pressed="mode === value" @click="mode = value">{{ label }}</button>
-    </nav>
-    <div v-if="activeFilters.length" class="inbox-filter-chips" role="group" aria-label="Active filters">
+    <div class="inbox-list-top">
+      <header class="inbox-list-head">
+        <h2>{{ listTitle }}</h2>
+        <span ref="filterButton" class="inbox-filter-trigger">
+          <Button icon="filter" variant="ghost" :aria-pressed="badgeCount > 0" :aria-expanded="filtersOpen" aria-label="Filter chats, folders and numbers" title="Filter chats, folders and numbers" @click="filtersOpen = !filtersOpen" />
+          <span v-if="badgeCount" class="inbox-filter-count" aria-hidden="true">{{ badgeCount }}</span>
+        </span>
+        <Button variant="solid" icon-left="plus" label="New" aria-label="New chat" title="New chat" @click="emit('start')" />
+      </header>
+      <Teleport v-if="isMobile && !selected && !businessName" to="#relay-header-actions" defer>
+        <span ref="mobileFilterButton" class="inbox-filter-trigger">
+          <Button icon="filter" variant="ghost" class="relay-header-icon hit-zone" :aria-pressed="badgeCount > 0" :aria-expanded="filtersOpen" aria-label="Filter chats" title="Filter chats" @click="filtersOpen = !filtersOpen" />
+          <span v-if="badgeCount" class="inbox-filter-count" aria-hidden="true">{{ badgeCount }}</span>
+        </span>
+        <Button icon="plus" variant="ghost" class="relay-header-icon relay-header-new hit-zone" aria-label="New chat" title="New chat" @click="emit('start')" />
+      </Teleport>
+
+      <form v-if="!groupingView" class="inbox-search inbox-filters" role="search" @submit.prevent="load()">
+        <TextInput v-model="query" type="search" aria-label="Search mobile, email, record or group" placeholder="Search mobile, email, record or group…" maxlength="80">
+          <template #prefix><FeatherIcon name="search" :size="14" /></template>
+          <template v-if="!isMobile && !query" #suffix><kbd aria-hidden="true">⌘K</kbd></template>
+        </TextInput>
+      </form>
+
+      <nav class="inbox-view-pills" aria-label="Inbox views">
+        <button type="button" class="inbox-view-pill hit-zone" :class="{ active: activeQuickView === 'all' }" :aria-pressed="activeQuickView === 'all'" @click="pickQuickView('all')">All</button>
+        <button type="button" class="inbox-view-pill hit-zone" :class="{ active: activeQuickView === 'groups' }" :aria-pressed="activeQuickView === 'groups'" @click="pickQuickView('groups')">Groups</button>
+        <button type="button" class="inbox-view-pill hit-zone" :class="{ active: activeQuickView === 'unread' }" :aria-pressed="activeQuickView === 'unread'" @click="pickQuickView('unread')">Unread<span v-if="counts.unread" class="pill-count">{{ counts.unread > 99 ? '99+' : counts.unread }}</span></button>
+        <button type="button" class="inbox-view-pill hit-zone" :class="{ active: activeQuickView === 'mine' }" :aria-pressed="activeQuickView === 'mine'" @click="pickQuickView('mine')">Mine<span v-if="counts.mine" class="pill-count">{{ counts.mine > 99 ? '99+' : counts.mine }}</span></button>
+        <button type="button" class="inbox-view-pill hit-zone" :class="{ active: activeQuickView === 'unlinked' }" :aria-pressed="activeQuickView === 'unlinked'" @click="pickQuickView('unlinked')">Unlinked</button>
+      </nav>
+
+      <nav v-if="!groupingView && (view === 'mine' || view === 'unlinked' || view === 'starred' || folder)" class="inbox-subtabs" aria-label="Inbox queues">
+        <button v-for="[value, label, hint] in TABS" :key="value" type="button" class="inbox-tab hit-zone" :title="hint" :aria-pressed="mode === value" @click="mode = value">{{ label }}</button>
+      </nav>
+    </div>
+
+    <div v-if="activeFilters.length || folder || view === 'starred'" class="inbox-filter-chips" role="group" aria-label="Active filters">
+      <span v-if="folder" class="inbox-filter-chip">{{ folderLabel(folders, folder) || 'Folder' }}<button type="button" aria-label="Clear folder filter" @click="selectFolder('')"><FeatherIcon name="x" :size="12" /></button></span>
+      <span v-if="view === 'starred'" class="inbox-filter-chip">Starred<button type="button" aria-label="Clear starred filter" @click="selectView('all')"><FeatherIcon name="x" :size="12" /></button></span>
       <span v-for="item in activeFilters" :key="item.key" class="inbox-filter-chip">{{ item.label }}<button type="button" :aria-label="'Remove filter ' + item.label" @click="filters = withoutFilter(filters, item.key)"><FeatherIcon name="x" :size="12" /></button></span>
     </div>
-    <InboxFilterPanel v-model="filters" v-model:open="filtersOpen" v-model:medium="medium" :mediums="manyMediums ? chips : []" :anchor="isMobile ? mobileFilterButton : filterButton" :options="options" @browse="browse" />
+
+    <InboxFilterPanel v-model="filters" v-model:open="filtersOpen" v-model:medium="medium" :mediums="manyMediums ? chips : []"
+      :anchor="isMobile ? mobileFilterButton : filterButton" :options="options" :folders="folders" :active-folder="folder"
+      :can-folders="!!capabilities.folders" :active-view="view"
+      @browse="browse" @select-folder="selectFolder" @select-view="selectView"
+      @edit-folder="folderDialogs?.openEditor($event)" @delete-folder="folderDialogs?.confirmRemove($event)" />
+
     <BusinessDirectory v-if="groupingView" :filters="{ ...browseParams, medium: medium === 'all' ? undefined : medium }" :selected="businessName" :selected-doctype="businessType" :busy="busy" @navigate="emit('navigate')" @select="(doctype, record) => emit('business', doctype, record)" @chat="name => emit('select', name)" />
     <template v-else>
-      <div v-if="error" class="px-4 py-3"><ErrorMessage :message="error" /><Button label="Retry" @click="load()" /></div>
+      <div v-if="error" class="px-3 py-3"><ErrorMessage :message="error" /><Button label="Retry" class="mt-2" @click="load()" /></div>
       <div ref="rowList" class="directory-rows" :aria-busy="loading" @scroll.passive="onScroll">
         <InboxRow v-for="row in rows" :key="row.name" :row="row" :pressed="isOpen(row)" :busy="busy" :many-numbers="manyNumbers" :capabilities="capabilities" :folders="folders" :can-link="canLink(row)"
             @open="openRow" @menu="openRowMenu" @press="pressStart" @release="pressEnd" @link="linkRow" @actions="openActions" />
         <LoadingRows v-if="loading && !rows.length" label="Loading chats…" />
-        <WorkspaceState v-if="!loading && !rows.length && !error" compact :icon="mode === 'unread' ? 'check' : 'message-square'" :title="query || activeFilters.length ? 'No chats found' : folder ? 'No chats in this folder' : view === 'unlinked' ? 'Every chat is linked' : view === 'mine' ? 'No chats assigned to you' : view === 'starred' ? 'No starred chats' : mode === 'unread' ? 'You’re all caught up' : 'No chats yet'" :description="query ? 'Try a different name or number.' : activeFilters.length ? 'No chat matches these filters.' : folder ? 'Chats you move to this folder show here.' : view === 'starred' ? 'Star a chat from its menu to keep it here.' : mode === 'all' && view === 'all' ? 'Press New to message a contact.' : ''"><Button v-if="query" label="Clear search" @click="query = ''" /><Button v-else-if="activeFilters.length" label="Clear filters" @click="filters = withoutFilters(filters)" /><Button v-else-if="mode === 'all' && view === 'all' && !folder" label="New chat" variant="solid" @click="emit('start')" /></WorkspaceState>
+        <WorkspaceState v-if="!loading && !rows.length && !error" compact :icon="mode === 'unread' ? 'check' : 'message-square'" :title="query || activeFilters.length ? 'No chats found' : folder ? 'No chats in this folder' : view === 'unlinked' ? 'Every chat is linked' : view === 'mine' ? 'No chats assigned to you' : view === 'starred' ? 'No starred chats' : mode === 'unread' ? 'You’re all caught up' : 'No chats yet'" :description="query ? 'Try a different mobile, email, record or group.' : activeFilters.length ? 'No chat matches these filters.' : folder ? 'Chats you move to this folder show here.' : view === 'starred' ? 'Star a chat from its menu to keep it here.' : mode === 'all' && view === 'all' ? 'Press New to message a contact.' : ''"><Button v-if="query" label="Clear search" @click="query = ''" /><Button v-else-if="activeFilters.length" label="Clear filters" @click="filters = withoutFilters(filters)" /><Button v-else-if="mode === 'all' && view === 'all' && !folder" label="New chat" variant="solid" @click="emit('start')" /></WorkspaceState>
         <div v-if="next" ref="more" class="directory-load-more" aria-hidden="true" />
       </div>
       <InboxRowActions ref="rowActions" @changed="rowChanged" @error="message => error = message" />
@@ -261,31 +380,39 @@ useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads',
 </template>
 
 <style scoped>
-.inbox-list { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; }
-.inbox-list-head { display:flex; flex:none; align-items:center; gap:8px; height:52px; padding:0 14px; border-bottom:1px solid var(--relay-stroke); }
+.inbox-list { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; background:var(--relay-panel); }
+.inbox-list-top { display:flex; flex:none; flex-direction:column; gap:8px; padding:10px 12px; border-bottom:1px solid var(--relay-stroke); background:var(--relay-panel); }
+.inbox-list-head { display:flex; flex:none; align-items:center; gap:6px; height:32px; }
 .inbox-list-head h2 { flex:1; min-width:0; overflow:hidden; color:var(--relay-ink); font-size:15px; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
 .inbox-list-head .relay-button--ghost { width:30px; min-width:30px; min-height:30px; height:30px; padding:0; color:var(--relay-ink-3); }
-.inbox-list-head .relay-button--solid { min-height:30px; height:30px; padding:0 10px; }
-.inbox-tabs { display:flex; flex:none; align-items:center; gap:4px; padding:8px 12px; border-bottom:1px solid var(--relay-stroke); }
-.inbox-tab { height:24px; padding:0 10px; border-radius:999px; color:var(--relay-ink-3); font-size:12.5px; font-weight:500; white-space:nowrap; }
+.inbox-list-head .relay-button--solid { min-height:28px; height:28px; padding:0 10px; font-size:12px; }
+.inbox-search :deep(.relay-input-shell) { min-height:34px; height:34px; border-color:var(--relay-stroke); border-radius:8px; background:var(--relay-layer); }
+.inbox-search :deep(.relay-input) { min-height:32px; font-size:12.5px; }
+.inbox-view-pills { display:flex; align-items:center; gap:2px; padding:2px; border-radius:8px; background:var(--relay-layer-strong); }
+.inbox-view-pill { flex:1; display:inline-flex; align-items:center; justify-content:center; gap:3px; height:26px; padding:0 5px; border-radius:6px; color:var(--relay-ink-3); font-size:11.5px; font-weight:500; white-space:nowrap; transition:background-color 120ms ease, color 120ms ease; }
+.inbox-view-pill:hover { color:var(--relay-ink); }
+.inbox-view-pill.active { background:var(--relay-layer); color:var(--relay-ink); font-weight:600; box-shadow:0 1px 2px rgba(15, 23, 42, .06); }
+.inbox-view-pill:focus-visible { outline:2px solid var(--relay-accent); outline-offset:-2px; }
+.pill-count { display:inline-flex; align-items:center; justify-content:center; min-width:15px; height:15px; padding:0 4px; border-radius:999px; background:var(--relay-accent-soft); color:var(--relay-accent-text); font-size:10px; font-weight:600; }
+.inbox-subtabs { display:flex; flex:none; align-items:center; gap:4px; }
+.inbox-tab { height:22px; padding:0 9px; border-radius:999px; color:var(--relay-ink-3); font-size:11.5px; font-weight:500; white-space:nowrap; }
 .inbox-tab:hover { color:var(--relay-ink); background:var(--relay-hover); }
 .inbox-tab[aria-pressed=true] { background:var(--relay-ink); color:var(--relay-layer); }
-.inbox-tab:focus-visible, .inbox-view-picker:focus-visible { outline:2px solid var(--relay-accent); outline-offset:1px; }
-.inbox-view-picker { display:inline-flex; align-items:center; gap:4px; min-width:0; max-width:46%; height:24px; margin-right:auto; padding:0 2px; color:var(--relay-ink); font-size:14px; font-weight:600; }
-.inbox-view-picker > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.inbox-tab:focus-visible { outline:2px solid var(--relay-accent); outline-offset:1px; }
 .inbox-filter-trigger { position:relative; display:inline-flex; }
-.inbox-filter-count { position:absolute; top:-3px; right:-3px; min-width:16px; height:16px; padding:0 4px; border-radius:8px; background:var(--relay-accent); color:var(--relay-accent-ink); font-size:10.5px; font-weight:600; line-height:16px; text-align:center; pointer-events:none; }
-/* One fixed row height: a row never grows; longer text is cut with an ellipsis. The browser skips off-screen rows. */
-.directory-rows { --row-height:87px; flex:1; min-height:0; overflow:auto; }
-@media (max-width:768px) {
+.inbox-filter-count { position:absolute; top:-3px; right:-3px; min-width:15px; height:15px; padding:0 4px; border-radius:8px; background:var(--relay-accent); color:var(--relay-accent-ink); font-size:10px; font-weight:600; line-height:15px; text-align:center; pointer-events:none; }
+/* Clean 74px fixed-height row: never grows, zero clipping, browser skips off-screen rows. */
+.directory-rows { --row-height:74px; flex:1; min-height:0; overflow:auto; }
+@media (max-width:820px) {
   .inbox-list-head { display:none; }
-  .inbox-tabs { gap:2px; padding:6px 12px 8px; border-bottom:0; }
-  .inbox-tab { height:26px; }
-  /* 75px a row: 8px padding, name, preview and a 16px line of marks. */
-  .directory-rows { --row-height:75px; }
+  .inbox-list-top { padding:8px 12px; gap:8px; }
+  .inbox-view-pills { gap:4px; overflow-x:auto; scrollbar-width:none; }
+  .inbox-view-pills::-webkit-scrollbar { display:none; }
+  .inbox-view-pill { flex:1 0 auto; height:32px; padding:0 8px; font-size:11.5px; }
+  .directory-rows { --row-height:74px; }
 }
-.inbox-filter-chips { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px 0; }
-.inbox-filter-chip { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-height:22px; padding:0 4px 0 9px; border-radius:11px; background:var(--relay-accent-soft); color:var(--relay-accent-text); font-size:12px; overflow-wrap:anywhere; }
-.inbox-filter-chip button { display:grid; place-items:center; width:20px; height:20px; border-radius:10px; }
+.inbox-filter-chips { display:flex; flex-wrap:wrap; gap:5px; padding:7px 12px; border-bottom:1px solid var(--relay-stroke); background:var(--relay-panel); }
+.inbox-filter-chip { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-height:22px; padding:0 4px 0 8px; border-radius:999px; background:var(--relay-accent-soft); color:var(--relay-accent-text); font-size:11.5px; font-weight:500; overflow-wrap:anywhere; }
+.inbox-filter-chip button { display:grid; place-items:center; width:18px; height:18px; border-radius:9px; }
 .inbox-filter-chip button:hover { background:var(--relay-select); }
 </style>

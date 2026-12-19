@@ -1,9 +1,10 @@
 import { useLoadMore } from '../src/composables/useLoadMore.js'
 import { useDebouncedSearch } from '../src/composables/useDebouncedSearch.js'
+import { useMobileLayout } from '../src/composables/useMobileLayout.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { computed, effectScope, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, ref, watch } from 'vue'
 import { closeRoute, openRoute } from '../src/useViewRoute.js'
 import { browser } from './browserHistory.js'
 import { hasManyNumbers, numberName, whatsappNumbers } from '../src/services/whatsappNumbers.js'
@@ -20,7 +21,7 @@ async function component(t, file, values, bindings) {
   const source = await readFile(new URL('../src/components/' + file, import.meta.url), 'utf8')
   const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import[\s\S]*?from .*\n/gm, '')
   const mounted = [], scope = effectScope()
-  const globals = { useLoadMore, useDebouncedSearch, computed, ref, watch, openRoute, closeRoute, onMounted: callback => mounted.push(callback), onBeforeUnmount() {},
+  const globals = { useLoadMore, useDebouncedSearch, useMobileLayout, computed, nextTick, ref, watch, openRoute, closeRoute, onMounted: callback => mounted.push(callback), onBeforeUnmount() {},
     useRealtimeRefresh() {}, ...values }
   const make = new Function(...Object.keys(globals), `${script}\nreturn { ${bindings.join(', ')} };`)
   const state = scope.run(() => make(...Object.values(globals)))

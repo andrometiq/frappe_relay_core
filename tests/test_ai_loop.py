@@ -295,10 +295,12 @@ class SkillToolTests(unittest.TestCase):
 class ProviderGuardTests(LoopCase):
     def test_only_allowed_auth_types_reach_a_provider(self):
         self.account.auth_type = 'API Key'
-        for setting in (None, '', 'ChatGPT Login'):
+        for setting in (None, ''):
             self.f.db.get_single_value.return_value = setting
-            with self.assertRaisesRegex(ValueError, 'auth type is not allowed'):
-                self.adapter.route('MODEL-1')
+            self.assertEqual(self.adapter.route('MODEL-1')[0], self.account)
+        self.f.db.get_single_value.return_value = 'ChatGPT Login'
+        with self.assertRaisesRegex(ValueError, 'auth type is not allowed'):
+            self.adapter.route('MODEL-1')
         self.f.db.get_single_value.return_value = 'ChatGPT Login\nAPI Key'
         self.assertEqual(self.adapter.route('MODEL-1')[0], self.account)
 

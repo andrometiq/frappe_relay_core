@@ -44,7 +44,7 @@ class BusinessContactTests(unittest.TestCase):
         for row in rows:
             row.name = row.full_name
         held = Mock(return_value={'Shared'})
-        with patch.object(business_inbox, 'check_type'), patch.object(business_inbox, 'business_document'), \
+        with patch.object(business_inbox, 'check_type'), patch.object(business_inbox, 'require_business_access'), \
                 patch.object(business_inbox, '_linked_contacts', return_value=rows), \
                 patch('relay_core.contacts.contact_emails', return_value={}), \
                 patch('relay_core.identity.phone_number', side_effect=lambda value: '91' + value), \

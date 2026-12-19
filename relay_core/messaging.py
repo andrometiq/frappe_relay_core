@@ -352,6 +352,17 @@ def send(message, kind, data, request_key, quote=1, channels=None, via=None):
     return dict(results[0], send_group=group, sends=results)
 
 
+@frappe.whitelist(methods=['POST'])
+def send_media(message, kind, request_key, caption='', filename=None, content_base64=None, quote=1, channels=None, via=None):
+    """Upload media via multipart FormData (`file`) or JSON (`content_base64`) and send it in one request."""
+    if kind not in MEDIA_SENDS:
+        frappe.throw('Choose a supported media kind: photo, video, audio, voice or document')
+    from relay_core import attachments
+    uploaded = attachments.upload(message, filename=filename, content_base64=content_base64)
+    return send(message, kind, {'attachment': uploaded['name'], 'caption': caption or ''},
+                request_key, quote=quote, channels=channels, via=via)
+
+
 def channel_sources(message, kind, names, request_key):
     """(request key, source message) for each extra enabled channel of the same person.
 

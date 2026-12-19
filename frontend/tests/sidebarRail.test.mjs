@@ -11,8 +11,9 @@ const page = name => ({ name, label: name })
 const names = groups => groups.map(group => [group.name, group.pages.map(item => item.name)])
 
 test('the desktop rail is 56px of icons and every item has a tooltip and a spoken name', () => {
+  assert.match(css, /--relay-rail-w:\s*56px;/)
   assert.match(css, /\.v1-shell\.relay-shell\{grid-template-columns:56px auto minmax\(0,1fr\)/)
-  assert.match(block(rail, '  .v1-shell.relay-shell>.relay-rail'), /width:56px/)
+  assert.match(css, /\.v1-shell\.relay-shell\s*>\s*\.relay-rail\s*\{[^}]*width:\s*(?:56px|var\(--relay-rail-w\))/)
   assert.equal((app.match(/:title="group\.name"/g) || []).length, 2)
   assert.equal((app.match(/:aria-label="group\.name"/g) || []).length, 2)
 })
@@ -65,7 +66,7 @@ test('the shell keeps no dead brand styles, the inbox sidebar is called Inbox an
   assert.match(sidebar, /<PageSidebar [^>]*title="Inbox"/)
   const inbox = readFileSync(new URL('../src/components/messages/InboxDirectory.vue', import.meta.url), 'utf8')
   assert.match(inbox, /<h2>\{\{ listTitle \}\}<\/h2>/, 'The list is headed by the open view, such as All chats')
-  assert.match(block(rail, '  .relay-dialog.profile-dialog'), /width:min\(560px,100%\)/)
+  assert.match(css, /\.relay-dialog\.profile-dialog\s*\{\s*width:\s*min\(560px,\s*100%\)/)
 })
 
 test('desktop pages head themselves: no shell top bar, live updates are a dot on the logo and the bell sits in the rail', () => {

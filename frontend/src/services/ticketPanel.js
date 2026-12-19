@@ -65,3 +65,44 @@ export function ticketAiReplyStore(api) {
   }
   return { availability, error, check }
 }
+
+const CHANNELS = {
+  WhatsApp: { provider: 'WhatsApp', label: 'Reply via WhatsApp', badge: 'WhatsApp', icon: 'message-circle', tone: 'wa' },
+  Email: { provider: 'Email', label: 'Reply via Email', badge: 'Email', icon: 'mail', tone: 'email' },
+  Telegram: { provider: 'Telegram', label: 'Reply via Telegram', badge: 'Telegram', icon: 'send', tone: 'tg' },
+}
+
+function normalizeProvider(value) {
+  const text = String(value || '').trim().toLowerCase()
+  if (!text) return ''
+  if (text.includes('whatsapp') || text === 'wa') return 'WhatsApp'
+  if (text.includes('email') || text.includes('mail') || text.includes('smtp') || text.includes('imap')) return 'Email'
+  if (text.includes('telegram') || text === 'tg') return 'Telegram'
+  return ''
+}
+
+// Detect the ticket's channel from ticket_responses.options first, then message or ticket metadata.
+export function ticketChannel(ticket, chatOptions = null) {
+  const explicit = normalizeProvider(chatOptions?.provider || ticket?.channel_provider || ticket?.provider || ticket?.channel)
+  if (explicit) return CHANNELS[explicit]
+  const messages = Array.isArray(ticket?.messages) ? ticket.messages : []
+  for (const row of messages) {
+    const detected = normalizeProvider(row?.provider || row?.channel_provider || row?.channel)
+    if (detected) return CHANNELS[detected]
+  }
+  return { provider: '', label: 'Reply to customer', badge: '', icon: 'message-circle', tone: 'default' }
+}
+
+// Format configured group values or group_path into a compact breadcrumb such as "Tamil Nadu › Tiruppur".
+export function ticketGroupBreadcrumb(ticket, groupFields = []) {
+  if (!ticket) return ''
+  if (Array.isArray(ticket.group_path) && ticket.group_path.length) {
+    return ticket.group_path.filter(Boolean).join(' › ')
+  }
+  const values = ticket.group_values
+  if (!values || typeof values !== 'object') return ''
+  const ordered = groupFields.length
+    ? groupFields.map(field => values[field.fieldname]).filter(Boolean)
+    : Object.values(values).filter(Boolean)
+  return ordered.join(' › ')
+}

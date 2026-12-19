@@ -27,7 +27,7 @@ const rows = computed(() => props.messages.types.flatMap(type => [
         <tr v-for="row in rows" :key="row.key" :class="'dashboard-row--' + row.level">
           <td class="dashboard-name" :title="row.label">{{ row.label }}</td>
           <td v-for="link in row.links" :key="link.key" :data-label="link.label">
-            <a :href="link.route" :aria-label="`${link.label} in ${row.label}: ${row.counts[link.key]}`">{{ row.counts[link.key] }}</a>
+            <a :href="link.route" class="hit-zone" :aria-label="`${link.label} in ${row.label}: ${row.counts[link.key]}`">{{ row.counts[link.key] }}</a>
           </td>
         </tr>
       </tbody>
@@ -60,6 +60,7 @@ const rows = computed(() => props.messages.types.flatMap(type => [
 .dashboard-name { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dashboard-row--type .dashboard-name { color: var(--ink-gray-9); font-weight: 600; }
 .dashboard-row--group .dashboard-name { padding-left: 24px; color: var(--ink-gray-7); }
+.dashboard-table a { display: inline-flex; align-items: center; }
 .dashboard-table a, .dashboard-chat { border-radius: 4px; color: var(--ink-gray-9); }
 .dashboard-table a:hover { text-decoration: underline; }
 .dashboard-messages ul { display: flex; flex-direction: column; gap: 2px; }
@@ -73,12 +74,14 @@ const rows = computed(() => props.messages.types.flatMap(type => [
 :is(.dashboard-tile, .dashboard-table a, .dashboard-chat):focus-visible { outline: 2px solid var(--relay-accent); outline-offset: 2px; }
 @media (max-width: 900px) {
   .dashboard-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard-tile span { white-space: normal; line-height: 1.25; }
   .dashboard-table thead { display: none; }
   .dashboard-table, .dashboard-table tbody { display: block; }
-  .dashboard-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 10px 0; border-bottom: 1px solid var(--outline-gray-2); }
-  .dashboard-table td { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; border: 0; }
+  .dashboard-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--outline-gray-2); }
+  .dashboard-table td { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0; border: 0; }
   .dashboard-table td::before { content: attr(data-label); color: var(--ink-gray-6); font-size: 12px; }
-  .dashboard-table td.dashboard-name { grid-column: 1 / -1; max-width: none; }
+  .dashboard-table td.dashboard-name { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
+  .dashboard-table td.dashboard-name::before { display: none; }
   .dashboard-row--group .dashboard-name { padding-left: 12px; }
 }
 </style>

@@ -7,7 +7,7 @@ from relay_core import business_inbox, inbox
 
 class ChannelQueryTests(unittest.TestCase):
     def setUp(self):
-        self.inbox_document = self.enterContext(patch('relay_core.business_inbox.business_document'))
+        self.inbox_document = self.enterContext(patch('relay_core.business_inbox.require_business_access'))
         self.business_document = self.enterContext(patch('relay_core.business_access.business_document'))
 
     def test_directory_preview_uses_original_text_and_decodes_legacy_html_once(self):

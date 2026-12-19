@@ -29,7 +29,8 @@ class BusinessMessageDisplayTests(unittest.TestCase):
         self.channel.get.side_effect = {'channel':'Email','title':'Support','mailbox_address':'support@example.invalid'}.get
         self.business = Mock()
         self.f = SimpleNamespace(whitelist=lambda **kw: lambda fn: fn, qb=Query(),
-            get_doc=Mock(side_effect=lambda dt, name: self.channel if dt == 'Relay Channel' else self.business), PermissionError=PermissionError)
+            get_doc=Mock(side_effect=lambda dt, name: self.channel if dt == 'Relay Channel' else self.business),
+            PermissionError=PermissionError, ValidationError=ValueError, _dict=Row)
         spec = importlib.util.spec_from_file_location('tested_business_display', Path('relay_core/business_inbox.py'))
         self.api = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {'frappe':self.f, 'relay_core.api':SimpleNamespace(validate_reference=Mock(), page_size=int)}): spec.loader.exec_module(self.api)
@@ -41,7 +42,7 @@ class BusinessMessageDisplayTests(unittest.TestCase):
     def test_page_has_trusted_metadata_and_checks_business_channel_and_contact(self):
         query = Mock(return_value=Query([self.row]))
         with patch.dict(sys.modules, {'relay_core.timeline':SimpleNamespace(page_query=query)}):
-            self.api.business_document=lambda dt,name: self.f.get_doc(dt,name)
+            self.api.require_business_access=Mock()
             result = self.api.messages('Customer','customer',names=[self.row.name])
         self.assertEqual(result['items'][0]['channel_title'],'Support')
         self.assertEqual(result['items'][0]['provider_context']['mailbox_addresses'],['support@example.invalid'])

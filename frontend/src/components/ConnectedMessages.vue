@@ -29,7 +29,7 @@ import { messagesKey } from "../composables/messagesContext";
 import { useEnabledChannels } from "../composables/useEnabledChannels";
 import { channelCan } from "../services/enabledChannels";
 import { closeRoute, openRoute } from "../useViewRoute";
-import { DETAILS_OPEN_WIDTH, DOCKED_PANEL_WIDTH, useMobileLayout, useWideScreen } from "../composables/useMobileLayout";
+import { DOCKED_PANEL_WIDTH, useMobileLayout, useWideScreen } from "../composables/useMobileLayout";
 import { contactInfoRoute, isContactInfoRoute } from "../services/mobileNav";
 import { linkedLabel, recordIcon } from "../services/contactLinks";
 import { useConversationThreads } from "../composables/useConversationThreads";
@@ -52,7 +52,25 @@ const EmailComposer = defineAsyncComponent(() => import('./messages/EmailCompose
 const NoteComposer = defineAsyncComponent(() => import('./messages/NoteComposer.vue'))
 const ChatTickets = defineAsyncComponent(() => import('./tickets/ChatTickets.vue'))
 
-const state = useMessages({ threads: true });
+const initialReplyWindow = ref(null);
+const initialReaders = ref(null);
+let hydratedBusinessScope = "";
+function onBusinessOpen(res, { scope } = {}) {
+  ++contactRequest;
+  hydratedBusinessScope = scope || (businessType.value && businessName.value ? JSON.stringify([businessType.value, businessName.value]) : "");
+  linkedContacts.value = Array.isArray(res.contacts) ? res.contacts : (res.contacts?.items || []);
+  contactsError.value = "";
+  contactsBusy.value = false;
+  threads.hydrate(res.threads, res.active_thread);
+  if (res.comments !== undefined) threadNotes.hydrate(res.comments, conversationContact.value);
+  initialReplyWindow.value = res.reply_window
+    ? { ...res.reply_window, _channel: channel.value, _endpoint: state.endpoint.value }
+    : null;
+  initialReaders.value = res.readers != null
+    ? (Array.isArray(res.readers) ? res.readers : (res.readers.readers || []))
+    : null;
+}
+const state = useMessages({ threads: true, onBusinessOpen });
 // One tab per thread (a contact endpoint on one of our channels); the reply stays on the open thread.
 const threads = useConversationThreads(state);
 const channelEnabled = useEnabledChannels();
@@ -103,13 +121,14 @@ function contactTitle(record) {
 }
 const title = computed(() => (businessContext.value?.title ? recordTitle(businessContext.value) : '') || (businessName.value ? linkedTitle(businessType.value, businessName.value) : contactTitle(contactRecord.value)));
 const groupLabel = computed(() => businessContext.value?.grouping_value || "");
-const contactCount = computed(() => {
-  const count = businessContext.value?.contact_count;
-  if (!Number.isFinite(count)) return "";
-  return businessContext.value?.contact_count_limited ? "100+ contacts" : `${count} ${count === 1 ? "contact" : "contacts"}`;
+const groupPath = computed(() => {
+  const groups = Array.isArray(businessContext.value?.groups) ? businessContext.value.groups.map(g => g?.value).filter(Boolean) : [];
+  return groups.length ? groups.join(' › ') : groupLabel.value;
 });
+const doctypePill = computed(() => businessName.value ? (businessContext.value?.doctype_label || businessType.value) : (primary.value ? (primary.value.doctype_label || primary.value.doctype) : ''));
 // The server reads one thread at a time, so every loaded row belongs to the open thread.
 const visibleRows = computed(() => state.displayRows.value);
+const latestTicketMessage = computed(() => visibleRows.value.findLast(row => !row._pending && row.name) || source.value || null);
 const threadOpen = computed(() => !!channel.value);
 const activeThread = computed(() => threads.items.value.find(thread => threadMatches(thread, channel.value, state.endpoint.value))
   || (threadOpen.value && source.value ? sourceThread(source.value) : null));
@@ -118,10 +137,21 @@ const lock = computed(() => replyLock(activeThread.value));
 const noThreads = computed(() => threads.ready.value && !threads.items.value.length && !threadOpen.value);
 // The threads read failed: the chat shows only the error and Retry.
 const threadsFailed = computed(() => !threadOpen.value && !threads.ready.value && !!threads.error.value && !threads.loading.value);
-// The details panel's record: the business chat's record, else the contact's primary record.
+// The details panel's record: the business chat's record (with groups, profile_fields and panel extensions), else the contact's primary record.
 const panelRecord = computed(() => {
-  if (!businessName.value) return primary.value ? { ...primary.value, doctype: primary.value.doctype_label || primary.value.doctype } : null;
-  return { doctype: businessContext.value?.doctype_label || businessType.value, name: businessName.value, title: title.value, profile: businessContext.value?.profile };
+  if (!businessName.value) {
+    return primary.value ? { ...primary.value, raw_doctype: primary.value.doctype, doctype: primary.value.doctype_label || primary.value.doctype } : null;
+  }
+  return {
+    raw_doctype: businessType.value,
+    doctype: businessContext.value?.doctype_label || businessType.value,
+    name: businessName.value,
+    title: title.value,
+    profile: businessContext.value?.profile,
+    profile_fields: businessContext.value?.profile_fields,
+    groups: businessContext.value?.groups || [],
+    panel: businessContext.value?.panel || null,
+  };
 });
 // The chat page sliding in or out moves the inbox list under it; a class on the section does this without a :has() rule, which made every message insert re-check the whole page.
 const isMobile = useMobileLayout(), infoOpen = ref(false), linking = ref(false), pageMotion = ref('');
@@ -129,9 +159,23 @@ const isMobile = useMobileLayout(), infoOpen = ref(false), linking = ref(false),
 const motion = (element, value) => { if (!element.classList.contains('whatsapp-empty-pane')) pageMotion.value = isMobile.value ? value : '' }
 const primary = computed(() => businessName.value ? null : contactRecord.value?.primary);
 const otherLinks = computed(() => businessName.value ? '' : linkedLabel(contactRecord.value));
+// Overflow menu exposes Notes, Topics, Cases (now reachable on desktop!), AI Summary (when AI enabled), Deliveries, and Search.
 const menuActions = computed(() => [
-  ...(conversationContact.value ? [{label:'Delivery failures and retry',icon:'alert-circle',onClick:() => deliveriesOpen.value = true}, {label:'Internal notes',icon:'message-square',onClick:openNotes}, {label:'Topics',icon:'list',onClick:() => topicsOpen.value = true}] : []),
-  {label:'Search conversation',icon:'search',onClick:() => togglePanel('search')},
+  ...(conversationContact.value ? [
+    { label: 'Internal notes', icon: 'message-square', onClick: openNotes },
+    { label: 'Topics', icon: 'list', onClick: () => { topicsOpen.value = true; } },
+    { label: 'Cases', icon: 'briefcase', onClick: () => { casesOpen.value = true; } },
+  ] : []),
+  ...(businessName.value && capabilities.value?.ai ? [
+    { label: 'AI summary', icon: 'sparkles', onClick: () => { summaryOpen.value = true; } },
+  ] : []),
+  ...(conversationContact.value ? [
+    { label: 'Delivery failures and retry', icon: 'alert-circle', onClick: () => { deliveriesOpen.value = true; } },
+  ] : []),
+  ...(isMobile.value && latestTicketMessage.value ? [
+    { label: 'Create ticket', icon: 'ticket', onClick: () => openTicket(latestTicketMessage.value) },
+  ] : []),
+  { label: 'Search conversation', icon: 'search', onClick: () => togglePanel('search') },
 ]);
 // A pending send retries through the composer queue; a sent message the provider failed is sent again by the server.
 function retryMessage(message) {
@@ -166,32 +210,27 @@ const channelCaption = computed(() => wroteTo.value ? `Wrote to ${wroteTo.value.
 const whoLine = computed(() => [whoName.value, phone.value, email.value, channelCaption.value].filter(Boolean).join(' · '));
 function readInfoRoute() { infoOpen.value = location.hash.split("?")[0] === "#/messages" && isContactInfoRoute(location.hash); }
 function openInfo(link = false) { linking.value = link; openRoute(contactInfoRoute(location.hash)); infoOpen.value = true; }
-// Wide screens keep the details panel open beside the chat, as in the approved layout; closing it is remembered in this browser.
-// A side panel sits beside the chat only while the chat keeps 480px; narrower screens open it over the chat.
-const detailsKey = 'relay-details-open';
+// Calm 3-pane default: Right Business Record Drawer is CLOSED by default on all viewports,
+// opening smoothly on Info button click (docked on wide screens, slide-over with scrim on smaller viewports).
 const docked = useWideScreen(DOCKED_PANEL_WIDTH);
-const detailsPreferred = ref(readDetailsPreference());
-function readDetailsPreference() {
-  try { const saved = localStorage.getItem(detailsKey); return saved === null ? innerWidth >= DETAILS_OPEN_WIDTH : saved === '1'; } catch { return innerWidth >= DETAILS_OPEN_WIDTH; }
-}
-const contextShown = computed(() => panel.value === 'contact' || (!panel.value && detailsPreferred.value && docked.value && !isMobile.value));
-function rememberDetails(open) {
-  detailsPreferred.value = open;
-  try { localStorage.setItem(detailsKey, open ? '1' : '0'); } catch { /* Private windows can block storage. */ }
-}
+const drawerOpen = ref(false);
+const contextShown = computed(() => panel.value === 'contact' || (!panel.value && drawerOpen.value && !isMobile.value));
 function toggleContext() {
   linking.value = false;
-  rememberDetails(!contextShown.value);
-  panel.value = detailsPreferred.value ? 'contact' : '';
+  const next = !contextShown.value;
+  drawerOpen.value = next;
+  panel.value = next ? 'contact' : '';
 }
-function closeDetails() { linking.value = false; rememberDetails(false); panel.value = ''; }
+function closeDetails() { linking.value = false; drawerOpen.value = false; panel.value = ''; }
 // "Link record" opens the link form itself, not the full contact details.
 function openLinking() {
   if (isMobile.value) { openInfo(true); return; }
   const shown = contextShown.value && linking.value;
-  linking.value = !shown; panel.value = shown ? '' : 'contact';
+  linking.value = !shown;
+  drawerOpen.value = !shown;
+  panel.value = shown ? '' : 'contact';
 }
-// Phones open the contact info page; wide screens open contact details under the heading.
+// Phones open the contact info page; desktop opens the slide-over/docked record drawer.
 function toggleInfo() { if (!isMobile.value) toggleContext(); else if (infoOpen.value) closeInfo(); else openInfo(); }
 const unlinked = computed(() => !businessName.value && contactRecord.value && !Number(contactRecord.value.link_count));
 const canLink = computed(() => Boolean(unlinked.value && capabilities.value?.manage));
@@ -205,7 +244,7 @@ function infoAction(open) { closeInfo(); open(); }
 // After a link from "Link record" the header shows the record, so the form closes.
 function linked() {
   loadProfile(selected.value);
-  if (linking.value) { panel.value = ''; linking.value = false; }
+  if (linking.value) { closeDetails(); }
 }
 function replyTo(message) {
   reply(message);
@@ -240,7 +279,7 @@ function threadRoute(thread) {
 }
 function chooseThread(thread) {
   if (busy.value || !thread) return;
-  if (!threadMatches(thread, channel.value, state.endpoint.value)) { closeNotes(); closeTicket(); }
+  if (!threadMatches(thread, channel.value, state.endpoint.value)) { initialReplyWindow.value = null; initialReaders.value = null; closeNotes(); closeTicket(); }
   state.openThread(thread);
   threadRoute(thread);
 }
@@ -267,10 +306,10 @@ function startInChat(template = false) {
   if (!businessName.value) return openStart({ contact: selected.value, template });
   openStart({ contact: source.value?.frappe_contact || "", template, business: true });
 }
-// A new conversation adds a message to a thread or starts a thread: the newest thread opens.
+// A new conversation or inline template adds a message to a thread: refresh history cleanly.
 async function started(result) {
   startOpen.value = false;
-  if (!startBusiness.value && result?.contact && result.contact !== selected.value) {
+  if (!startBusiness.value && result?.contact && result.contact !== selected.value && !businessName.value) {
     await openContact(result.contact);
     return;
   }
@@ -278,6 +317,11 @@ async function started(result) {
   const thread = newestThread(threads.items.value);
   if (thread && !threadMatches(thread, channel.value, state.endpoint.value)) chooseThread(thread);
   else await run(() => history());
+}
+async function templateSent() {
+  showToast('Template sent');
+  await threads.load();
+  await run(() => history());
 }
 function openContact(contact) {
   if (busy.value) return;
@@ -337,6 +381,8 @@ async function loadProfile(contact) {
 }
 watch(selected, contact => {
   contactRecord.value = null; closeNotes(); closeTicket(); deliveriesOpen.value = false; panel.value = ''; linking.value = false;
+  initialReplyWindow.value = null;
+  initialReaders.value = null;
   lastVisible.value = ''; visibleMessages.value = [];
   if (contact) loadProfile(contact);
 }, { immediate: true });
@@ -345,8 +391,29 @@ watch([businessType, businessName], () => {
   summaryOpen.value = false;
   lastVisible.value = "";
   visibleMessages.value = [];
+  const currentScope = businessType.value && businessName.value ? JSON.stringify([businessType.value, businessName.value]) : "";
+  if (currentScope && hydratedBusinessScope === currentScope) {
+    hydratedBusinessScope = "";
+    return;
+  }
+  hydratedBusinessScope = "";
+  initialReplyWindow.value = null;
+  initialReaders.value = null;
+  if (currentScope && state.openingBusiness.value === currentScope) {
+    ++contactRequest;
+    linkedContacts.value = [];
+    contactsError.value = "";
+    contactsBusy.value = true;
+    return;
+  }
   loadBusinessContacts();
 }, { immediate: true });
+watch(state.openingBusiness, opening => {
+  if (!opening && businessType.value && businessName.value && contactsBusy.value) {
+    if (state.loadFailed.value) contactsBusy.value = false;
+    else loadBusinessContacts();
+  }
+});
 function readContactRoute() {
   if (location.hash.split('?')[0] !== '#/messages' || busy.value) return;
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -400,18 +467,18 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
         <Button class="mobile-only conversation-back" icon="chevron-left" aria-label="Back to conversations" title="Back to conversations" @click="state.clearSelection()" />
         <Avatar :label="title" aria-hidden="true" />
         <div class="conversation-title">
-          <h2><button v-if="frappeContact || conversationContact" type="button" class="conversation-title-button hit-zone" aria-label="Open contact info" @click="toggleInfo">{{ title }}</button><template v-else>{{ title }}</template></h2>
-          <p v-if="isMobile && whoLine" class="conversation-channel-line conversation-who" :title="whoLine"><span v-if="whoName">{{ whoName }}</span><ContactEndpoints :phone="phone" :email="email" /><span v-if="channelCaption">{{ channelCaption }}</span></p>
+          <div class="conversation-title-top">
+            <h2><button v-if="frappeContact || conversationContact || businessName" type="button" class="conversation-title-button hit-zone" aria-label="Open record details" @click="toggleInfo">{{ title }}</button><template v-else>{{ title }}</template></h2>
+            <span v-if="doctypePill" class="conversation-doctype-pill">{{ doctypePill }}</span>
+          </div>
+          <p v-if="isMobile && whoLine && !businessName" class="conversation-channel-line conversation-who" :title="whoLine"><span v-if="whoName">{{ whoName }}</span><ContactEndpoints :phone="phone" :email="email" /><span v-if="channelCaption">{{ channelCaption }}</span></p>
           <div class="conversation-meta">
             <template v-if="businessName">
-              <span>{{ businessContext?.doctype_label || businessType }}</span>
-              <span v-if="businessName !== title">{{ businessName }}</span>
-              <span v-if="groupLabel">{{ groupLabel }}</span>
-              <span v-if="contactCount">{{ contactCount }}</span>
+              <span v-if="groupPath" :title="groupPath">{{ groupPath }}</span>
+              <span v-else-if="businessName !== title">{{ businessName }}</span>
             </template>
-            <span v-else-if="!isMobile && whoLine" class="conversation-channel conversation-who" :title="whoLine"><span v-if="whoName">{{ whoName }}</span><ContactEndpoints :phone="phone" :email="email" /><span v-if="channelCaption">{{ channelCaption }}</span></span>
-            <template v-if="!isMobile">
-              <span v-if="primary" class="conversation-record"><FeatherIcon :name="recordIcon(primary.doctype).icon" :size="13" />{{ primary.title }}<small>· {{ primary.doctype_label || primary.doctype }}</small></span>
+            <template v-else-if="!isMobile">
+              <span v-if="whoLine" class="conversation-channel conversation-who" :title="whoLine"><span v-if="whoName">{{ whoName }}</span><ContactEndpoints :phone="phone" :email="email" /><span v-if="channelCaption">{{ channelCaption }}</span></span>
               <button v-if="otherLinks" type="button" class="conversation-linked" :aria-expanded="contextShown" @click="toggleContext">{{ otherLinks }}</button>
               <button v-if="canLink" type="button" class="conversation-linked" :aria-expanded="contextShown && linking" @click="openLinking">Not linked · Link</button>
             </template>
@@ -421,10 +488,14 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
           <button v-if="isMobile && canLink" type="button" class="conversation-linked mobile-link-button hit-zone" aria-label="Not linked. Link this chat to a record" @click="openLinking"><FeatherIcon name="link" :size="12" />Link</button>
           <span v-if="people.length" class="conversation-viewers" role="group" aria-label="Also viewing this chat"><UserAvatar v-for="person in people.slice(0, 3)" :key="person.name" class="viewer-avatar" size="sm" :user="person.name" :label="person.full_name || person.name" :title="'Also viewing: ' + (person.full_name || person.name) + (person.typing ? ' (typing)' : '')" /><span v-if="people.length > 3" class="viewer-more" :title="'Also viewing: ' + people.slice(3).map(person => person.full_name || person.name).join(', ')">+{{ people.length - 3 }}</span></span>
           <ConversationTools v-if="conversationContact" :key="conversationContact" :actions="menuActions" :menu-icon="isMobile ? 'more-vertical' : 'more-horizontal'">
-            <Button v-if="!isMobile" icon="search" aria-label="Search conversation" title="Search conversation" :aria-pressed="searchOpen" @click="togglePanel('search')" />
-            <Button :icon="isMobile ? 'info' : 'panel-right'" aria-label="Details" title="Details" :aria-pressed="isMobile ? infoOpen : contextShown" @click="toggleInfo" />
+            <Button v-if="!isMobile" icon="search" variant="ghost" aria-label="Search conversation" title="Search conversation" :aria-pressed="searchOpen" @click="togglePanel('search')" />
+            <Button v-if="!isMobile && latestTicketMessage" class="header-ticket-btn" icon-left="ticket" label="Ticket" variant="subtle" aria-label="Create ticket" title="Create ticket from conversation" @click="openTicket(latestTicketMessage)" />
+            <Button :icon="isMobile ? 'info' : 'panel-right'" variant="ghost" aria-label="Details" title="Record details" :aria-pressed="isMobile ? infoOpen : contextShown" @click="toggleInfo" />
           </ConversationTools>
-          <Dropdown v-else :options="menuActions"><Button :icon="isMobile ? 'more-vertical' : 'more-horizontal'" aria-label="Conversation actions" title="Conversation actions" /></Dropdown>
+          <template v-else>
+            <Dropdown :options="menuActions"><Button :icon="isMobile ? 'more-vertical' : 'more-horizontal'" variant="ghost" aria-label="Conversation actions" title="Conversation actions" /></Dropdown>
+            <Button :icon="isMobile ? 'info' : 'panel-right'" variant="ghost" aria-label="Details" title="Record details" :aria-pressed="isMobile ? infoOpen : contextShown" @click="toggleInfo" />
+          </template>
         </div>
       </header>
 
@@ -439,7 +510,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
       <ConversationCases v-if="casesOpen && conversationContact" :key="conversationContact" :contact="conversationContact" v-bind="activeBusiness" @close="casesOpen = false" />
       <ConversationTopics v-if="topicsOpen && conversationContact" :key="conversationContact" :contact="conversationContact" v-bind="activeBusiness" :messages="contactRows" @close="topicsOpen = false" @open="focusMessage" />
       <ConversationDeliveries v-if="deliveriesOpen && conversationContact" :key="conversationContact" :contact="conversationContact" @close="deliveriesOpen = false" @open="focusMessage" />
-      <ErrorMessage class="px-4" :message="plainChatError(loadFailed ? '' : error) || contactsError" />
+      <ErrorMessage v-if="plainChatError(loadFailed ? '' : error) || contactsError" class="mx-4 mt-2" :message="plainChatError(loadFailed ? '' : error) || contactsError" />
       <p v-if="connectionError" role="status" class="relay-connection-state">{{ connectionError }}</p>
       <p v-if="notice" role="status" class="feedback-panel">{{ notice }}</p>
       <CreateTicketDialog v-if="ticketMessage" :key="ticketMessage.name" v-model="ticketOpen" :contact="ticketMessage.relay_contact || conversationContact" :message="ticketMessage" :messages="ticketMessages" :contact-name="title" @created="showToast('Ticket created', $event.href)" />
@@ -455,7 +526,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
       <LoadingRows v-else-if="!threadOpen && !noThreads" class="conversation-thread-loading" label="Loading conversation…" :count="3" />
       <MessageThread v-else :key="active + ':' + channel + ':' + state.endpoint.value" :position="state.viewPosition.value"
         :newer="newer" :anchor="restored" :unread="state.firstUnread.value" :rows="visibleRows" :more="more" :busy="busy" :paging="paging" :paging-error="pagingError" :error="state.error.value" :emoji="emoji"
-        :selected="active" :provider="provider" :one-channel="threadOpen" :contact-name="activeContact?.label || title" :can-comment="true" :notes="threadNotes.items.value" :reply-closed="replyClosed" @note="startNote" @ticket="openTicket"
+        :selected="active" :provider="provider" :one-channel="threadOpen" :initial-readers="initialReaders" :contact-name="activeContact?.label || title" :can-comment="true" :notes="threadNotes.items.value" :reply-closed="replyClosed" @note="startNote" @ticket="openTicket"
         @position="state.rememberPosition" @newer="loadNewer" @visible="lastVisible = $event"
         @visible-messages="visibleMessages = $event" @older="loadOlder" @retry-page="pagingError = ''" @reply="replyTo"
         @quote="openQuote" @reconcile="state.checkPending" @retry="retryMessage" @discard="state.deletePending" @send="send" @toast="showToast" />
@@ -471,7 +542,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
         <template #note><NoteComposer :key="noteContact" :contact="noteContact" v-bind="noteBusiness" :messages="noteMessages" :reply-to="noteReply"
           @busy="noteBusy = $event" @added="showToast('Note added'); threadNotes.load()" @clear-messages="noteMessages = []" @clear-reply="noteReply = null" /></template>
       </EmailComposer>
-      <MessageComposer v-else-if="source && (replyOff || channelEnabled(provider))" :key="source.channel + source.sender_endpoint" :off-text="replyOff" :lock="lock" :contact-name="activeThread?.contact_label || title" :mode="composeMode" :note-busy="noteBusy" @mode="setComposeMode" @template="startInChat(true)" @closed="replyClosed = $event" @ai-sent="showToast('Sent to the AI'); threadNotes.load()">
+      <MessageComposer v-else-if="source && (replyOff || channelEnabled(provider))" :key="source.channel + source.sender_endpoint" :off-text="replyOff" :lock="lock" :initial-reply-window="initialReplyWindow" :contact-name="activeThread?.contact_label || title" :mode="composeMode" :note-busy="noteBusy" @mode="setComposeMode" @template="startInChat(true)" @template-sent="templateSent" @closed="replyClosed = $event" @ai-sent="showToast('Sent to the AI'); threadNotes.load()">
         <template #note><NoteComposer :key="noteContact" :contact="noteContact" v-bind="noteBusiness" :messages="noteMessages" :reply-to="noteReply"
           @busy="noteBusy = $event" @added="showToast('Note added'); threadNotes.load()" @clear-messages="noteMessages = []" @clear-reply="noteReply = null" /></template>
       </MessageComposer>
@@ -501,22 +572,22 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
       <MessageSearch v-if="searchOpen && selected && !businessName" :contact="selected" @close="panel = ''" @open="panel = ''; focusMessage($event)" />
       <BusinessMessageSearch v-if="searchOpen && businessName" :business-doctype="businessType" :business-name="businessName"
         @close="panel = ''" @open="panel = ''; focusMessage($event)" />
+      <button v-if="contextShown && !docked && !isMobile" type="button" class="chat-drawer-backdrop" aria-label="Close details" @click="closeDetails" />
       <ChatPanel v-if="contextShown && !isMobile" :title="linking ? 'Link record' : 'Details'" :take-focus="panel === 'contact' || !docked" @close="closeDetails">
         <div v-if="!linking" class="contact-panel-summary">
           <Avatar :label="title" size="lg" aria-hidden="true" />
           <strong>{{ businessName ? title : personName || title }}</strong>
-          <span v-if="businessName">{{ [businessContext?.doctype_label || businessType, groupLabel].filter(Boolean).join(' · ') }}</span>
-          <span v-if="phone || email"><ContactEndpoints :phone="phone" :email="email" /></span>
-          <span v-if="channelCaption && !businessName">{{ channelCaption }}</span>
+          <span v-if="doctypePill">{{ doctypePill }}</span>
           <div v-if="conversationContact" class="contact-panel-actions">
-            <Button label="Notes" icon-left="message-square" @click="openNotes" /><Button label="Topics" icon-left="list" @click="topicsOpen = true" />
-            <Dropdown :options="menuActions"><Button icon="more-horizontal" aria-label="More conversation actions" title="More conversation actions" /></Dropdown>
+            <Button label="Notes" icon-left="message-square" size="xs" @click="openNotes" />
+            <Button label="Cases" icon-left="briefcase" size="xs" @click="casesOpen = true" />
+            <Dropdown :options="menuActions"><Button icon="more-horizontal" size="xs" aria-label="More conversation actions" title="More conversation actions" /></Dropdown>
           </div>
         </div>
         <ThreadDetails v-if="!linking" :threads="threads.items.value" :active="activeThread?.key" :busy="busy" :record="panelRecord" @select="chooseThread" />
         <ChatTickets v-if="!linking && conversationContact" :contact="conversationContact" />
-        <ContactDetails v-if="frappeContact" :key="frappeContact + linking" compact :contact="frappeContact" :link="linking" @changed="linked" @close="closeDetails" />
-        <p v-else class="contact-panel-empty">This chat has no linked Contact yet.</p>
+        <ContactDetails v-if="frappeContact" :key="frappeContact + linking" compact :link="linking" :hide-details="!linking" :contact="frappeContact" @changed="linked" @close="closeDetails" />
+        <p v-else-if="!businessName" class="contact-panel-empty">This chat has no linked Contact yet.</p>
       </ChatPanel>
     </template>
 
@@ -533,18 +604,19 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
 <style scoped>
 .conversation-body { position:relative; display:flex; flex:1; min-height:0; }
 .conversation-body > :deep(.message-thread), .conversation-body > .conversation-load-failed { flex:1; min-width:0; }
-.chat-toast { position:absolute; left:50%; bottom:16px; z-index:8; transform:translateX(-50%); padding:8px 14px; border-radius:999px; background:var(--ink-gray-9, #1f2328); color:var(--surface-white, #fff); font-size:13px; white-space:nowrap; box-shadow:0 4px 16px #0003; animation:relay-fade-up 160ms ease-out; }
+.chat-toast { position:absolute; left:50%; bottom:16px; z-index:8; transform:translateX(-50%); padding:8px 14px; border-radius:999px; background:var(--ink-gray-9, #1f2328); color:var(--surface-white, #fff); font-size:12.5px; white-space:nowrap; box-shadow:0 4px 16px rgba(0, 0, 0, .2); animation:relay-fade-up 160ms ease-out; }
 .chat-toast a { color:inherit; font-weight:600; text-decoration:underline; }
-.contact-panel-summary { display:flex; flex-direction:column; align-items:center; gap:2px; padding:18px 16px; border-bottom:1px solid var(--relay-stroke); text-align:center; overflow-wrap:anywhere; }
-.contact-panel-summary :deep(.relay-avatar) { width:56px; height:56px; margin-bottom:6px; border:0; border-radius:14px; font-size:20px; }
-.contact-panel-summary strong { color:var(--relay-ink); font-size:15px; font-weight:600; }
-.contact-panel-summary span { color:var(--relay-ink-3); font-size:13px; }
-.contact-panel-actions { display:flex; justify-content:center; gap:8px; margin-top:12px; }
-.contact-panel-actions :deep(.relay-button) { min-height:30px; height:30px; border:1px solid var(--relay-stroke); background:var(--relay-layer); }
-.contact-panel-empty { padding:0 16px 16px; color:var(--ink-gray-5); font-size:13px; text-align:center; }
-.contact-details { padding:0 16px 16px; }
+.contact-panel-summary { display:flex; flex-direction:column; align-items:center; gap:3px; padding:16px 14px; border-bottom:1px solid var(--relay-stroke); text-align:center; overflow-wrap:anywhere; }
+.contact-panel-summary :deep(.relay-avatar) { width:48px; height:48px; margin-bottom:4px; border:0; border-radius:12px; font-size:17px; }
+.contact-panel-summary strong { color:var(--relay-ink); font-size:14.5px; font-weight:600; }
+.contact-panel-summary span { color:var(--relay-ink-soft); font-size:12px; }
+.contact-panel-actions { display:flex; justify-content:center; gap:6px; margin-top:10px; }
+.contact-panel-actions :deep(.relay-button) { min-height:28px; height:28px; border:1px solid var(--relay-stroke); background:var(--relay-layer); }
+.contact-panel-empty { padding:14px 16px; color:var(--relay-ink-soft); font-size:12.5px; text-align:center; }
+.contact-details { padding:0 14px 16px; }
 .conversation-load-failed { flex:1; }
 .conversation-who { display:flex; align-items:center; gap:8px; min-width:0; }
 .conversation-who > :deep(*) { flex:none; margin:0; }
 .conversation-who > :deep(*:last-child) { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.header-ticket-btn { padding:0 9px !important; font-size:12px !important; }
 </style>

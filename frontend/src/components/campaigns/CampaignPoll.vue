@@ -75,5 +75,5 @@ function save() {
 .poll table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .poll th, .poll td { padding: 8px 6px; border-bottom: 1px solid var(--outline-gray-2); text-align: left; overflow-wrap: anywhere; }
 .poll th:first-child { width: 40%; }
-@media (max-width: 768px) { .poll-grid { grid-template-columns: 1fr; } }
+@media (max-width: 820px) { .poll-grid { grid-template-columns: 1fr; } }
 </style>

@@ -73,7 +73,7 @@ ROWS = ('contact', 'business')
 @frappe.whitelist(methods=['GET'])
 def directory(query='', before=None, after=None, starred=0, folder='', mode='all', team=None, medium=None, since=None, channel=None,
               channels=None, business_type=None, business_name=None, rows='contact', assigned=None, limit=30, with_total=0,
-              reply=None, group=None):
+              reply=None, group=None, group_path=None):
     """Filter before pagination and expose only accessible conversation previews.
 
     `since` returns only conversations active at or after that time, so a live client can update the changed rows.
@@ -93,7 +93,7 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
         frappe.throw('Invalid conversation search')
     if str(starred) not in ('0','1') or mode not in MODES or rows not in ROWS or rows=='business' and before or assigned not in (None,'','me'):
         frappe.throw('Invalid conversation filter')
-    if rows=='contact' and (reply or group is not None):
+    if rows=='contact' and (reply or group is not None or group_path is not None):
         frappe.throw('Invalid conversation filter')
     limit=page_size(limit)
     from pypika import Order
@@ -107,7 +107,8 @@ def directory(query='', before=None, after=None, starred=0, folder='', mode='all
         from relay_core import inbox_records
         return inbox_records.page(query=query, mode=mode, after=after, since=activity_time(since) if since else None,
                                   channels=channel_names, business_type=business_type, business_name=business_name,
-                                  contacts=chosen_contacts(starred, folder, team, assigned), limit=limit, reply=reply, group=group)
+                                  contacts=chosen_contacts(starred, folder, team, assigned), limit=limit, reply=reply,
+                                  group=group, group_path=group_path)
     activity=Coalesce(contact.last_message_at,contact.creation)
     search=frappe.qb.get_query('Relay Contact',fields=['name','contact','display_name','last_message_at','creation'],filters={},
                                ignore_permissions=False,order_by='')

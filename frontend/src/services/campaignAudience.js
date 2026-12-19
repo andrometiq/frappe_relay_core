@@ -70,3 +70,41 @@ export function scheduleNotice(campaign) {
   if (campaign?.status !== "Scheduled" || !campaign.scheduled_at) return "";
   return `Starts on ${inputTime(campaign.scheduled_at).replace("T", " at ")} (${campaign.time_zone || "site time"}).`;
 }
+
+// Parse targeted group parameters from #/campaigns?business_type=...&group_path=... or #/whatsapp?tab=campaigns&...
+export function parseCampaignGroupQuery(hash = "") {
+  const query = String(hash || "").split("?")[1] || "";
+  if (!query) return null;
+  const params = new URLSearchParams(query);
+  const doctype = (params.get("business_type") || params.get("doctype") || params.get("group_type") || "").trim();
+  const rawPath = params.get("group_path") || params.get("group") || "";
+  const rawFields = params.get("group_fields") || "";
+  if (!doctype && !rawPath) return null;
+
+  const parseList = (raw) => {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v || "").trim()).filter(Boolean);
+    } catch { /* fall back to delimiter split */ }
+    return String(raw).split(/\s*[>›/]\s*/).map((v) => v.trim()).filter(Boolean);
+  };
+
+  return { doctype, groupPath: parseList(rawPath), groupFields: parseList(rawFields) };
+}
+
+// Map an ordered group_path onto the Business Type's segment fields from campaign_audience.options.
+export function applyGroupPathToSegments(typeMeta, groupPath = [], groupFields = []) {
+  const segments = {};
+  const available = typeMeta?.segments || [];
+  if (!available.length || !groupPath.length) return segments;
+  groupPath.forEach((value, index) => {
+    if (!value) return;
+    const explicitField = groupFields[index];
+    const matched = explicitField
+      ? available.find((seg) => seg.field === explicitField)
+      : available[index];
+    if (matched) segments[matched.field] = value;
+  });
+  return segments;
+}

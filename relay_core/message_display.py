@@ -47,14 +47,19 @@ def decorate_messages(rows, channels):
     return rows
 
 
-def add_senders(rows):
+def add_senders(rows, prefetched_origins=None, accounts_out=None):
     """Name who sent each outgoing row as `sender`: {'user', 'name', 'image'} for a person, or {'automated': 1, 'name': 'Automation'}.
     Rows must already be permission-checked; this adds only the sender's display card and the message feedback."""
     outgoing = [row['name'] for row in rows if row.get('direction') == 'Outgoing' and row.get('name')]
-    found = origins(outgoing) if outgoing else {}
+    found = origins(outgoing, prefetched=prefetched_origins) if outgoing else {}
     users = {name: person(origin) for name, origin in found.items()}
     from relay_core.user_profiles import user_cards
-    cards = {card['user']: card for card in user_cards(sorted({user for user in users.values() if user}))} if users else {}
+    staff_users = sorted({user for user in users.values() if user}) if users else []
+    if staff_users:
+        card_list = user_cards(staff_users, accounts_out=accounts_out) if accounts_out is not None else user_cards(staff_users)
+        cards = {card['user']: card for card in card_list}
+    else:
+        cards = {}
     for row in rows:
         if row.get('name') not in users:
             continue
@@ -75,7 +80,7 @@ def person(origin):
     return None if origin['automatic'] else origin['user']
 
 
-def origins(outgoing):
+def origins(outgoing, prefetched=None):
     """{message name: {'user', 'automatic', 'run'}} of outgoing messages.
 
     The send action's owner is the person who pressed Send, unless the action is an automatic delivery (automation, flow,
@@ -85,8 +90,11 @@ def origins(outgoing):
     import frappe
     from relay_core.messaging import automatic_delivery
     # A sent message keeps its send action's request key as source_key; that key is the action's unique index.
-    stored = {row.name: row for row in frappe.get_all('Relay Message', filters={'name': ['in', outgoing]}, fields=['name', 'source_key', 'legacy_author'])}
-    keys = [row.source_key for row in stored.values() if row.source_key]
+    if prefetched is not None:
+        stored = {name: prefetched[name] for name in outgoing if name in prefetched}
+    else:
+        stored = {row.name: row for row in frappe.get_all('Relay Message', filters={'name': ['in', outgoing]}, fields=['name', 'source_key', 'legacy_author'])}
+    keys = [row.get('source_key') for row in stored.values() if row.get('source_key')]
     actions = {row.request_key: row for row in frappe.get_all('Relay Message Action', filters={'request_key': ['in', keys]},
                                                               fields=['request_key', 'owner', 'payload'])} if keys else {}
     found = {}

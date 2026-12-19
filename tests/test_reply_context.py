@@ -101,12 +101,28 @@ class SectionTests(unittest.TestCase):
         with patch('relay_core.business_access.allowed_types', return_value={'Customer'}), \
                 patch('relay_core.business_access.record_covered', return_value=True), \
                 patch('relay_core.business_groups.title_field', return_value='customer_name'), \
+                patch('relay_core.business_types.profile', return_value=[]), \
                 patch.object(frappe, 'has_permission', return_value=True), patch.object(frappe, 'get_doc', return_value=doc), \
                 patch.object(frappe, 'get_meta', return_value=frappe._dict(fields=fields)):
             summary = reply_context.record_summary('Customer', 'CUST-0001')
         doc.apply_fieldlevel_read_permissions.assert_called_once_with()
         self.assertEqual(summary, {'doctype': 'Customer', 'name': 'CUST-0001', 'title': 'Sample Traders',
                                    'fields': [{'label': 'Customer Group', 'value': 'Retail'}]})
+
+    def test_record_summary_prefers_configured_profile_fields_over_list_view(self):
+        doc = Mock()
+        doc.get.side_effect = {'customer_name': 'Sample Traders', 'customer_group': 'Retail'}.get
+        configured = [{'label': 'Region', 'value': 'South India'}, {'label': 'Blank', 'value': ''}]
+        with patch('relay_core.business_access.allowed_types', return_value={'Customer'}), \
+                patch('relay_core.business_access.record_covered', return_value=True), \
+                patch('relay_core.business_groups.title_field', return_value='customer_name'), \
+                patch('relay_core.business_types.profile', return_value=configured) as profile, \
+                patch.object(frappe, 'has_permission', return_value=True), patch.object(frappe, 'get_doc', return_value=doc), \
+                patch.object(frappe, 'get_meta', side_effect=AssertionError('in_list_view fallback should not run')):
+            summary = reply_context.record_summary('Customer', 'CUST-0001')
+        profile.assert_called_once_with(doc)
+        self.assertEqual(summary, {'doctype': 'Customer', 'name': 'CUST-0001', 'title': 'Sample Traders',
+                                   'fields': [{'label': 'Region', 'value': 'South India'}]})
 
     def test_persona_is_read_with_the_user_permissions(self):
         with patch('relay_core.ai.persona.find', return_value=frappe._dict(persona_name='Mira', instructions=None)) as find:

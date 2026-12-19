@@ -46,6 +46,14 @@ export function useCampaigns() {
   // Relay sends this file to Hub once when the campaign starts; rows carry the Hub media ID.
   const uploadMedia = (file) => run(() => uploadFile(file, "The media file could not be uploaded."));
   const importRows = (mapping) => run(async () => { campaign.value = await coreApi("bulk_campaigns.import_rows", { name: campaign.value.name, mapping }, true); sheet.value = null; });
+  const audienceOptions = (name = campaign.value?.name) => coreApi("campaign_audience.options", { name });
+  const previewAudience = (audience, name = campaign.value?.name) => coreApi("campaign_audience.preview", { name, audience }, true);
+  const searchAudienceContacts = (query, name = campaign.value?.name) => coreApi("campaign_audience.search", { name, query });
+  const importAudience = (audience, mapping) => run(async () => {
+    campaign.value = await coreApi("campaign_audience.import_contacts", { name: campaign.value.name, audience, mapping }, true);
+    sheet.value = null;
+    return campaign.value;
+  });
   const configurePoll = (poll) => run(async () => { campaign.value = await coreApi("campaign_polls.configure", { name: campaign.value.name, poll }, true); });
   const control = (action, values = {}) => run(async () => { campaign.value = await coreApi("bulk_campaigns.control", { name: campaign.value.name, action, ...values }, true); });
   const page = (status, after) => run(async () => {
@@ -85,5 +93,5 @@ export function useCampaigns() {
   useRealtimeRefresh(["Relay Campaign"], ["campaigns"], () => refresh());
   onMounted(refresh);
   onBeforeUnmount(() => { off(); leave?.(); reread.dispose(); });
-  return { busy, error, items, next, campaign, sheet, templates, filter, replyWindow, refresh, open, loadTemplates, create, upload, download, uploadMedia, importRows, configurePoll, control, page };
+  return { busy, error, items, next, campaign, sheet, templates, filter, replyWindow, refresh, open, loadTemplates, create, upload, download, uploadMedia, importRows, audienceOptions, previewAudience, searchAudienceContacts, importAudience, configurePoll, control, page };
 }

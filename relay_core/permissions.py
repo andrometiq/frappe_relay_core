@@ -177,6 +177,8 @@ def after_migrate():
     ensure_default()
     from relay_core.timeline import install_indexes
     install_indexes()
+    from relay_core.relay_core.doctype.relay_message.relay_message import install_indexes as install_message_indexes
+    install_message_indexes()
     from relay_core.ai.memory import install_indexes as install_memory_indexes
     install_memory_indexes()
     frappe.db.add_index('Relay Message', ['relay_contact', 'name'], 'relay_contact_history')
@@ -208,6 +210,8 @@ def after_migrate():
     frappe.db.add_index('Relay Hub Event', ['projection_status','name'], 'relay_event_projection')
     from relay_core.relay_chats import install_index as install_chat_index
     install_chat_index()
+    from relay_core.business_groups import install_all_indexes as install_group_indexes
+    install_group_indexes()
     from relay_core.relay_core.doctype.relay_contact_endpoint.relay_contact_endpoint import install_indexes as install_endpoint_indexes
     install_endpoint_indexes()
     from relay_core.ticket_settings import seed_defaults

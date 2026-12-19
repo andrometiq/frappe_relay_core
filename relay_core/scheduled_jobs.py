@@ -1,35 +1,96 @@
 """Scheduler entry points. Each job returns at once on a site that has no Relay Hub."""
 from collections.abc import Callable
+import hashlib
 
 import frappe
 from relay_core import ai_features
+
+RECOVERY_COOLDOWN_SECONDS = 90
+RECOVERY_JITTER_SECONDS = 60
+RUNNING_LEASE_SECONDS = 55
 
 
 def is_hub_configured() -> bool:
     return bool(frappe.conf.get('relay_hub_url') or frappe.db.get_single_value('Relay Settings', 'hub_url'))
 
 
-def when_hub_configured(method: str, ai: bool = False) -> Callable[[], None]:
+def _recovery_cooldown(method: str) -> int:
+    """Base cooldown plus deterministic per-job jitter so idle per-minute checks stagger instead of herding."""
+    configured = frappe.conf.get('relay_recovery_cooldown_seconds')
+    base = RECOVERY_COOLDOWN_SECONDS if configured is None else max(int(configured), 0)
+    if base <= 0:
+        return 0
+    jitter = int(hashlib.sha256(method.encode()).hexdigest()[:4], 16) % RECOVERY_JITTER_SECONDS
+    return base + jitter
+
+
+def _had_work(result) -> bool:
+    """Whether a recovery job explicitly reported active work (keeps next-minute polling hot when draining)."""
+    if not result:
+        return False
+    if isinstance(result, dict):
+        return any(_had_work(value) for value in result.values())
+    if isinstance(result, (list, tuple, set)):
+        return any(_had_work(value) for value in result)
+    if isinstance(result, (int, float)):
+        return result > 0
+    return True
+
+
+def _cache():
+    cache = getattr(frappe, 'cache', None)
+    return cache if cache is not None and hasattr(cache, 'get_value') and hasattr(cache, 'set_value') else None
+
+
+def when_hub_configured(method: str, ai: bool = False, recovery: bool = False) -> Callable[[], None]:
     def job():
-        if is_hub_configured() and (not ai or ai_features.is_enabled()):
-            frappe.get_attr(method)()
+        if not is_hub_configured() or (ai and not ai_features.is_enabled()):
+            return
+        cache = _cache() if recovery else None
+        idle_key = f'relay-sched-idle:{method}'
+        run_key = f'relay-sched-run:{method}'
+        cooldown = _recovery_cooldown(method) if recovery else 0
+        leased = False
+        if cache is not None:
+            try:
+                if cooldown and cache.get_value(idle_key):
+                    return
+                if hasattr(cache, 'set') and hasattr(cache, 'make_key'):
+                    if not cache.set(cache.make_key(run_key), '1', nx=True, ex=RUNNING_LEASE_SECONDS):
+                        return
+                    leased = True
+            except Exception:
+                cache = None
+        try:
+            result = frappe.get_attr(method)()
+        finally:
+            if leased and cache is not None:
+                try:
+                    cache.delete_value(run_key)
+                except Exception:
+                    pass
+        if cache is not None and cooldown and not _had_work(result):
+            try:
+                cache.set_value(idle_key, 1, expires_in_sec=cooldown)
+            except Exception:
+                pass
 
     job.__doc__ = f'Run {method} when a Relay Hub is configured.'
     return job
 
 
-recover_automation = when_hub_configured('relay_core.automation.service.recover')
-recover_projection = when_hub_configured('relay_core.automation.projection.recover')
-recover_ticket_notifications = when_hub_configured('relay_core.ticket_notifications.recover')
-recover_flows = when_hub_configured('relay_core.flows.service.recover')
-recover_messages = when_hub_configured('relay_core.messaging.recover')
-recover_learning = when_hub_configured('relay_core.learning.service.recover', ai=True)
-recover_summaries = when_hub_configured('relay_core.summaries.recover', ai=True)
-recover_campaigns = when_hub_configured('relay_core.campaigns.recover')
-recover_translations = when_hub_configured('relay_core.translations.recover', ai=True)
-recover_voice_transcripts = when_hub_configured('relay_core.voice_transcripts.recover', ai=True)
-recover_feedback_transcripts = when_hub_configured('relay_core.message_feedback.recover', ai=True)
-recover_business_events = when_hub_configured('relay_core.business_events.recover')
+recover_automation = when_hub_configured('relay_core.automation.service.recover', recovery=True)
+recover_projection = when_hub_configured('relay_core.automation.projection.recover', recovery=True)
+recover_ticket_notifications = when_hub_configured('relay_core.ticket_notifications.recover', recovery=True)
+recover_flows = when_hub_configured('relay_core.flows.service.recover', recovery=True)
+recover_messages = when_hub_configured('relay_core.messaging.recover', recovery=True)
+recover_learning = when_hub_configured('relay_core.learning.service.recover', ai=True, recovery=True)
+recover_summaries = when_hub_configured('relay_core.summaries.recover', ai=True, recovery=True)
+recover_campaigns = when_hub_configured('relay_core.campaigns.recover', recovery=True)
+recover_translations = when_hub_configured('relay_core.translations.recover', ai=True, recovery=True)
+recover_voice_transcripts = when_hub_configured('relay_core.voice_transcripts.recover', ai=True, recovery=True)
+recover_feedback_transcripts = when_hub_configured('relay_core.message_feedback.recover', ai=True, recovery=True)
+recover_business_events = when_hub_configured('relay_core.business_events.recover', recovery=True)
 recover_received_media = when_hub_configured('relay_core.received_media.recover')
 sync_whatsapp_templates = when_hub_configured('relay_core.whatsapp_templates.sync')
 refresh_whatsapp_billing = when_hub_configured('relay_core.billing.refresh_configured')

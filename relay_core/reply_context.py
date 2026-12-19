@@ -58,18 +58,25 @@ def business_of(newest, profile) -> tuple[str, str] | None:
 
 
 def record_summary(doctype: str, name: str) -> dict | None:
-    """The record title and its list-view fields the user may read, or None when the user cannot read the record."""
+    """The record title and its configured Relay Contact Type `profile_fields` (falling back to list-view fields
+    only when `profile_fields` is empty) that the user may read, or None when the user cannot read the record."""
     from relay_core.business_access import readable_links
     from relay_core.business_groups import title_field
+    from relay_core.business_types import profile
     if not readable_links([(doctype, name)]) or not frappe.has_permission(doctype, 'read', doc=name):
         return None
     doc = frappe.get_doc(doctype, name)
     doc.apply_fieldlevel_read_permissions()
-    fields = [field for field in frappe.get_meta(doctype).fields
-              if field.in_list_view and field.fieldtype not in NO_SUMMARY_TYPES and doc.get(field.fieldname) not in (None, '')]
+    configured = profile(doc)
+    if configured:
+        summary_fields = [row for row in configured if row.get('value') not in (None, '')][:RECORD_FIELDS]
+    else:
+        fields = [field for field in frappe.get_meta(doctype).fields
+                  if field.in_list_view and field.fieldtype not in NO_SUMMARY_TYPES and doc.get(field.fieldname) not in (None, '')]
+        summary_fields = [{'label': field.label or field.fieldname, 'value': doc.get(field.fieldname)}
+                          for field in fields[:RECORD_FIELDS]]
     return {'doctype': doctype, 'name': name, 'title': str(doc.get(title_field(doctype)) or name),
-            'fields': [{'label': field.label or field.fieldname, 'value': doc.get(field.fieldname)}
-                       for field in fields[:RECORD_FIELDS]]}
+            'fields': summary_fields}
 
 
 def persona_of(company, business=None) -> dict | None:

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Avatar, Button, ErrorMessage, FeatherIcon, TextInput } from '@relay/ui'
 import { coreApi } from '../../services/coreApi'
-import { appendTiles, browseCrumbs, chatTile, browseRoute, enterBrowse, levelLabel, mergeTiles, moveSentTile, readBrowse, searchLabel, sentTile, tileCount, tileKey, tileUnread } from '../../services/businessBrowse'
+import { appendTiles, browseCrumbs, campaignGroupRoute, chatTile, browseRoute, enterBrowse, levelLabel, mergeTiles, moveSentTile, readBrowse, searchLabel, sentTile, tileCount, tileKey, tileUnread } from '../../services/businessBrowse'
 import { useDebouncedSearch } from '../../composables/useDebouncedSearch'
 import { useRealtimeRefresh } from '../../composables/useRealtimeRefresh'
 import { chatListRefresh, heldRefresh } from '../../services/realtimeRefreshQueue'
@@ -15,10 +15,17 @@ const props = defineProps({ selected: String, selectedDoctype: String, busy: Boo
 const emit = defineEmits(['select', 'contact', 'chat', 'navigate'])
 const base = props.contacts ? '#/contacts' : '#/messages'
 const state = ref(readBrowse(location.hash)), query = ref(state.value.query), items = ref([]), fields = ref([])
-const loading = ref(false), error = ref(''), next = ref(null), heading = ref(null)
+const loading = ref(false), error = ref(''), next = ref(null), heading = ref(null), crumbsNav = ref(null)
+const crumbsOverflow = ref({ start: false, end: false })
+function measureCrumbs() {
+  const el = crumbsNav.value
+  if (!el) { crumbsOverflow.value = { start: false, end: false }; return }
+  crumbsOverflow.value = { start: el.scrollLeft > 2, end: el.scrollLeft + el.clientWidth < el.scrollWidth - 2 }
+}
 // Search filters the shown level; contacts are searched only inside a record and in Not linked.
 const people = computed(() => props.contacts && !!(state.value.record || state.value.unlinked))
 const crumbs = computed(() => browseCrumbs(state.value, fields.value))
+const campaignHref = computed(() => !props.contacts && state.value.doctype ? campaignGroupRoute(state.value) : '')
 // Chats All counts the chats that no business record covers, so its root lists them below the type tiles.
 const rootChats = computed(() => !props.contacts && !state.value.doctype && !props.filters?.business_type && !props.filters?.business_name)
 let sequence = 0
@@ -97,10 +104,17 @@ function readRoute() {
   if (params.has('business_name') || params.has('contact') || params.has('message')) return
   state.value = readBrowse(location.hash); query.value = state.value.query; emit('navigate')
 }
+watch(crumbs, async () => {
+  await nextTick()
+  const el = crumbsNav.value
+  if (!el) { crumbsOverflow.value = { start: false, end: false }; return }
+  el.scrollLeft = el.scrollWidth
+  measureCrumbs()
+}, { flush: 'post', immediate: true })
 watch(state, () => load())
 watch(() => JSON.stringify(props.filters), () => navigate({ ...readBrowse(base), query: '' }))
-onMounted(() => { load(); window.addEventListener('popstate', readRoute); window.addEventListener('hashchange', readRoute) })
-onBeforeUnmount(() => { ++sequence; window.removeEventListener('popstate', readRoute); window.removeEventListener('hashchange', readRoute) })
+onMounted(() => { load(); window.addEventListener('popstate', readRoute); window.addEventListener('hashchange', readRoute); window.addEventListener('resize', measureCrumbs) })
+onBeforeUnmount(() => { ++sequence; window.removeEventListener('popstate', readRoute); window.removeEventListener('hashchange', readRoute); window.removeEventListener('resize', measureCrumbs) })
 // A message elsewhere re-reads the first page and updates the shown tiles in place: no reload, and scroll and loaded pages stay.
 async function refreshLoaded(batch) {
   if (error.value || !items.value.length) return load()
@@ -144,36 +158,51 @@ useRealtimeRefresh(['Relay Message', 'Contact', 'Relay Contact Type'], ['message
 
 <template>
   <section class="business-browser" :aria-busy="loading">
-    <nav v-if="state.doctype || state.unlinked" class="business-crumbs" aria-label="Business navigation">
-      <button v-for="(crumb, index) in crumbs" :key="index" type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" :title="crumb.title" @click="navigate(crumb.state)">
-        <FeatherIcon v-if="index" name="chevron-right" :size="14" aria-hidden="true" />{{ crumb.label }}
+    <div v-if="state.doctype || state.unlinked" class="drill-header">
+      <button v-if="crumbs.length > 1" type="button" class="drill-back" :title="crumbs.slice(1).map(c => c.label).join(' / ')" @click="navigate(crumbs[crumbs.length - 2].state)">
+        <FeatherIcon name="arrow-left" :size="15" aria-hidden="true" />
+        <span class="drill-back-label">{{ crumbs[crumbs.length - 1]?.label }}</span>
+      </button>
+      <a v-if="campaignHref" :href="campaignHref" class="drill-campaign-link hit-zone" title="Send a campaign to this group">
+        <FeatherIcon name="megaphone" :size="13" aria-hidden="true" />
+        <span>Message Group</span>
+      </a>
+    </div>
+    <nav v-if="crumbs.length > 2" ref="crumbsNav" class="business-crumbs" :class="{ 'has-more-start': crumbsOverflow.start, 'has-more-end': crumbsOverflow.end }" aria-label="Business navigation" @scroll.passive="measureCrumbs">
+      <button v-for="(crumb, index) in crumbs" :key="index" type="button" class="hit-zone" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" :title="crumb.title" @click="navigate(crumb.state)">
+        <FeatherIcon v-if="index" name="chevron-right" :size="12" aria-hidden="true" />{{ crumb.label }}
       </button>
     </nav>
-    <h3 ref="heading" tabindex="-1" class="business-level">{{ levelLabel(state, fields) }}</h3>
+    <div class="business-level-bar">
+      <h3 ref="heading" tabindex="-1" class="business-level">{{ levelLabel(state, fields) }}</h3>
+      <span v-if="items.length" class="business-level-count">{{ items.length }}{{ next != null ? '+' : '' }}</span>
+    </div>
     <form class="business-search" role="search" @submit.prevent="search">
       <TextInput v-model="query" type="search" maxlength="80" :aria-label="searchLabel(state, fields)" :placeholder="searchLabel(state, fields)">
-        <template #prefix><FeatherIcon name="search" /></template>
+        <template #prefix><FeatherIcon name="search" :size="14" /></template>
       </TextInput>
     </form>
-    <ErrorMessage :message="error" />
+    <ErrorMessage v-if="error" class="mx-3 mb-2" :message="error" />
     <div class="business-tiles">
       <LoadingRows v-if="loading && !items.length" label="Loading records…" />
       <button v-for="tile in items" :key="tileKey(tile)" type="button" class="business-tile"
+        :class="{ 'is-leaf': ['contact', 'record', 'chat'].includes(tile.kind) }"
         :disabled="busy" :aria-pressed="tile.kind === 'record' && selectedDoctype === tile.doctype && selected === tile.name" @click="choose(tile)">
         <Avatar v-if="['contact', 'record', 'chat'].includes(tile.kind)" :label="tile.label" />
-        <span v-else class="business-tile-icon" aria-hidden="true"><FeatherIcon :name="tile.kind === 'unlinked' ? 'users' : 'folder'" :size="20" /></span>
-        <span class="business-tile-copy"><strong>{{ tile.label }}</strong>
+        <span v-else class="business-tile-icon" aria-hidden="true"><FeatherIcon :name="tile.kind === 'unlinked' ? 'users' : tile.kind === 'type' ? 'building' : 'folder'" :size="17" /></span>
+        <span class="business-tile-copy">
+          <strong>{{ tile.label }}</strong>
           <small v-if="contacts && tile.kind !== 'contact'">{{ tileCount(tile.contact_count, 'contact') }}</small>
           <small v-else-if="tile.kind === 'type' || tile.kind === 'group'">{{ tileCount(tile.record_count, 'record') }}</small>
-          <small v-else-if="tile.kind === 'record'">{{ tile.last_activity ? 'Last activity ' + listTime(tile.last_activity) : 'No activity yet' }}</small>
+          <small v-else-if="tile.kind === 'record'">{{ tile.last_activity ? 'Active ' + listTime(tile.last_activity) : 'No activity yet' }}</small>
           <small v-else-if="tile.kind === 'contact'">{{ tile.mobile_no || tile.name }}</small>
           <small v-else-if="tile.kind === 'chat'">{{ tile.latest_preview || 'No messages yet' }}</small>
         </span>
-        <span v-if="!contacts && tileUnread(tile)" class="directory-unread" :aria-label="tileCount(tileUnread(tile), ['record', 'chat'].includes(tile.kind) ? 'unread message' : 'unread record')">{{ tileUnread(tile) }}</span>
-        <FeatherIcon name="chevron-right" :size="16" aria-hidden="true" />
+        <span v-if="!contacts && tileUnread(tile)" class="directory-unread" :aria-label="tileCount(tileUnread(tile), ['record', 'chat'].includes(tile.kind) ? 'unread message' : 'unread record')">{{ tileUnread(tile) > 99 ? '99+' : tileUnread(tile) }}</span>
+        <FeatherIcon v-if="['type', 'group', 'unlinked'].includes(tile.kind)" name="chevron-right" :size="15" class="business-tile-chevron" aria-hidden="true" />
       </button>
       <p v-if="!loading && !error && !items.length" class="business-empty">No matching {{ people ? 'contacts' : 'records' }}.</p>
-      <Button v-if="error" label="Retry" @click="load()" />
+      <div v-if="error" class="px-3 py-2"><Button label="Retry" @click="load()" /></div>
       <LoadingRows v-if="loading && items.length" label="Loading more…" />
       <span v-if="next != null" ref="moreSentinel" class="business-more" aria-hidden="true" />
     </div>
@@ -181,23 +210,42 @@ useRealtimeRefresh(['Relay Message', 'Contact', 'Relay Contact Type'], ['message
 </template>
 
 <style scoped>
-.business-browser { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; min-width:0; overflow:auto; color:var(--relay-ink); }
-.business-crumbs { display:flex; flex-wrap:wrap; gap:0 4px; padding:4px 12px; }
-.business-crumbs button { display:inline-flex; align-items:center; gap:4px; min-height:44px; min-width:44px; padding:4px; font-size:12px; color:var(--relay-ink-3); overflow-wrap:anywhere; text-align:left; }
+.business-browser { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; min-width:0; overflow:hidden; color:var(--relay-ink); background:var(--relay-panel); }
+.drill-header { display:flex; align-items:center; justify-content:space-between; gap:6px; min-height:40px; padding:0 10px; border-bottom:1px solid var(--relay-stroke); background:var(--relay-layer); flex-shrink:0; }
+.drill-back { display:inline-flex; align-items:center; gap:6px; min-width:0; flex:1; height:30px; padding:0 6px; border-radius:6px; color:var(--relay-ink); font-size:12.5px; font-weight:600; text-align:left; }
+.drill-back:hover { background:var(--relay-hover); }
+.drill-back-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.drill-campaign-link { display:inline-flex; align-items:center; gap:4px; flex:none; height:24px; padding:0 8px; border-radius:6px; background:var(--relay-accent-soft); color:var(--relay-accent-text); font-size:11.5px; font-weight:600; text-decoration:none; white-space:nowrap; }
+.drill-campaign-link:hover { background:var(--relay-accent); color:var(--relay-accent-ink); }
+.business-crumbs { display:flex; flex-wrap:nowrap; align-items:center; gap:2px; padding:4px 10px; overflow-x:auto; border-bottom:1px solid var(--relay-stroke); background:var(--relay-panel); scrollbar-width:none; flex-shrink:0; mask-image:linear-gradient(to right, var(--crumbs-fade-start, #000), #000 18px, #000 calc(100% - 18px), var(--crumbs-fade-end, #000)); }
+.business-crumbs.has-more-start { --crumbs-fade-start:transparent; }
+.business-crumbs.has-more-end { --crumbs-fade-end:transparent; }
+.business-crumbs::-webkit-scrollbar { display:none; }
+.business-crumbs button { display:inline-flex; flex:none; align-items:center; gap:2px; padding:2px 4px; border-radius:4px; font-size:11.5px; color:var(--relay-ink-soft); white-space:nowrap; }
+.business-crumbs button:hover { color:var(--relay-ink); background:var(--relay-hover); }
 .business-crumbs [aria-current=page] { color:var(--relay-ink); font-weight:600; }
-.business-level { padding:0 16px; font-size:14px; font-weight:600; }
-.business-search { padding:12px 16px; }
-.business-search :deep(input) { min-height:44px; }
-.business-tiles { display:flex; flex-direction:column; gap:8px; padding:0 12px 16px; }
-.business-tile { display:flex; align-items:center; gap:12px; min-height:76px; width:100%; padding:12px; text-align:left; border:1px solid var(--relay-stroke); border-radius:12px; background:var(--relay-layer); }
-.business-tile:hover, .business-tile[aria-pressed=true] { background:var(--relay-accent-soft); border-color:var(--relay-accent); }
-.business-tile-icon { display:grid; place-items:center; flex:none; width:40px; height:40px; border-radius:10px; background:var(--relay-accent-soft); color:var(--relay-accent-text); }
-.business-tile-copy { display:flex; flex:1; flex-direction:column; min-width:0; gap:4px; overflow-wrap:anywhere; }
-.business-tile-copy strong { font-size:14px; font-weight:600; }
-.business-more { grid-column:1 / -1; height:1px; }
-.business-tile-copy small, .business-empty { font-size:12px; color:var(--relay-ink-3); }
-.business-tile:focus-visible, .business-crumbs button:focus-visible { outline:2px solid var(--relay-accent); outline-offset:2px; }
-@media (max-width:768px) {
-  .business-browser :deep(input), .business-browser :deep(button:not(.business-tile)) { min-height:44px !important; min-width:44px; }
+.business-level-bar { display:flex; align-items:center; justify-content:space-between; padding:7px 12px 4px; flex-shrink:0; }
+.business-level { font-size:11.5px; font-weight:600; color:var(--relay-ink-soft); }
+.business-level-count { font-size:11px; color:var(--relay-ink-soft); font-variant-numeric:tabular-nums; }
+.business-search { padding:4px 12px 8px; flex-shrink:0; }
+.business-tiles { flex:1 1 0%; min-height:0; overflow-y:auto; overflow-x:hidden; display:flex; flex-direction:column; }
+.business-tile { display:flex; align-items:center; gap:10px; width:100%; height:62px; flex:none; padding:0 12px; text-align:left; border:0; border-bottom:1px solid var(--relay-stroke); background:transparent; content-visibility:auto; contain-intrinsic-size:auto 62px; transition:background-color 110ms ease; }
+.business-tile.is-leaf { height:68px; contain-intrinsic-size:auto 68px; }
+.business-tile:hover { background:var(--relay-hover); }
+.business-tile[aria-pressed=true] { background:var(--relay-accent-soft); box-shadow:inset 3px 0 0 var(--relay-accent); }
+.business-tile-icon { display:grid; place-items:center; flex:none; width:34px; height:34px; border-radius:8px; background:var(--relay-layer-strong); color:var(--relay-ink-2); }
+.business-tile-copy { display:flex; flex:1; flex-direction:column; min-width:0; gap:2px; }
+.business-tile-copy strong { font-size:13px; font-weight:600; color:var(--relay-ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.business-tile-copy small { font-size:11.5px; color:var(--relay-ink-soft); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.business-tile-chevron { flex:none; color:var(--relay-ink-soft); }
+.business-empty { padding:24px 16px; text-align:center; font-size:12.5px; color:var(--relay-ink-soft); }
+.business-more { height:1px; flex:none; }
+.business-tile:focus-visible, .business-crumbs button:focus-visible, .drill-back:focus-visible { outline:2px solid var(--relay-accent); outline-offset:-2px; }
+@media (max-width: 820px) {
+  .drill-header { min-height:42px; padding:0 10px; }
+  .drill-back { height:32px; }
+  .drill-campaign-link { height:28px; padding:0 10px; }
+  .business-crumbs { min-height:32px; padding:5px 10px; }
+  .business-crumbs button { height:24px; padding:0 5px; }
 }
 </style>

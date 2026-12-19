@@ -120,14 +120,15 @@ test('long names shrink with an ellipsis, Desk links are touch targets and conta
   assert.doesNotMatch(dashboard, /coreApi|useRealtimeRefresh/, 'The dashboard reads counts from the page')
 })
 
-test('list pages use the shared sidebar and side panel, and tables stack into cards on phones', () => {
-  for (const file of ['components/whatsapp/WhatsAppTemplates.vue', 'components/TicketsWorkspace.vue', 'components/settings/SettingsLayout.vue']) {
+test('list pages use the shared sidebar or split view and side panel, and tables stack into cards on phones', () => {
+  for (const file of ['components/whatsapp/WhatsAppTemplates.vue', 'components/settings/SettingsLayout.vue']) {
     assert.match(source(file), /<PageSidebar /, file)
   }
+  assert.match(source('components/TicketsWorkspace.vue'), /class="tickets-split"/, 'Tickets uses split-view queue + detail layout')
   assert.match(source('components/AccessWorkspace.vue'), /<SidePanel /)
   assert.match(source('components/whatsapp/TemplateEditor.vue'), /<SidePanel wide /)
   const css = source('pages.css')
-  assert.match(css, /@media\(max-width:768px\)\{[\s\S]*\.page-table thead\{display:none\}/)
+  assert.match(css, /@media\(max-width:820px\)\{[\s\S]*\.page-table thead\{display:none\}/)
   assert.match(css, /\.side-panel\.is-sheet\{position:fixed;inset:0/)
   for (const file of ['components/TicketsWorkspace.vue', 'components/AccessWorkspace.vue', 'components/SiteSettings.vue', 'components/whatsapp/WhatsAppTemplates.vue']) {
     assert.doesNotMatch(source(file), /setInterval|setTimeout\(\s*load/, file + ' does not poll')

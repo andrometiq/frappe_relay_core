@@ -6,7 +6,7 @@ import { activeMobileTab, splitMobileNav } from '../../services/mobileNav'
 const props = defineProps({ items: { type: Array, required: true }, sections: { type: Array, default: () => [] }, view: String, section: String, badge: String })
 const emit = defineEmits(['navigate', 'section'])
 const open = defineModel('open', { type: Boolean, default: false })
-const split = computed(() => splitMobileNav(props.items))
+const split = computed(() => splitMobileNav(props.items, props.sections))
 const activeTab = computed(() => activeMobileTab(split.value.tabs, props.view, props.section))
 const sheet = ref(null)
 function go(name) {

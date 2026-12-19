@@ -272,5 +272,5 @@ async function save() {
 .template-editor-preview { position:sticky; top:0; }
 .template-issues { margin:0; }
 @media (max-width:1180px) { .template-editor-grid { grid-template-columns:minmax(0,1fr); } .template-editor-preview { position:static; } }
-@media (max-width:768px) { .template-editor-fields { grid-template-columns:1fr; } }
+@media (max-width:820px) { .template-editor-fields { grid-template-columns:1fr; } }
 </style>

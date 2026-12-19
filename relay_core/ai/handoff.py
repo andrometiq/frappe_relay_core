@@ -102,6 +102,7 @@ def acknowledge(name):
     if run.status != 'Handoff' or decision.get('handoff_notice') != 'Pending':
         return
     token, notice = outgoing_run.set(run.name), outgoing_notice.set(True)
+    validation_error = getattr(frappe, 'ValidationError', ())
     try:
         with as_user(decision['notice_user']):
             message = frappe.get_doc('Relay Message', run.message)
@@ -113,6 +114,19 @@ def acknowledge(name):
     except (TestModeBlocked, ValueError, frappe.PermissionError):
         decision['handoff_notice'] = 'Blocked'
         frappe.log_error(title='Relay handoff acknowledgement blocked')
+    except validation_error as exc:
+        # e.g. WhatsApp 24h reply window closed — mark Blocked and return cleanly without crashing RQ retries.
+        decision['handoff_notice'] = 'Blocked'
+        clear = getattr(frappe, 'clear_messages', None)
+        if callable(clear):
+            clear()
+        logger_fn = getattr(frappe, 'logger', None)
+        if callable(logger_fn):
+            logger_fn('relay_core').warning(
+                'Relay handoff acknowledgement skipped for %s (validation/reply window closed): %s',
+                name,
+                exc,
+            )
     finally:
         outgoing_notice.reset(notice)
         outgoing_run.reset(token)

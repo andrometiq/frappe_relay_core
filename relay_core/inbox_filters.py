@@ -61,7 +61,8 @@ def business_filter(business_type=None, business_name=None):
     links = frappe.qb.DocType('Dynamic Link')
     linked = frappe.qb.from_(links).select(links.parent).where(links.parenttype == 'Contact').where(links.parent.notnull())
     if business_type == NO_RECORD:
-        enabled = frappe.get_all('Relay Contact Type', filters={'enabled': 1}, pluck='business_doctype', limit_page_length=0)
+        from relay_core.business_access import enabled_business_types
+        enabled = sorted(enabled_business_types())
         if not enabled:
             return None
         return contact.contact.isnull() | contact.contact.notin(linked.where(links.link_doctype.isin(enabled)))

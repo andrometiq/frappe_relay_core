@@ -6,8 +6,9 @@ const TABS = [
   { name: 'WhatsApp', label: 'Templates', icon: 'layout', section: 'templates' },
 ]
 
-export function splitMobileNav(items) {
-  const tabs = TABS.filter(tab => items.some(item => item.name === tab.name))
+export function splitMobileNav(items, sections) {
+  const tabs = TABS.filter(tab => items.some(item => item.name === tab.name)
+    && (!tab.section || !sections || sections.some(section => section.name === tab.section)))
   return { tabs, more: items.filter(item => !TABS.some(tab => tab.name === item.name)) }
 }
 

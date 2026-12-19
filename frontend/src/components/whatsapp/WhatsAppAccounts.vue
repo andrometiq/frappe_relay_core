@@ -153,7 +153,7 @@ onBeforeUnmount(() => stop?.())
 .whatsapp-account button.settings-row-text:focus-visible { outline:2px solid var(--relay-accent); outline-offset:2px; border-radius:4px; }
 .whatsapp-accounts-foot { padding:12px 16px; }
 /* Phones keep the state and default badges and the menu on one line; quality and limit are in Account health. */
-@media (max-width:768px) { .whatsapp-account__more { padding-left:16px; } .whatsapp-account__health > div { grid-template-columns:1fr; gap:2px; }
+@media (max-width:820px) { .whatsapp-account__more { padding-left:16px; } .whatsapp-account__health > div { grid-template-columns:1fr; gap:2px; }
   .whatsapp-meta-badge { display:none; } .whatsapp-account .settings-row { flex-wrap:nowrap; } .whatsapp-account .settings-row-text { flex:1; min-width:0; }
   .whatsapp-account .settings-row-text > :is(b,small) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .whatsapp-account .settings-row-end { flex:none; flex-wrap:nowrap; } }
 </style>
