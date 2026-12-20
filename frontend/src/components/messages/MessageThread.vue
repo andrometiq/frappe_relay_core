@@ -4,7 +4,7 @@ import { readableName } from '../../services/recordTitle'
 import { channelStatus } from '../../services/channelComposition';
 import { deliveryReason } from '../../services/deliveryReason';
 import { useMessageInfo } from "../../composables/useMessageInfo";
-import LoadingRows from "../LoadingRows.vue";
+import ThreadSkeleton from "./ThreadSkeleton.vue";
 import ReadByBubble from "./ReadByBubble.vue";
 import { useRealtimeRefresh } from "../../composables/useRealtimeRefresh";
 import MessageMenu from "./MessageMenu.vue";
@@ -475,7 +475,7 @@ function actions(message) {
     @keydown.esc="cancelSelection"
     @scroll.passive="scrolled"
   >
-    <LoadingRows v-if="busy && !rows.length" label="Loading messages…" :count="3" />
+    <ThreadSkeleton v-if="busy && !rows.length" label="Loading messages…" />
     <div v-if="!rows.length && !busy && !error" class="conversation-empty">
       <h2>No messages yet</h2>
     </div>

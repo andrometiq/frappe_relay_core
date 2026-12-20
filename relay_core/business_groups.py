@@ -782,6 +782,8 @@ def chat_scope(values, prefix='chat_'):
     if (chat_query() or '').strip() == '1=0':
         return '1=0'
     channels = record_scope('Relay Channel', values, prefix + 'channel_')
+    if _unrestricted_scope_sql('Relay Channel', channels):
+        return '1=1'
     return f"((activity.last_channel IS NULL OR activity.last_channel='') OR activity.last_channel IN ({channels}))"
 
 
@@ -1003,10 +1005,12 @@ def ticket_values(tickets, business_type=None):
         fields = columns if doctype == business_type else []
         pairs = ', '.join(f"{frappe.db.escape(field)}, COALESCE(b.{identifier(field)}, '')" for field in fields)
         title = 'b.' + identifier(title_field(doctype))
+        scope_sql = record_scope(doctype, values, f'ticket{index}_')
+        scope_clause = '' if _unrestricted_scope_sql(doctype, scope_sql) else f' AND b.name IN ({scope_sql})'
         queries.append(f"""SELECT %(type{index})s AS business_doctype, b.name AS business_name,
             COALESCE(NULLIF({title}, ''), b.name) AS business_title, JSON_OBJECT({pairs}) AS group_values
             FROM {identifier('tab' + doctype)} b
-            WHERE b.name IN %(names{index})s AND b.name IN ({record_scope(doctype, values, f'ticket{index}_')})""")
+            WHERE b.name IN %(names{index})s{scope_clause}""")
         values.update({f'type{index}': doctype, f'names{index}': tuple(sorted(names))})
     found = frappe.db.sql(' UNION ALL '.join(queries), values, as_dict=True) if queries else []
     by_record = {(row['business_doctype'], row['business_name']): row for row in found}
@@ -1039,26 +1043,53 @@ def claim(doctype, group='', release=False):
     return {'assigned_to':None if release else frappe.session.user}
 
 
-def responsible(contact,user):
+def responsible(contact, user):
     from relay_core.business_access import candidates
-    for dt,name in candidates(contact):
-        field=next(iter(configuration(dt)), '')
-        value=frappe.db.get_value(dt,name,field) if field else ''
-        if frappe.db.get_value('Relay Business Group Claim',key(dt,field,value or ''),'assigned_to')==user:return True
-    return False
+    links = candidates(contact)
+    if not links:
+        return False
+    by_dt = {}
+    for dt, name in links:
+        by_dt.setdefault(dt, []).append(name)
+    claim_keys = []
+    for dt, names in by_dt.items():
+        field = next(iter(configuration(dt)), '')
+        if not field:
+            claim_keys.append(key(dt, '', ''))
+        elif len(names) == 1:
+            value = frappe.db.get_value(dt, names[0], field)
+            claim_keys.append(key(dt, field, value or ''))
+        else:
+            fetched = dict(frappe.get_all(dt, filters={'name': ['in', names]}, fields=['name', field], as_list=True, order_by='', limit_page_length=0))
+            for name in names:
+                claim_keys.append(key(dt, field, fetched.get(name) or ''))
+    unique_keys = list(dict.fromkeys(claim_keys))
+    if len(unique_keys) == 1:
+        return frappe.db.get_value('Relay Business Group Claim', unique_keys[0], 'assigned_to') == user
+    return bool(frappe.get_all('Relay Business Group Claim', filters={'name': ['in', unique_keys], 'assigned_to': user},
+                               pluck='name', order_by='', limit_page_length=1))
 
 
-def responsibility_condition(user,contact_expression):
-    clauses=[]
-    for config in frappe.get_all('Relay Contact Type',filters={'enabled':1},fields=['business_doctype'],limit_page_length=200):
-        dt=config.business_doctype;field=next(iter(configuration(dt)), '')
-        meta=frappe.get_meta(dt)
-        if field and (not meta.get_field(field) or meta.get_field(field).fieldtype not in ('Link','Select','Data')):continue
-        business=frappe.qb.DocType(dt);link=frappe.qb.DocType('Dynamic Link');relay=frappe.qb.DocType('Relay Contact');claim=frappe.qb.DocType('Relay Business Group Claim')
+def responsibility_condition(user, contact_expression):
+    from relay_core.business_access import enabled_business_types
+    clauses = []
+    for dt in sorted(enabled_business_types()):
+        field = next(iter(configuration(dt)), '')
+        meta = frappe.get_meta(dt)
+        if field and (not meta.get_field(field) or meta.get_field(field).fieldtype not in ('Link', 'Select', 'Data')):
+            continue
+        business = frappe.qb.DocType(dt)
+        link = frappe.qb.DocType('Dynamic Link')
+        relay = frappe.qb.DocType('Relay Contact')
+        claim = frappe.qb.DocType('Relay Business Group Claim')
         from pypika.functions import Coalesce
-        query=(frappe.qb.from_(relay).join(link).on((link.parent==relay.contact)&(link.parenttype=='Contact')&(link.parentfield=='links'))
-            .join(business).on((business.name==link.link_name)&(link.link_doctype==dt))
-            .join(claim).on((claim.business_doctype==dt)&(claim.grouping_field==field)&(claim.group_value==(Coalesce(business[field],'') if field else '')))
-            .select(relay.name).where(claim.assigned_to==user))
-        clauses.append(contact_expression+' IN ('+query.get_sql()+')')
-    return '('+' OR '.join(clauses)+')' if clauses else '1=0'
+        from pypika.terms import LiteralValue
+        query = (frappe.qb.from_(relay)
+                 .join(link).on((link.parent == relay.contact) & (link.parenttype == 'Contact') & (link.parentfield == 'links'))
+                 .join(business).on((business.name == link.link_name) & (link.link_doctype == dt))
+                 .join(claim).on((claim.business_doctype == dt) & (claim.grouping_field == field)
+                                 & (claim.group_value == (Coalesce(business[field], '') if field else '')))
+                 .select(1)
+                 .where((relay.name == LiteralValue(contact_expression)) & (claim.assigned_to == user)))
+        clauses.append('EXISTS (' + query.get_sql() + ')')
+    return '(' + ' OR '.join(clauses) + ')' if clauses else '1=0'

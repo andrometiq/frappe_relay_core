@@ -13,7 +13,7 @@ const rowTitle = row => recordTitle(row.kind === 'business' ? row : { display_na
 <template>
   <div class="directory-row" :data-chat="row.name" @contextmenu="emit('menu', $event, row)" @pointerdown="emit('press', $event, row)" @pointerup="emit('release')" @pointercancel="emit('release')">
     <button type="button" :aria-label="'Open chat: ' + rowTitle(row)" class="directory-contact" :class="{ 'is-unread': row.unread }"
-      :aria-pressed="pressed" :disabled="busy" @click="emit('open', row)">
+      :aria-pressed="pressed" @click="emit('open', row)">
       <span class="directory-avatar"><Avatar :label="rowTitle(row)" /></span>
       <span class="directory-contact-copy">
         <span class="directory-contact-top">
@@ -43,7 +43,7 @@ const rowTitle = row => recordTitle(row.kind === 'business' ? row : { display_na
 <style scoped>
 .directory-row { position:relative; height:var(--row-height); overflow:hidden; content-visibility:auto; contain-intrinsic-size:auto var(--row-height); }
 /* Clean 74px fixed-height row: Line 1 name+time, Line 2 preview+unread pill (never clipped), Line 3 channel marks+chips. */
-.directory-rows .directory-row > .directory-contact { position:relative; display:flex; align-items:flex-start; gap:10px; width:100%; height:100%; min-height:0; margin:0; padding:7px 12px; border:0; border-bottom:1px solid var(--relay-stroke); border-radius:0; background:transparent; box-shadow:none; text-align:left; overflow:hidden; transition:background-color 110ms ease; }
+.directory-rows .directory-row > .directory-contact { position:relative; display:flex; align-items:flex-start; gap:10px; width:100%; height:100%; min-height:0; margin:0; padding:7px 12px; border:0; border-bottom:1px solid var(--relay-stroke); border-radius:0; background:transparent; box-shadow:none; text-align:left; overflow:hidden; touch-action:manipulation; transition:background-color 110ms ease; }
 .directory-rows .directory-row > .directory-contact:hover { background:var(--relay-hover); }
 .directory-rows .directory-row > .directory-contact[aria-pressed=true] { background:var(--relay-accent-soft); box-shadow:inset 3px 0 0 var(--relay-accent); }
 .directory-avatar { flex:none; margin-top:1px; }

@@ -192,12 +192,16 @@ def relay_staff(users):
     users = [user for user in users if user]
     if not users:
         return []
-    staff = set(frappe.get_all('User', filters={'name': ['in', users], 'user_type': 'System User', 'enabled': 1}, pluck='name'))
+    extra = {'order_by': ''} if (
+        getattr(getattr(frappe, 'local', None), 'site', None)
+        and getattr(getattr(frappe, 'get_all', None), '__module__', '') == 'frappe'
+    ) else {}
+    staff = set(frappe.get_all('User', filters={'name': ['in', users], 'user_type': 'System User', 'enabled': 1}, pluck='name', **extra))
     if not staff:
         return []
     roles = set(frappe.get_all('Has Role', filters={'parenttype': 'User', 'parent': ['in', list(staff)],
-                                                    'role': ['in', [USER, TEAM_USER, MANAGER, 'System Manager']]}, pluck='parent'))
-    members = set(frappe.get_all('Relay Team Member', filters={'parenttype': 'Relay Team', 'user': ['in', list(staff - roles)]}, pluck='user')) \
+                                                    'role': ['in', [USER, TEAM_USER, MANAGER, 'System Manager']]}, pluck='parent', **extra))
+    members = set(frappe.get_all('Relay Team Member', filters={'parenttype': 'Relay Team', 'user': ['in', list(staff - roles)]}, pluck='user', **extra)) \
         if staff - roles else set()
     # Administrator holds every role without Has Role rows.
     return [user for user in users if user in (roles | members) or (user == 'Administrator' and user in staff)]

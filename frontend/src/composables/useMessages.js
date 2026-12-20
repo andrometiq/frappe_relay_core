@@ -81,12 +81,12 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     });
   }
   let pendingSequence = 0;
-  async function restorePending(older=false) {
+  async function restorePending(older=false, signal=null) {
     const sequence = ++pendingSequence;
     const scope=selected.value || (businessName.value ? businessType.value+':'+businessName.value : '');
     if(!scope)return;
     const values=businessName.value ? {business_doctype:businessType.value,business_name:businessName.value} : {contact:selected.value};
-    const result=await coreApi('messaging.pending_messages',{...values,...(older&&pendingCursor.value?{before:pendingCursor.value}:{})});
+    const result=await apiRead('messaging.pending_messages',{...values,...(older&&pendingCursor.value?{before:pendingCursor.value}:{})},signal);
     if((selected.value || businessType.value+':'+businessName.value)!==scope || sequence!==pendingSequence)return;
     const items=result.items||[];
     pendingCursor.value=result.next||null;
@@ -127,23 +127,133 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
   }
   async function refreshMetadata() {
     const contact=selected.value;if(!contact)return;
-    try {const result=await coreApi('api.conversation_channels',{contact});if(selected.value===contact)channels.value=result.items;}catch(e){if([401,403].includes(e.status)){channels.value=[];rows.value=[];clearRecipient();windows.clear();}}
+    try {const result=await coreApi('api.conversation_channels',{contact});if(selected.value===contact)channels.value=result.items;}catch(e){if([401,403].includes(e.status)){channels.value=[];rows.value=[];clearRecipient();windows.clear();chatCacheClear();}}
   }
   const businessType = ref(""),
     businessName = ref(""),
     businessContext = ref(null),
-    openingBusiness = ref("");
+    openingBusiness = ref(""),
+    revalidating = ref(false);
+  const CHAT_CACHE_MAX = 10;
+  const chatCache = new Map();
+  let navController = null, navToken = 0;
+  function isAbortError(err) {
+    return Boolean(err && (err.name === 'AbortError' || err.code === 20));
+  }
+  function abortNavigation() {
+    navController?.abort();
+    navController = null;
+    ++navToken;
+    revalidating.value = false;
+  }
+  function apiRead(method, values = {}, signal = null) {
+    return signal ? coreApi(method, values, false, { signal }) : coreApi(method, values);
+  }
+  function chatCacheGet(key) {
+    if (!key || !chatCache.has(key)) return null;
+    const entry = chatCache.get(key);
+    chatCache.delete(key);
+    chatCache.set(key, entry);
+    return entry;
+  }
+  function chatCacheSet(key, entry) {
+    if (!key) return;
+    chatCache.delete(key);
+    chatCache.set(key, entry);
+    while (chatCache.size > CHAT_CACHE_MAX) chatCache.delete(chatCache.keys().next().value);
+  }
+  function chatCacheClear() {
+    chatCache.clear();
+  }
+  function currentCacheKey() {
+    if (businessName.value) return 'business:' + JSON.stringify([businessType.value, businessName.value]);
+    if (selected.value) return 'contact:' + selected.value;
+    return '';
+  }
+  function rowsEqual(a, b) {
+    if (a === b) return true;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    if (!a.length) return true;
+    if (a[0]?.name !== b[0]?.name || a.at(-1)?.name !== b.at(-1)?.name) return false;
+    try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+  }
+  function snapshotCurrentChat(res = null) {
+    const key = currentCacheKey();
+    if (!key) return;
+    const existing = chatCache.get(key);
+    if (businessName.value) {
+      if (!res && !rows.value.length && !existing) return;
+      const activeKey = res
+        ? (typeof res.active_thread === 'string' ? res.active_thread : res.active_thread?.key || '')
+        : (existing?.activeThreadKey || '');
+      const baseRes = res || existing?.res || null;
+      const mergedRes = baseRes ? {
+        ...baseRes,
+        ...(businessContext.value && !businessContext.value._optimistic ? { context: businessContext.value } : {}),
+        ...(rows.value.length ? {
+          messages: {
+            items: rows.value,
+            first: before.value,
+            last: last.value,
+            has_more: more.value,
+            has_newer: newer.value,
+            ingestion_cursor: ingestionCursor.value,
+          },
+        } : {}),
+      } : null;
+      chatCacheSet(key, {
+        kind: 'business',
+        doctype: businessType.value,
+        name: businessName.value,
+        activeThreadKey: activeKey,
+        res: mergedRes,
+        context: businessContext.value && !businessContext.value._optimistic ? businessContext.value : (existing?.context || null),
+        rows: rows.value.length ? [...rows.value] : (existing?.rows || []),
+        before: before.value,
+        last: last.value,
+        more: more.value,
+        newer: newer.value,
+        ingestionCursor: ingestionCursor.value,
+        channel: channel.value,
+        endpoint: endpoint.value,
+        source: source.value,
+        viewPosition: viewPosition.value,
+        restored: restored.value,
+        firstUnread: firstUnread.value,
+        savedAt: Date.now(),
+      });
+    } else if (selected.value && rows.value.length) {
+      chatCacheSet(key, {
+        kind: 'contact',
+        contact: selected.value,
+        rows: [...rows.value],
+        before: before.value,
+        last: last.value,
+        more: more.value,
+        newer: newer.value,
+        ingestionCursor: ingestionCursor.value,
+        channels: [...channels.value],
+        channel: channel.value,
+        endpoint: endpoint.value,
+        source: source.value,
+        viewPosition: viewPosition.value,
+        restored: restored.value,
+        firstUnread: firstUnread.value,
+        savedAt: Date.now(),
+      });
+    }
+  }
   const conversationIdentity = () => businessName.value
     ? JSON.stringify(['business',businessType.value,businessName.value])
     : selected.value ? JSON.stringify(['contact',selected.value]) : '';
-  function historyRequest(values = {}) {
+  function historyRequest(values = {}, signal = null) {
     return businessName.value
-      ? coreApi("business_inbox.messages", {
+      ? apiRead("business_inbox.messages", {
           doctype: businessType.value,
           name: businessName.value,
           ...values,
-        })
-      : coreApi("api.messages", { contact: selected.value, ...values });
+        }, signal)
+      : apiRead("api.messages", { contact: selected.value, ...values }, signal);
   }
   const quoting = ref(false);
   // A source staff chose sends from its own channel; any other source lets the server pick the reply channel.
@@ -186,6 +296,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
   }
   function saveWindow() {
     flushPosition();
+    snapshotCurrentChat();
     const conversation=selected.value || businessType.value+':'+businessName.value;
     preferredChannels.delete(conversation);preferredChannels.set(conversation,channel.value);
     while(preferredChannels.size>30)preferredChannels.delete(preferredChannels.keys().next().value);
@@ -233,22 +344,22 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     clearTimeout(positionTimer);positionTimer=setTimeout(flushPosition,800);
   }
   // An opening conversation may pass its view state request, started together with its other reads.
-  async function restoreSavedView(usePreferred=false,savedRequest=null) {
+  async function restoreSavedView(usePreferred=false,savedRequest=null,signal=null) {
     if(!selected.value&&!businessName.value)return;
     const generation=++requestSequence;
     const identity=conversationIdentity();
     const saved=await (savedRequest||(businessName.value
-      ? coreApi('business_inbox.view_state',{doctype:businessType.value,name:businessName.value})
-      : coreApi('inbox.view_state',{contact:selected.value,...(usePreferred?{}:{channel:channel.value})})));
+      ? apiRead('business_inbox.view_state',{doctype:businessType.value,name:businessName.value},signal)
+      : apiRead('inbox.view_state',{contact:selected.value,...(usePreferred?{}:{channel:channel.value})},signal)));
     if(generation!==requestSequence||identity!==conversationIdentity())return;
     if(!businessName.value&&usePreferred && saved.channel && channels.value.some(row=>row.value===saved.channel)){channel.value=saved.channel;clearRecipient();}
     // A contact conversation opens at its first unread message, otherwise at the newest one.
     const target=businessName.value ? !saved.atBottom && saved.name : saved.first_unread;
-    if(!target){await history();return;}
-    const [checkpoint,page]=await Promise.all([historyRequest({limit:1,...threadFilter()}),
+    if(!target){await history(false,false,signal);return;}
+    const [checkpoint,page]=await Promise.all([historyRequest({limit:1,...threadFilter()},signal),
       businessName.value
-        ? coreApi('business_inbox.message_context',{doctype:businessType.value,name:businessName.value,message:target})
-        : coreApi('api.message_context',{message:target,...(channel.value?{channel:channel.value}:{})})]);
+        ? apiRead('business_inbox.message_context',{doctype:businessType.value,name:businessName.value,message:target},signal)
+        : apiRead('api.message_context',{message:target,...(channel.value?{channel:channel.value}:{})},signal)]);
     if(generation!==requestSequence||identity!==conversationIdentity())return;
     ingestionCursor.value=checkpoint.ingestion_cursor||'RELAY-MSG-0000000000';
     rows.value=page.items;before.value=page.first;last.value=page.last;more.value=page.has_more;newer.value=page.has_newer;
@@ -256,6 +367,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     restored.value=target;firstUnread.value=businessName.value ? '' : target;
     if(!source.value)source.value=defaultSendSource(rows.value,capabilities.value);
     updateChannels();
+    snapshotCurrentChat();
   }
   function appendRows(items) {
     const combined = [...new Map([...rows.value, ...items].map(row=>[row.name,row])).values()]
@@ -291,7 +403,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
   const changedQueued = new Set();
   function refreshError(err) {
     connectionError.value = err.message || 'Live updates unavailable.';
-    if([401,403].includes(err.status)){rows.value=[];pendingMessages.value=[];clearArrivals();clearRecipient();windows.clear();}
+    if([401,403].includes(err.status)){rows.value=[];pendingMessages.value=[];clearArrivals();clearRecipient();windows.clear();chatCacheClear();}
   }
   async function refreshNew() {
     if (refreshing || busy.value || !(selected.value || businessName.value) || document.visibilityState !== 'visible') return;
@@ -385,6 +497,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     const current=()=>generation===requestSequence && identity===conversationIdentity();
     if(kinds.has('reconnect') || kinds.has('visible') || kinds.has('message_actions')) {
       windows.clear();
+      if(kinds.has('reconnect'))chatCacheClear();
       try { await restorePending(); } catch(e) { if(current() && [401,403].includes(e.status))refreshError(e); }
       if(!current())return;
       await refreshPendingStatuses().catch(()=>{});
@@ -396,6 +509,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     if(document.visibilityState !== 'visible')return;
     if(kinds.has('reconnect'))pagingError.value='';
     if(kinds.has('permissions')){++requestSequence;windows.clear();quietReload=true;}
+    if(kinds.has('permissions'))chatCacheClear();
     // Queued before a busy return, so the refresh after the action still re-reads them.
     if(kinds.has('reconnect') || kinds.has('visible'))sweepQueued=true;
     for(const name of messages||[])changedQueued.add(name);
@@ -418,7 +532,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
   watch(() => busy.value || sending.value > 0, value => {
     if (!value && actionRefreshPending) refreshActionState().catch(()=>{});
   });
-  onBeforeUnmount(() => { flushPosition(); ++requestSequence; });
+  onBeforeUnmount(() => { flushPosition(); abortNavigation(); ++requestSequence; });
   const sourceContext = computed(() =>
     objectValue(source.value?.provider_context),
   );
@@ -464,23 +578,65 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     }catch(e){if(generation===directorySequence)error.value=e.message;}
   }
 
+  async function runNavigation(work, { silent = false } = {}) {
+    abortNavigation();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    navController = controller;
+    const token = ++navToken;
+    const signal = controller?.signal || null;
+    error.value = "";
+    notice.value = "";
+    loadFailed.value = null;
+    if (silent) revalidating.value = true;
+    else busy.value = true;
+    try {
+      await work({ token, signal, isCurrent: () => token === navToken });
+    } catch (e) {
+      if (isAbortError(e) || token !== navToken) return;
+      if ([401, 403].includes(e?.status)) {
+        chatCacheClear();
+        windows.clear();
+        rows.value = [];
+        pendingMessages.value = [];
+        source.value = null;
+        clearArrivals();
+        clearRecipient();
+      }
+      if (!silent || !rows.value.length || [401, 403].includes(e?.status)) {
+        loadFailed.value = { status: e?.status || 0, message: e?.message || 'Could not load chat.' };
+        error.value = e?.message || 'Could not load chat.';
+      } else {
+        connectionError.value = e?.message || 'Live updates unavailable.';
+      }
+    } finally {
+      if (token === navToken) {
+        if (navController === controller) navController = null;
+        busy.value = false;
+        revalidating.value = false;
+        if (restoredRefreshPending) await refreshVisible();
+      }
+    }
+  }
   // Opens one thread: its channel and contact endpoint. It opens at its first unread message, else at its newest one.
   // The thread's newest message is the reply source, so a reply goes back on the same channel to the same endpoint.
   function openThread(thread) {
-    if (busy.value || !thread) return;
+    if (!thread) return;
     if (channel.value === thread.channel && endpoint.value === (thread.endpoint || '') && (rows.value.length || last.value)) return;
     clearRecipient();saveWindow();clearArrivals();++requestSequence;
     channel.value=thread.channel;endpoint.value=thread.endpoint||'';
     rows.value=[];source.value=null;pinnedSource.value=null;quoting.value=false;viewPosition.value=null;
     restored.value='';firstUnread.value='';newArrivals.value=0;before.value=null;last.value=null;newer.value=false;more.value=false;
-    if (restoreWindow()) { loadFailed.value = null; return refreshVisible(); }
-    return run(loading(async () => {
-      await history();
+    if (restoreWindow()) { abortNavigation(); busy.value = false; loadFailed.value = null; return refreshVisible(); }
+    return runNavigation(async ({ signal, isCurrent }) => {
+      await history(false, false, signal);
+      if (!isCurrent()) return;
       const unread = thread.first_unread;
-      if (!unread || !rows.value.some(row => row.name === unread)) return;
-      firstUnread.value = unread; restored.value = unread;
-      viewPosition.value = { name: unread, offset: UNREAD_OFFSET, atBottom: false };
-    }));
+      if (unread && rows.value.some(row => row.name === unread)) {
+        firstUnread.value = unread; restored.value = unread;
+        viewPosition.value = { name: unread, offset: UNREAD_OFFSET, atBottom: false };
+      }
+      snapshotCurrentChat();
+    });
   }
 
   // The newest page refreshes the newest rows in place; older loaded rows stay, so a quiet reload never moves the reader.
@@ -491,14 +647,14 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     return [...rows.value.slice(0, index), ...items.map((row) => (shown.has(row.name) ? Object.assign(shown.get(row.name), row) : row))];
   }
 
-  async function history(older = false, merge = false) {
+  async function history(older = false, merge = false, signal = null) {
     const generation = ++requestSequence,
       identity = conversationIdentity();
     const page = await historyRequest({
       limit: 50,
       ...threadFilter(),
       ...(older && before.value ? { before: before.value } : {}),
-    });
+    }, signal);
     if (generation !== requestSequence || identity !== conversationIdentity()) return;
     // An older page only adds rows above: loaded rows stay, so nothing below needs loading again.
     const seen = new Set((older ? rows.value : []).map((row) => row.name));
@@ -510,6 +666,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     updateChannels();
     if (!older && !source.value && threads && channel.value) source.value = pinnedSource.value = threadSource(rows.value);
     else if (!older && !source.value && !businessName.value) source.value = defaultSendSource(rows.value, capabilities.value);
+    if (!older) snapshotCurrentChat();
   }
   // The open thread's newest sent or received message; every message of a thread has its channel and endpoint.
   const threadSource = items => items.findLast(row => !row._pending && row.channel === channel.value && (row.sender_endpoint || '') === endpoint.value) || null;
@@ -521,7 +678,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
   }
 
   function open(contact) {
-    if (busy.value || !contact) return;
+    if (!contact) return;
     clearRecipient();saveWindow();clearArrivals();
     ++requestSequence;
     openingBusiness.value = "";
@@ -536,6 +693,7 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     attachment.value = null;
     selected.value = contact;
     source.value = null;
+    pinnedSource.value = null;
     quoting.value = false;
     rows.value = [];
     before.value = null;
@@ -545,13 +703,41 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     endpoint.value = "";
     channels.value = [];
     clearRecipient();
-    return run(loading(async () => {
-      const saved=threads ? null : coreApi('inbox.view_state',{contact});
-      saved?.catch(()=>{});
-      const [metadata]=await Promise.all([coreApi('api.conversation_channels',{contact}),restorePending()]);
-      channels.value=metadata.items;
-      if(!threads)await restoreSavedView(true,saved);
-    }));
+    const cached = chatCacheGet('contact:' + contact);
+    const cacheHit = Boolean(cached && Array.isArray(cached.rows) && cached.rows.length);
+    if (cacheHit) {
+      rows.value = [...cached.rows];
+      before.value = cached.before ?? cached.rows[0]?.name ?? null;
+      last.value = cached.last ?? cached.rows.at(-1)?.name ?? null;
+      more.value = Boolean(cached.more);
+      newer.value = Boolean(cached.newer);
+      ingestionCursor.value = cached.ingestionCursor || cached.rows.at(-1)?.name || 'RELAY-MSG-0000000000';
+      channels.value = Array.isArray(cached.channels) ? [...cached.channels] : [];
+      channel.value = cached.channel || '';
+      endpoint.value = cached.endpoint || '';
+      source.value = cached.source || (threads && channel.value ? threadSource(rows.value) : defaultSendSource(rows.value, capabilities.value));
+      if (threads && channel.value) pinnedSource.value = source.value;
+      viewPosition.value = cached.viewPosition || null;
+      restored.value = cached.restored || '';
+      firstUnread.value = cached.firstUnread || '';
+    }
+    const identity = conversationIdentity();
+    return runNavigation(async ({ signal, isCurrent }) => {
+      const saved = threads ? null : apiRead('inbox.view_state', { contact }, signal);
+      saved?.catch(() => {});
+      const [metadata] = await Promise.all([
+        apiRead('api.conversation_channels', { contact }, signal),
+        restorePending(false, signal),
+      ]);
+      if (!isCurrent() || identity !== conversationIdentity()) return;
+      channels.value = metadata.items;
+      if (!threads) {
+        await restoreSavedView(true, saved, signal);
+      } else if (cacheHit && channel.value) {
+        await history(false, false, signal);
+      }
+      if (isCurrent() && identity === conversationIdentity()) snapshotCurrentChat();
+    }, { silent: cacheHit });
   }
   // A conversation that failed to open stays open with a retry; only a missing or forbidden one leaves.
   const loadFailed = ref(null);
@@ -571,23 +757,26 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     openRoute("#/messages?" + params.toString(), replace);
   }
   function clearSelection(updateRoute = true) {
-    clearRecipient();saveWindow();clearArrivals();++requestSequence;loadFailed.value=null;
+    clearRecipient();saveWindow();clearArrivals();abortNavigation();++requestSequence;loadFailed.value=null;busy.value=false;
     openingBusiness.value="";
     selected.value="";businessName.value="";businessType.value="";businessContext.value=null;
-    rows.value=[];source.value=null;quoting.value=false;endpoint.value="";if(threads)channel.value="";
+    rows.value=[];source.value=null;pinnedSource.value=null;quoting.value=false;endpoint.value="";if(threads)channel.value="";
     if(updateRoute && location.hash.split('?')[0]==='#/messages')closeRoute("#/messages");
   }
   function isOpenFallbackError(err) {
     return err?.status === 404 || err?.status === 501 || err?.exceptionType === 'NotImplementedError'
       || /unexpected method|not implemented|has no attribute|failed to get method/i.test(String(err?.message || ''));
   }
-  function hydrateOpen(res) {
+  function hydrateOpen(res, { revalidate = false } = {}) {
     if (!res || typeof res !== 'object') return;
     if (res.context !== undefined) businessContext.value = res.context;
     const threadList = Array.isArray(res.threads) ? res.threads : (res.threads?.items || []);
     const active = typeof res.active_thread === 'string'
       ? (threadList.find(item => item.key === res.active_thread) || null)
       : (res.active_thread || null);
+    const sameThread = Boolean(
+      revalidate && active && channel.value === (active.channel || '') && endpoint.value === (active.endpoint || ''),
+    );
     if (active) {
       channel.value = active.channel || '';
       endpoint.value = active.endpoint || '';
@@ -597,22 +786,30 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
       : (res.messages || null);
     if (page) {
       const items = page.items || [];
-      clearArrivals();
-      rows.value = items;
-      ingestionCursor.value = page.ingestion_cursor || items.at(-1)?.name || 'RELAY-MSG-0000000000';
-      before.value = page.first ?? items[0]?.name ?? null;
-      last.value = page.last ?? items.at(-1)?.name ?? null;
-      more.value = Boolean(page.has_more);
-      newer.value = Boolean(page.has_newer);
+      const unchanged = sameThread && rowsEqual(rows.value, items);
+      if (!unchanged) {
+        clearArrivals();
+        const mergeInPlace = sameThread && rows.value.length > items.length && items.length > 0;
+        rows.value = mergeInPlace ? mergeNewest(items) : items;
+        ingestionCursor.value = page.ingestion_cursor || items.at(-1)?.name || 'RELAY-MSG-0000000000';
+        if (!mergeInPlace) before.value = page.first ?? items[0]?.name ?? null;
+        last.value = page.last ?? items.at(-1)?.name ?? null;
+        if (!mergeInPlace) more.value = Boolean(page.has_more);
+        newer.value = Boolean(page.has_newer);
+      } else {
+        ingestionCursor.value = page.ingestion_cursor || ingestionCursor.value;
+      }
       updateChannels();
       if (threads && channel.value) source.value = pinnedSource.value = threadSource(rows.value);
       else if (!businessName.value) source.value = defaultSendSource(rows.value, capabilities.value);
-      const unread = active?.first_unread;
-      if (unread && rows.value.some(row => row.name === unread)) {
-        firstUnread.value = unread; restored.value = unread;
-        viewPosition.value = { name: unread, offset: UNREAD_OFFSET, atBottom: false };
-      } else {
-        firstUnread.value = ''; restored.value = ''; viewPosition.value = null;
+      if (!sameThread) {
+        const unread = active?.first_unread;
+        if (unread && rows.value.some(row => row.name === unread)) {
+          firstUnread.value = unread; restored.value = unread;
+          viewPosition.value = { name: unread, offset: UNREAD_OFFSET, atBottom: false };
+        } else {
+          firstUnread.value = ''; restored.value = ''; viewPosition.value = null;
+        }
       }
     }
     if (res.pending !== undefined) {
@@ -634,20 +831,46 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
       if (seed && names.length) seed(names, res.readers);
     }
   }
+  function optimisticBusinessContext(doctype, name, record) {
+    if (!record || typeof record !== 'object') return null;
+    const channelsList = Array.isArray(record.threads) && record.threads.length
+      ? record.threads
+      : Array.isArray(record.channels) && record.channels.length
+        ? record.channels
+        : record.channel ? [{ channel: record.channel, provider: record.provider || '' }] : [];
+    const groups = Array.isArray(record.groups) ? record.groups : [];
+    const groupingValue = record.grouping_value || record.group || groups.map(g => g?.value || g).filter(Boolean).join(' › ');
+    return {
+      name,
+      title: record.label || record.title || name,
+      doctype,
+      doctype_label: record.doctype_label || doctype,
+      grouping_value: groupingValue,
+      groups,
+      channels: channelsList,
+      _optimistic: true,
+    };
+  }
   function openBusiness(doctype, record, updateRoute = true) {
-    const name=typeof record==='string'?record:record?.name;
-    if (busy.value || !doctype || !name) return;
-    const switching=!!(selected.value||businessName.value);
-    clearRecipient();saveWindow();clearArrivals();
+    const name = typeof record === 'string' ? record : (record?.name || record?.record || '');
+    if (!doctype || !name) return;
+    const switching = !!(selected.value || businessName.value);
+    clearRecipient(); saveWindow(); clearArrivals();
     const generation = ++requestSequence;
     const scopeKey = JSON.stringify([doctype, name]);
+    const cacheKey = 'business:' + scopeKey;
+    const params = new URLSearchParams(location.hash.split('?')[1] || '');
+    const routedThread = params.get('business_doctype') === doctype && params.get('business_name') === name
+      ? (params.get('thread') || '') : '';
+    const cached = chatCacheGet(cacheKey);
+    const cacheHitRes = Boolean(cached?.res && (!routedThread || cached.activeThreadKey === routedThread));
+    const cacheHitFallback = Boolean(!cacheHitRes && cached && Array.isArray(cached.rows) && cached.rows.length && (!routedThread || !threads));
+    const cacheHit = cacheHitRes || cacheHitFallback;
+
     openingBusiness.value = scopeKey;
     selected.value = "";
     businessType.value = doctype;
     businessName.value = name;
-    businessContext.value = typeof record==='object' ? {
-      name, title:record.label||name, doctype, doctype_label:doctype,
-    } : null;
     rows.value = [];
     source.value = null;
     pinnedSource.value = null;
@@ -658,45 +881,70 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     last.value = null;
     ingestionCursor.value = 'RELAY-MSG-0000000000';
     newer.value = false;
-    restored.value = "";firstUnread.value = "";
+    restored.value = ""; firstUnread.value = "";
     viewPosition.value = null;
     more.value = false;
     channel.value = "";
     endpoint.value = "";
     channels.value = [];
     clearRecipient();
-    if(updateRoute)businessRoute(doctype,name,switching);
-    const params = new URLSearchParams(location.hash.split('?')[1] || '');
-    const routedThread = params.get('business_doctype') === doctype && params.get('business_name') === name
-      ? (params.get('thread') || '') : '';
+
+    if (cacheHitRes) {
+      hydrateOpen(cached.res);
+      if (typeof onBusinessOpen === 'function') onBusinessOpen(cached.res, { doctype, name, scope: scopeKey, fromCache: true });
+    } else if (cacheHitFallback) {
+      businessContext.value = cached.context || optimisticBusinessContext(doctype, name, record);
+      rows.value = [...cached.rows];
+      before.value = cached.before ?? cached.rows[0]?.name ?? null;
+      last.value = cached.last ?? cached.rows.at(-1)?.name ?? null;
+      more.value = Boolean(cached.more);
+      newer.value = Boolean(cached.newer);
+      ingestionCursor.value = cached.ingestionCursor || cached.rows.at(-1)?.name || 'RELAY-MSG-0000000000';
+      channel.value = cached.channel || '';
+      endpoint.value = cached.endpoint || '';
+      source.value = cached.source || null;
+      viewPosition.value = cached.viewPosition || null;
+      restored.value = cached.restored || '';
+      firstUnread.value = cached.firstUnread || '';
+    } else {
+      businessContext.value = cached?.context || optimisticBusinessContext(doctype, name, record);
+    }
+
+    if (updateRoute) businessRoute(doctype, name, switching);
     const identity = conversationIdentity();
-    return run(async () => {
+    return runNavigation(async ({ signal, isCurrent }) => {
       try {
-        await loading(async () => {
-          try {
-            const res = await coreApi('business_inbox.open', {
-              business_doctype: doctype,
-              business_name: name,
-              ...(routedThread ? { thread: routedThread } : {}),
-              limit: 50,
-            });
-            if (generation !== requestSequence || identity !== conversationIdentity()) return;
-            hydrateOpen(res);
-            if (typeof onBusinessOpen === 'function') onBusinessOpen(res, { doctype, name, scope: scopeKey });
-            return;
-          } catch (e) {
-            if (generation !== requestSequence || identity !== conversationIdentity()) return;
-            if (!isOpenFallbackError(e)) throw e;
-          }
-          if (openingBusiness.value === scopeKey) openingBusiness.value = '';
-          businessContext.value = await coreApi('business_inbox.context', { doctype, name });
-          if (!threads && !restoreWindow()) await restoreSavedView();
-          await restorePending();
-        })();
-      } finally {
+        try {
+          const res = await apiRead('business_inbox.open', {
+            business_doctype: doctype,
+            business_name: name,
+            ...(routedThread ? { thread: routedThread } : {}),
+            limit: 50,
+          }, signal);
+          if (!isCurrent() || generation !== requestSequence || identity !== conversationIdentity()) return;
+          hydrateOpen(res, { revalidate: cacheHitRes });
+          snapshotCurrentChat(res);
+          if (typeof onBusinessOpen === 'function') onBusinessOpen(res, { doctype, name, scope: scopeKey, revalidate: cacheHitRes });
+          return;
+        } catch (e) {
+          if (isAbortError(e) || !isCurrent() || generation !== requestSequence || identity !== conversationIdentity()) return;
+          if (!isOpenFallbackError(e)) throw e;
+        }
         if (openingBusiness.value === scopeKey) openingBusiness.value = '';
+        const ctx = await apiRead('business_inbox.context', { doctype, name }, signal);
+        if (!isCurrent() || identity !== conversationIdentity()) return;
+        businessContext.value = ctx;
+        if (!threads) {
+          if (!cacheHitFallback && !restoreWindow()) await restoreSavedView(false, null, signal);
+          else await refreshVisible();
+        }
+        if (!isCurrent() || identity !== conversationIdentity()) return;
+        await restorePending(false, signal);
+        if (isCurrent() && identity === conversationIdentity()) snapshotCurrentChat();
+      } finally {
+        if (openingBusiness.value === scopeKey && isCurrent()) openingBusiness.value = '';
       }
-    });
+    }, { silent: cacheHit });
   }
   // Paging has its own flag: it must not disable the chat or wait for a send.
   // A failed page shows its own retry and does not block the chat.
@@ -1023,6 +1271,8 @@ export function useMessages({ threads = false, onBusinessOpen = null } = {}) {
     businessName,
     businessContext,
     openingBusiness,
+    revalidating,
+    clearChatCache: chatCacheClear,
     hydrateOpen,
     openBusiness,
     attachment,

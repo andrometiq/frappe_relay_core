@@ -20,11 +20,27 @@ def directory(after=None, limit=30, with_total=0):
     page = {'total': list_count(EVENT, {})} if frappe.utils.cint(with_total) else {}
     rows = frappe.get_list(EVENT, filters={'name': ['>', after]} if after else {},
         fields=['name', *FIELDS, 'memory_status'], order_by='name asc', page_length=limit + 1)
-    for row in rows[:limit]:
-        doc = frappe.get_doc(EVENT, row.name)
-        doc.check_permission('read')
-        row.audience = [entry.business_doctype for entry in doc.audience]
-    return {'items': rows[:limit], 'next': rows[limit - 1].name if len(rows) > limit else None, **page}
+    page_rows = rows[:limit]
+    from relay_core.business_access import _is_real_db
+    if page_rows and _is_real_db():
+        event_names = [row.name for row in page_rows]
+        audience_by_event = {}
+        for entry in frappe.get_all(
+            'Relay AI Event Audience',
+            filters={'parenttype': EVENT, 'parentfield': 'audience', 'parent': ['in', event_names]},
+            fields=['parent', 'business_doctype'],
+            order_by='idx asc',
+            limit_page_length=0,
+        ):
+            audience_by_event.setdefault(entry.parent, []).append(entry.business_doctype)
+        for row in page_rows:
+            row.audience = audience_by_event.get(row.name, [])
+    else:
+        for row in page_rows:
+            doc = frappe.get_doc(EVENT, row.name)
+            doc.check_permission('read')
+            row.audience = [entry.business_doctype for entry in doc.audience]
+    return {'items': page_rows, 'next': rows[limit - 1].name if len(rows) > limit else None, **page}
 
 
 @frappe.whitelist(methods=['POST'])

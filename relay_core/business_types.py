@@ -71,17 +71,40 @@ def profile(doc):
     meta = frappe.get_meta(doc.doctype)
     rows = profile_field_rows(doc.doctype)
     picked = [(row, meta.get_field(row.fieldname)) for row in rows]
-    return [{'label': row.label or field.label or field.fieldname, 'value': display_value(doc, field)}
-            for row, field in picked if is_profile_field(field)]
+    valid = [(row, field) for row, field in picked if is_profile_field(field)]
+    # Batch link title lookups per target DocType to avoid N+1 when multiple Link profile fields target the same DocType.
+    link_targets = {}
+    for _, field in valid:
+        if field.fieldtype == 'Link' and field.options:
+            val = doc.get(field.fieldname)
+            if val not in (None, ''):
+                link_targets.setdefault(field.options, set()).add(val)
+    link_titles = {}
+    for target_dt, names in link_targets.items():
+        tf = frappe.get_meta(target_dt).title_field
+        if not tf:
+            continue
+        if len(names) == 1:
+            nm = next(iter(names))
+            link_titles[(target_dt, nm)] = str(frappe.db.get_value(target_dt, nm, tf) or nm)
+        else:
+            fetched = dict(frappe.get_all(target_dt, filters={'name': ['in', sorted(names)]},
+                                          fields=['name', tf], as_list=True, order_by='', limit_page_length=0))
+            for nm in names:
+                link_titles[(target_dt, nm)] = str(fetched.get(nm) or nm)
+    return [{'label': row.label or field.label or field.fieldname, 'value': display_value(doc, field, link_titles)}
+            for row, field in valid]
 
 
-def display_value(doc, field):
+def display_value(doc, field, link_titles=None):
     value = doc.get(field.fieldname)
     if field.fieldtype == 'Check':
         return 'Yes' if value else 'No'
     if value in (None, ''):
         return ''
     if field.fieldtype == 'Link':
+        if link_titles is not None and (field.options, value) in link_titles:
+            return link_titles[(field.options, value)]
         return link_title(field.options, value)
     return str(frappe.format_value(value, field, doc))
 
@@ -104,10 +127,11 @@ def picker_options():
 
 def with_groups(row, config=None):
     from relay_core.business_groups import configuration
+    config = config if config is not None else _cached_type_doc(row['business_doctype'])
     fields = configuration(row['business_doctype'], config=config)
     result = frappe._dict(row, grouping_field=fields[0] if fields else '', grouping_fields=fields)
     if can_manage():
-        config = config or frappe.get_doc('Relay Contact Type', row['business_doctype'])
+        config = config if config is not None else frappe.get_doc('Relay Contact Type', row['business_doctype'])
         result.users = [item.user for item in config.get('users') or []]
     return result
 

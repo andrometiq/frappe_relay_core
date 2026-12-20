@@ -30,7 +30,7 @@ export function startRealtime() {
   return starting
 }
 function connect(io,root) {
-  socket=io(socketOrigin(location,root.dataset.socketPort)+'/'+root.dataset.site,{withCredentials:true,transports:['websocket'],reconnection:true,reconnectionDelay:1000,reconnectionDelayMax:10000})
+  socket=io(socketOrigin(location,root.dataset.socketPort)+'/'+root.dataset.site,{withCredentials:true,transports:['websocket','polling'],tryAllTransports:true,reconnection:true,reconnectionDelay:1000,reconnectionDelayMax:10000})
   socket.on('connect',()=>{
     realtimeStatus.value='Live'
     for(const key of rooms.keys())emitRoom(key,true)

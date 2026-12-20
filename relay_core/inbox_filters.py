@@ -51,6 +51,7 @@ def business_filter(business_type=None, business_name=None):
     """A Relay Contact condition for one business type or record, or for chats with no record (`none`).
 
     A chat belongs to the records that its Frappe Contact links to, as in business_access.candidates."""
+    from pypika.terms import ExistsCriterion
     if business_name and (not business_type or business_type == NO_RECORD):
         frappe.throw('Choose a business type for the record')
     if not business_type:
@@ -59,17 +60,18 @@ def business_filter(business_type=None, business_name=None):
         frappe.throw('Invalid business record')
     contact = frappe.qb.DocType('Relay Contact')
     links = frappe.qb.DocType('Dynamic Link')
-    linked = frappe.qb.from_(links).select(links.parent).where(links.parenttype == 'Contact').where(links.parent.notnull())
+    linked = (frappe.qb.from_(links).select(1)
+              .where((links.parent == contact.contact) & (links.parenttype == 'Contact') & (links.parentfield == 'links')))
     if business_type == NO_RECORD:
         from relay_core.business_access import enabled_business_types
         enabled = sorted(enabled_business_types())
         if not enabled:
             return None
-        return contact.contact.isnull() | contact.contact.notin(linked.where(links.link_doctype.isin(enabled)))
+        return contact.contact.isnull() | ~ExistsCriterion(linked.where(links.link_doctype.isin(enabled)))
     from relay_core.api import business_types
     if business_type not in business_types():
         frappe.throw('Business type is not accessible', frappe.PermissionError)
     linked = linked.where(links.link_doctype == business_type)
     if business_name:
         linked = linked.where(links.link_name == business_name)
-    return contact.contact.isin(linked)
+    return ExistsCriterion(linked)

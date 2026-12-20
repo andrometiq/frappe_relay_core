@@ -368,10 +368,12 @@ def changed():
 def install_index():
     frappe.db.add_unique(CHAT, ['business_doctype', 'business_name'], 'relay_chat_record')
     for name, columns in (
+        ('relay_chat_time', ['last_message_at', 'name']),
         ('relay_chat_type_time', ['business_doctype', 'last_message_at', 'name']),
         ('relay_chat_type_unread_time', ['business_doctype', 'is_unread', 'last_message_at', 'name']),
         ('relay_chat_unread_time', ['is_unread', 'last_message_at', 'name']),
         ('relay_chat_channel_time', ['last_channel', 'last_message_at', 'name']),
+        ('relay_chat_contact_time', ['last_contact', 'last_message_at', 'name']),
         ('relay_chat_covering', ['business_doctype', 'business_name', 'last_channel', 'last_message_at', 'unread_count', 'is_unread']),
     ):
         try:
@@ -445,9 +447,9 @@ LIVE_M = 'COALESCE(m.legacy_triage, 0)=0'
 
 def unstamped_owners():
     """The record that owns each contact's unstamped messages, as business_access.primary decides, or None."""
-    from relay_core.business_access import primary
+    from relay_core.business_access import primaries
     contacts = frappe.db.sql(f'SELECT DISTINCT relay_contact FROM `tabRelay Message` WHERE NOT ({STAMPED}) AND {LIVE}', pluck=True)
-    return {contact: primary(contact) for contact in contacts}
+    return primaries(contacts)
 
 
 def resolve(key, owners):

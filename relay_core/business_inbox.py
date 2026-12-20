@@ -131,13 +131,20 @@ def presence(doctype,name):
     cutoff=frappe.utils.add_to_date(frappe.utils.now_datetime(),seconds=-90)
     rows=frappe.get_all('Relay Business Conversation State',filters={'business_doctype':doctype,'business_name':name,
         'last_seen':['>',cutoff]},fields=['user'],order_by='last_seen desc',limit_page_length=11)
+    candidates=[row.user for row in rows if row.user!=frappe.session.user]
+    if not candidates:
+        return {'users':[]}
+    enabled_users={row.name:row.full_name for row in frappe.get_all(
+        'User',filters={'name':['in',list(dict.fromkeys(candidates))],'enabled':1},
+        fields=['name','full_name'],order_by='',limit_page_length=len(candidates))}
     users=[]
-    for row in rows:
-        if row.user==frappe.session.user or not frappe.db.get_value('User',row.user,'enabled'):continue
-        if doctype not in allowed_types(row.user):continue
-        users.append({'name':row.user,'full_name':frappe.db.get_value('User',row.user,'full_name'),
-            'typing':bool(frappe.cache.get_value('relay-business-typing-'+state_key(doctype,name,row.user)))})
-    return {'users':users[:10]}
+    for user in candidates:
+        if user not in enabled_users:continue
+        if doctype not in allowed_types(user):continue
+        users.append({'name':user,'full_name':enabled_users[user],
+            'typing':bool(frappe.cache.get_value('relay-business-typing-'+state_key(doctype,name,user)))})
+        if len(users)>=10:break
+    return {'users':users}
 
 
 @frappe.whitelist(methods=['POST'])
@@ -237,15 +244,20 @@ def records(doctype, query='', after=None, limit=30, with_total=0):
         frappe.throw('Invalid business record cursor')
     pattern='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
     from pypika.terms import LiteralValue
-    from relay_core.business_access import record_query
-    reached=LiteralValue(f'`tab{doctype}`.name IN ({record_query(doctype)})')
+    from relay_core.team_access import covered_query
+    covered=covered_query(doctype, frappe.session.user)
+    reached=LiteralValue(f'`tab{doctype}`.name IN ({covered})') if covered is not None else None
     page={}
     if frappe.utils.cint(with_total):
         from relay_core.queue_counts import count
-        page['total']=count(frappe.qb.get_query(doctype,filters=[['name','like',pattern]],fields=['name'],order_by='').where(reached))
+        total_q=frappe.qb.get_query(doctype,filters=[['name','like',pattern]],fields=['name'],order_by='')
+        if reached is not None:total_q=total_q.where(reached)
+        page['total']=count(total_q)
     filters=[['name','like',pattern]]
     if after:filters.append(['name','>',after])
-    rows=frappe.qb.get_query(doctype,filters=filters,fields=['name'],order_by='name asc',limit=limit+1).where(reached).run(as_dict=True)
+    rows_q=frappe.qb.get_query(doctype,filters=filters,fields=['name'],order_by='name asc',limit=limit+1)
+    if reached is not None:rows_q=rows_q.where(reached)
+    rows=rows_q.run(as_dict=True)
     return {'items':rows[:limit], 'next':rows[limit-1].name if len(rows)>limit else None, **page}
 
 
@@ -299,9 +311,12 @@ def timeline_scope(doctype, name):
 
 
 def resolved_contacts(doctype, name, linked):
-    from relay_core.business_access import primary
+    from relay_core.business_access import primaries
     names = linked if isinstance(linked, list) else [row[0] for row in linked.limit(500).run()]
-    return [contact for contact in names if primary(contact) == (doctype, name)]
+    if not names:
+        return []
+    resolved = primaries(names)
+    return [contact for contact in names if resolved.get(contact) == (doctype, name)]
 
 
 @frappe.whitelist(methods=['GET'])
@@ -379,6 +394,26 @@ def messages(doctype, name, before=None, after=None, channel=None, limit=50, fro
             watermark = wm.run(as_dict=True)
     if not after and not since:page.reverse()
     readable={};items=[];channel_docs={}
+    from relay_core.business_access import _is_real_db
+    if page and _is_real_db():
+        distinct_contacts = sorted({row.relay_contact for row in page if row.get('relay_contact')})
+        if distinct_contacts:
+            for c in frappe.get_list('Relay Contact', filters={'name': ['in', distinct_contacts]},
+                                     fields=['name', 'display_name', 'contact'], order_by='', limit_page_length=len(distinct_contacts)):
+                readable[c.name] = {'label': c.display_name or c.name, 'frappe_contact': c.contact or ''}
+            for c_name in distinct_contacts:
+                readable.setdefault(c_name, None)
+        distinct_channels = sorted({row.channel for row in page if row.get('channel') and readable.get(row.relay_contact) is not None})
+        if distinct_channels:
+            for ch in frappe.get_list(
+                'Relay Channel',
+                filters={'name': ['in', distinct_channels]},
+                fields=['name', 'channel', 'label', 'title', 'address', 'enabled', 'account',
+                        'mailbox_address', 'mailbox_aliases'],
+                order_by='',
+                limit_page_length=len(distinct_channels),
+            ):
+                channel_docs[ch.name] = ch
     for row in page:
         if row.relay_contact not in readable:
             try:
@@ -431,7 +466,7 @@ def _numbers_held_elsewhere(numbers, *, whatsapp_channels=None, relays=None, end
     if not wanted:
         return set()
     held = frappe.get_all('Relay Contact Endpoint', filters={'endpoint_key': ['in', list(wanted)]},
-                          fields=['endpoint_key', 'relay_contact', 'verified'])
+                          fields=['endpoint_key', 'relay_contact', 'verified'], order_by='')
     if endpoints_out is not None:
         for row in held:
             endpoints_out[row.endpoint_key] = (row.relay_contact, int(row.verified or 0))
@@ -580,6 +615,7 @@ def _open_scope(business_doctype, business_name, contact_rows):
         'Relay Contact',
         filters={'contact': ['in', list(contact_by_name)]},
         fields=['name', 'contact', 'display_name'],
+        order_by='',
         limit_page_length=0,
     )
     linked = [row.name for row in relay_rows]
@@ -683,10 +719,11 @@ def _open_comments_raw(active_contact, business_doctype, business_name, loaded_m
     before = rows[29].name if more else None
     if not rows:
         return [], False, None
-    from relay_core.collaboration import editable, serialize
+    from relay_core.collaboration import editable, serialize_batch
     from relay_core.ai_reply import note_files
     entries = []
     ai_note_names = []
+    fallback_rows = []
     for row in reversed(rows[:30]):
         raw_refs = frappe.parse_json(row.messages) or []
         same_business = (row.business_doctype == business_doctype and row.business_name == business_name)
@@ -696,15 +733,16 @@ def _open_comments_raw(active_contact, business_doctype, business_name, loaded_m
                 ai_note_names.append(row.name)
             entries.append(('fast', row, [] if row.deleted else raw_refs))
         else:
-            try:
-                entries.append(('full', serialize(frappe.get_doc('Relay Internal Comment', row.name)), None))
-            except frappe.PermissionError:
-                continue
+            fallback_rows.append(row)
+            entries.append(('full_pending', row.name, None))
+    serialized_fallback = {item['name']: item for item in serialize_batch(fallback_rows)} if fallback_rows else {}
     files_by_note = note_files(ai_note_names) if ai_note_names else {}
     prepared = []
     for mode, data, refs in entries:
-        if mode == 'full':
-            prepared.append(('full', data))
+        if mode == 'full_pending':
+            item = serialized_fallback.get(data)
+            if item is not None:
+                prepared.append(('full', item))
         else:
             prepared.append(('fast', {
                 'name': data.name,
@@ -741,7 +779,8 @@ def _open_pending(business_doctype, business_name):
     records = (
         frappe.qb.from_(action).left_join(message).on(action.source_message == message.name)
         .select(action.name, action.source_message, action.start_contact, action.status,
-                action.preview, action.creation, action.target_channel)
+                action.preview, action.creation, action.target_channel, action.operation,
+                action.payload, action.result)
         .where((action.owner == frappe.session.user)
                & action.status.isin(['Dispatching', 'Queued', 'Uncertain', 'Rejected'])
                & (action.operation != 'reaction')
@@ -754,8 +793,82 @@ def _open_pending(business_doctype, business_name):
     if not records:
         return {'items': [], 'next': None}
     business = (business_doctype, business_name)
+    batch = records[:50]
+    from relay_core.business_access import _is_real_db
+    if _is_real_db() and len(batch) > 1:
+        action_names = [row.name for row in batch]
+        readable_actions = set(frappe.get_list(
+            'Relay Message Action', filters={'name': ['in', action_names]},
+            pluck='name', order_by='', limit_page_length=len(action_names),
+        ))
+        source_names = sorted({row.source_message for row in batch if row.name in readable_actions and row.get('source_message')})
+        sources_by_name = {
+            r.name: r for r in frappe.get_list(
+                'Relay Message', filters={'name': ['in', source_names]},
+                fields=['name', 'relay_contact', 'sender_endpoint', 'channel', 'business_doctype', 'business_name'],
+                order_by='', limit_page_length=len(source_names),
+            )
+        } if source_names else {}
+        ch_names = sorted(
+            {row.target_channel for row in batch if row.get('target_channel')}
+            | {src.channel for src in sources_by_name.values() if src.get('channel')}
+        )
+        channels_by_name = {
+            r.name: r for r in frappe.get_list(
+                'Relay Channel', filters={'name': ['in', ch_names]},
+                fields=['name', 'channel'], order_by='', limit_page_length=len(ch_names),
+            )
+        } if ch_names else {}
+        rc_names = sorted(
+            {row.start_contact for row in batch if row.get('start_contact')}
+            | {src.relay_contact for src in sources_by_name.values() if src.get('relay_contact')}
+        )
+        frappe_contacts = dict(frappe.get_all(
+            'Relay Contact', filters={'name': ['in', rc_names]},
+            fields=['name', 'contact'], as_list=True, order_by='', limit_page_length=len(rc_names),
+        )) if rc_names else {}
+        items = []
+        for row in batch:
+            if row.name not in readable_actions:
+                continue
+            payload = object_value(row.payload)
+            if row.get('start_contact'):
+                start = payload.get('start') or {}
+                src_biz = (start.get('business_doctype'), start.get('business_name'))
+                if src_biz != business:
+                    continue
+                rc = row.start_contact
+                ep = start.get('endpoint') or ''
+                ch = channels_by_name.get(row.target_channel)
+                if not ch:
+                    continue
+            else:
+                src = sources_by_name.get(row.source_message)
+                if not src or (src.get('business_doctype'), src.get('business_name')) != business:
+                    continue
+                rc = src.relay_contact
+                ep = src.sender_endpoint
+                ch = channels_by_name.get(row.target_channel or src.channel)
+                if not ch:
+                    continue
+            item = {
+                'name': 'pending:' + row.name, 'action': row.name,
+                'contact': rc, 'relay_contact': rc,
+                'frappe_contact': frappe_contacts.get(rc),
+                'sender_endpoint': ep,
+                'scope': ':'.join(business), 'channel': ch.name,
+                'provider_context': {'provider': ch.channel}, 'direction': 'Outgoing',
+                'content': row.preview or 'Outgoing message', 'creation': row.creation, 'error': action_error(row),
+                'status': {'Dispatching': 'Sending', 'Uncertain': 'Unconfirmed',
+                           'Rejected': 'Failed'}.get(row.status, row.status),
+                '_pending': True, 'send_group': payload.get('send_group'),
+            }
+            if row.operation == 'email':
+                item.update(emailRequest=payload.get('email_request'), emailSource=row.source_message)
+            items.append(item)
+        return {'items': items, 'next': records[49].name if len(records) > 50 else None}
     items = []
-    for row in records[:50]:
+    for row in batch:
         try:
             doc = frappe.get_doc('Relay Message Action', row.name)
             doc.check_permission('read')
@@ -854,16 +967,34 @@ def _open_readers_raw(message_items, msg_meta):
     markers = [row for row in rows if row.kind == 'contact']
     business_markers = [row for row in rows if row.kind == 'business']
     more = len(markers) > 100 or len(business_markers) > 100
+    other_users = sorted({
+        row.user
+        for row in markers[:100] + business_markers[:100]
+        if row.user != frappe.session.user
+    })
+    enabled_others = set(frappe.get_all(
+        'User', filters={'name': ['in', other_users], 'enabled': 1},
+        pluck='name', order_by='', limit_page_length=200,
+    )) if other_users else set()
     other_marked = {
         row.last_read
         for row in markers[:100] + business_markers[:100]
-        if row.user != frappe.session.user
+        if row.user != frappe.session.user and row.user in enabled_others
     }
     documents = {name: frappe.get_doc('Relay Message', name) for name in other_marked} if other_marked else {}
     from relay_core.message_reads import can_read_message_as
+    perm_cache = {}
+    def _other_can_read(msg_name, user):
+        if user not in enabled_others:
+            return False
+        key = (msg_name, user)
+        if key not in perm_cache:
+            doc = documents.get(msg_name)
+            perm_cache[key] = bool(doc and can_read_message_as(doc, user, enabled_users=enabled_others))
+        return perm_cache[key]
     visible = []
     for row in markers[:100]:
-        if row.user == frappe.session.user or can_read_message_as(documents[row.last_read], row.user):
+        if row.user == frappe.session.user or _other_can_read(row.last_read, row.user):
             visible.append(row)
     for row in business_markers[:100]:
         if row.user == frappe.session.user:
@@ -873,7 +1004,7 @@ def _open_readers_raw(message_items, msg_meta):
         else:
             doc = documents.get(row.last_read)
             if (doc and doc.get('business_doctype') == row.scope_a and doc.get('business_name') == row.scope_b
-                    and can_read_message_as(doc, row.user)):
+                    and _other_can_read(row.last_read, row.user)):
                 visible.append(row)
     deduped = list({(row.user, row.last_read): row for row in visible}.values())[:100]
     return deduped, more
@@ -918,6 +1049,7 @@ def open(business_doctype, business_name, thread=None, limit=50):
         'Relay Channel',
         fields=['name', 'channel', 'label', 'title', 'address', 'enabled', 'account',
                 'mailbox_address', 'mailbox_aliases'],
+        order_by='',
         limit_page_length=0,
     )
     channels_by_name = {row.name: row for row in channel_rows}
@@ -980,6 +1112,7 @@ def open(business_doctype, business_name, thread=None, limit=50):
             'User',
             filters={'name': ['in', sorted(needed_users)]},
             fields=['name', 'full_name', 'user_image'],
+            order_by='',
             limit_page_length=200,
         ):
             user_profiles[row.name] = row

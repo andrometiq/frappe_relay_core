@@ -147,22 +147,23 @@ def chosen_contacts(starred=0, folder='', team=None, assigned=None):
 
 def chosen_states(search, starred=0, folder='', team=None, assigned=None):
     """Keep the chats in the user's folder, starred chats, the chats assigned to a readable team or, with `assigned='me'`, to the user."""
+    from pypika.terms import ExistsCriterion
     contact=frappe.qb.DocType('Relay Contact');saved=frappe.qb.DocType('Relay Conversation State')
     if folder: features.require('folders')
     if folder or str(starred)=='1':
-        states=frappe.qb.from_(saved).select(saved.relay_contact).where(saved.user==frappe.session.user)
+        states=frappe.qb.from_(saved).select(1).where((saved.user==frappe.session.user)&(saved.relay_contact==contact.name))
         if folder:states=states.where(saved.folder==folder)
         if str(starred)=='1':states=states.where(saved.starred==1)
-        search=search.where(contact.name.isin(states))
+        search=search.where(ExistsCriterion(states))
     if team:
         if not isinstance(team,str) or len(team)>140:frappe.throw('Invalid team')
         from relay_core.teams import readable_filter_team
         readable_filter_team(team)
         assignment=frappe.qb.DocType('Relay Conversation Assignment')
-        search=search.where(contact.name.isin(frappe.qb.from_(assignment).select(assignment.relay_contact).where(assignment.team==team)))
+        search=search.where(ExistsCriterion(frappe.qb.from_(assignment).select(1).where((assignment.relay_contact==contact.name)&(assignment.team==team))))
     if assigned:
         assignment=frappe.qb.DocType('Relay Conversation Assignment')
-        search=search.where(contact.name.isin(frappe.qb.from_(assignment).select(assignment.relay_contact).where(assignment.assigned_to==frappe.session.user)))
+        search=search.where(ExistsCriterion(frappe.qb.from_(assignment).select(1).where((assignment.relay_contact==contact.name)&(assignment.assigned_to==frappe.session.user))))
     return search
 
 
@@ -171,21 +172,24 @@ def filtered_contacts(query, channels=None, business=None, mode='all'):
 
     Unread and Read split the chats on unread incoming messages of the session user on those channels;
     Unlinked keeps the chats whose Frappe Contact links to no enabled business type."""
+    from pypika.terms import ExistsCriterion
     contact=frappe.qb.DocType('Relay Contact')
     if channels:
         from relay_core.inbox_filters import channel_contacts
-        query=query.where(contact.name.isin(channel_contacts(channels)))
+        endpoints=frappe.qb.DocType('Relay Contact Endpoint')
+        query=query.where(ExistsCriterion(channel_contacts(channels).where(endpoints.relay_contact==contact.name)))
     if business is not None:
         query=query.where(business)
     if mode=='unlinked':
         links=frappe.qb.DocType('Dynamic Link');types=frappe.qb.DocType('Relay Contact Type')
-        linked=(frappe.qb.from_(links).select(links.parent).where(links.parenttype=='Contact').where(links.parentfield=='links')
-                .where(links.link_doctype.isin(frappe.qb.from_(types).select(types.business_doctype).where(types.enabled==1))))
-        query=query.where(contact.contact.isnull()|contact.contact.notin(linked))
+        linked=(frappe.qb.from_(links).join(types).on((types.business_doctype==links.link_doctype)&(types.enabled==1))
+                .select(1).where((links.parent==contact.contact)&(links.parenttype=='Contact')&(links.parentfield=='links')))
+        query=query.where(contact.contact.isnull()|~ExistsCriterion(linked))
     if mode in ('unread','read'):
-        unseen=_unread_query(['relay_contact'])
-        if channels:unseen=unseen.where(frappe.qb.DocType('Relay Message').channel.isin(channels))
-        query=query.where(contact.name.isin(unseen) if mode=='unread' else contact.name.notin(unseen))
+        message=frappe.qb.DocType('Relay Message')
+        unseen=_unread_query(['relay_contact']).where(message.relay_contact==contact.name)
+        if channels:unseen=unseen.where(message.channel.isin(channels))
+        query=query.where(ExistsCriterion(unseen) if mode=='unread' else ~ExistsCriterion(unseen))
     return query
 
 
@@ -209,17 +213,17 @@ def directory_items(rows, channels=None):
     if not names: return []
     from relay_core.api import business_types
     configured=set(business_types())
-    providers=dict(frappe.get_list('Relay Channel',fields=['name','channel'],as_list=True,limit_page_length=0))
+    providers=dict(frappe.get_list('Relay Channel',fields=['name','channel'],as_list=True,order_by='',limit_page_length=0))
     from relay_core.contacts import linked_contacts
     linked = linked_contacts(names)
     latest=latest_messages(names,channels)
     states={row.relay_contact:row for row in frappe.get_all('Relay Conversation State',
-        filters={'state_key':['in',[state_key(name) for name in names]]},fields=['relay_contact','starred','folder',*READ_FIELDS])}
+        filters={'state_key':['in',[state_key(name) for name in names]]},fields=['relay_contact','starred','folder',*READ_FIELDS],order_by='')}
     unread=unread_counts({name:read_position(states.get(name)) for name in names},channels)
     from relay_core.endpoint_labels import contact_titles
     renamed=contact_titles({row.name:row.get('display_name') for row in rows})
     assignments={row.relay_contact:{'team':row.team,'assigned_to':row.assigned_to,'assigned_by':row.assigned_by} for row in frappe.get_all(
-        'Relay Conversation Assignment',filters={'relay_contact':['in',names]},fields=['relay_contact','team','assigned_to','assigned_by'])}
+        'Relay Conversation Assignment',filters={'relay_contact':['in',names]},fields=['relay_contact','team','assigned_to','assigned_by'],order_by='')}
     items=[]
     for row in rows:
         last=latest.get(row.name) or {}
@@ -268,15 +272,21 @@ def directory_preview(message, limit=200):
 
 @frappe.whitelist(methods=['GET'])
 def presence(contact):
-    require_access();readable_contact(contact)
-    from relay_core.permissions import can_read_contact_as
+    require_access();relay,_=readable_contact(contact)
     cutoff=frappe.utils.add_to_date(frappe.utils.now_datetime(),seconds=-90)
     rows=frappe.get_all('Relay Conversation State',filters={'relay_contact':contact,'last_seen':['>',cutoff]},fields=['user'],order_by='last_seen desc',limit_page_length=11)
+    candidates=[row.user for row in rows if row.user!=frappe.session.user]
+    if not candidates:
+        return {'users':[]}
+    enabled_users={row.name:row.full_name for row in frappe.get_all(
+        'User',filters={'name':['in',list(dict.fromkeys(candidates))],'enabled':1},
+        fields=['name','full_name'],order_by='',limit_page_length=len(candidates))}
     users=[]
-    for row in rows:
-        if row.user!=frappe.session.user and can_read_contact_as(contact,row.user):
-            users.append({'name':row.user,'full_name':frappe.db.get_value('User',row.user,'full_name'),'typing':bool(frappe.cache.get_value('relay-typing-'+state_key(contact,row.user)))})
-    return {'users':users[:10]}
+    for user in candidates:
+        if user in enabled_users and relay.has_permission('read', user=user):
+            users.append({'name':user,'full_name':enabled_users[user],'typing':bool(frappe.cache.get_value('relay-typing-'+state_key(contact,user)))})
+            if len(users)>=10:break
+    return {'users':users}
 
 
 def message_created(doc, method=None):

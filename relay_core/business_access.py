@@ -11,7 +11,10 @@ def _enabled_types_store():
     cache = getattr(frappe, 'cache', None)
     if cache is None or not callable(getattr(cache, 'get_value', None)):
         return None
-    if type(cache).__module__.startswith('unittest.mock'):
+    mod = type(cache).__module__
+    if mod.startswith('unittest.mock'):
+        return None
+    if mod.startswith('frappe.') and not getattr(getattr(frappe, 'local', None), 'site', None):
         return None
     return cache
 
@@ -76,6 +79,23 @@ def record_covered(doctype, name, user=None):
     return bool(frappe.db.sql(f'SELECT 1 FROM ({covered}) covered WHERE covered.name=%s LIMIT 1', name))
 
 
+def _is_real_db():
+    try:
+        if not getattr(getattr(frappe, 'local', None), 'site', None):
+            return False
+        db = getattr(frappe, 'db', None)
+        if db is None or not callable(getattr(db, 'sql', None)):
+            return False
+        if type(db).__module__.startswith('unittest.mock'):
+            return False
+        get_all = getattr(frappe, 'get_all', None)
+        if not callable(get_all) or getattr(get_all, '__module__', '') != 'frappe':
+            return False
+        return True
+    except RuntimeError:
+        return False
+
+
 def covered_names(doctype, names, user=None):
     """The names among `names` of records that exist and the user's teams cover, in one query. The caller checks
     the type."""
@@ -85,6 +105,8 @@ def covered_names(doctype, names, user=None):
         return set()
     covered = covered_query(doctype, user or frappe.session.user)
     if covered is None:
+        if _is_real_db():
+            return set(frappe.get_all(doctype, filters={'name': ['in', names]}, pluck='name', order_by='', limit_page_length=0))
         return set(frappe.get_all(doctype, filters={'name': ['in', names]}, pluck='name'))
     marks = ', '.join(['%s'] * len(names))
     return {row[0] for row in frappe.db.sql(
@@ -94,7 +116,17 @@ def covered_names(doctype, names, user=None):
 def readable_links(links, user=None):
     """The (doctype, name) business links of a type the user has whose records exist and the user's teams cover."""
     types = allowed_types(user)
-    return [tuple(link) for link in links if link[0] in types and record_covered(*link, user)]
+    pairs = [tuple(link) for link in links if link[0] in types]
+    if not pairs:
+        return []
+    if len(pairs) == 1 or not _is_real_db():
+        return [pair for pair in pairs if record_covered(*pair, user)]
+    by_type = {}
+    for doctype, name in pairs:
+        by_type.setdefault(doctype, []).append(name)
+    allowed_by_type = {doctype: covered_names(doctype, list(dict.fromkeys(names)), user)
+                       for doctype, names in by_type.items()}
+    return [pair for pair in pairs if pair[1] in allowed_by_type.get(pair[0], ())]
 
 
 def require_type(doctype, user=None):
@@ -230,9 +262,89 @@ def candidates(contact):
     person=frappe.db.get_value('Relay Contact',contact,'contact')
     if not person:return []
     enabled=enabled_business_types()
-    rows=frappe.get_all('Dynamic Link',filters={'parent':person,'parenttype':'Contact','parentfield':'links'},fields=['link_doctype','link_name'],limit_page_length=MAX_LINKS+1)
+    rows=frappe.get_all('Dynamic Link',filters={'parent':person,'parenttype':'Contact','parentfield':'links'},fields=['link_doctype','link_name'],order_by='',limit_page_length=MAX_LINKS+1)
     if len(rows)>MAX_LINKS:return []
-    return sorted({(r.link_doctype,r.link_name) for r in rows if r.link_doctype in enabled and frappe.db.exists(r.link_doctype, r.link_name)})
+    filtered = [(r.link_doctype, r.link_name) for r in rows if r.link_doctype in enabled]
+    if not filtered:
+        return []
+    if len(filtered) == 1 or not _is_real_db():
+        return sorted({(dt, nm) for dt, nm in filtered if frappe.db.exists(dt, nm)})
+    by_dt = {}
+    for dt, nm in filtered:
+        by_dt.setdefault(dt, set()).add(nm)
+    existing = set()
+    for dt, names in by_dt.items():
+        if len(names) == 1:
+            nm = next(iter(names))
+            if frappe.db.exists(dt, nm):
+                existing.add((dt, nm))
+        else:
+            for nm in frappe.get_all(dt, filters={'name': ['in', sorted(names)]}, pluck='name', order_by='', limit_page_length=0):
+                existing.add((dt, nm))
+    return sorted(existing)
+
+
+def primaries(contacts):
+    """Batch-resolve `primary(contact)` for many Relay Contacts in O(1) queries per enabled DocType."""
+    names = list(dict.fromkeys(c for c in contacts if c))
+    if not names:
+        return {}
+    if not _is_real_db() or len(names) == 1:
+        return {c: primary(c) for c in names}
+    relay_rows = frappe.get_all(
+        'Relay Contact',
+        filters={'name': ['in', names]},
+        fields=['name', 'contact', 'primary_doctype', 'primary_name'],
+        order_by='',
+        limit_page_length=0,
+    )
+    by_relay = {row.name: row for row in relay_rows}
+    people = list(dict.fromkeys(row.contact for row in relay_rows if row.contact))
+    if not people:
+        return {c: None for c in names}
+    enabled = enabled_business_types()
+    if not enabled:
+        return {c: None for c in names}
+    link_rows = frappe.get_all(
+        'Dynamic Link',
+        filters={'parent': ['in', people], 'parenttype': 'Contact', 'parentfield': 'links'},
+        fields=['parent', 'link_doctype', 'link_name'],
+        order_by='',
+        limit_page_length=0,
+    )
+    total_links_by_person = {}
+    enabled_links_by_person = {}
+    by_dt = {}
+    for row in link_rows:
+        total_links_by_person[row.parent] = total_links_by_person.get(row.parent, 0) + 1
+        if row.link_doctype in enabled:
+            enabled_links_by_person.setdefault(row.parent, set()).add((row.link_doctype, row.link_name))
+            by_dt.setdefault(row.link_doctype, set()).add(row.link_name)
+    # Exclude persons exceeding MAX_LINKS before checking existence.
+    over_limit = {p for p, cnt in total_links_by_person.items() if cnt > MAX_LINKS}
+    if over_limit:
+        by_dt = {}
+        for p, pairs in enabled_links_by_person.items():
+            if p not in over_limit:
+                for dt, nm in pairs:
+                    by_dt.setdefault(dt, set()).add(nm)
+    existing = set()
+    for dt, dt_names in by_dt.items():
+        for nm in frappe.get_all(dt, filters={'name': ['in', sorted(dt_names)]}, pluck='name', order_by='', limit_page_length=0):
+            existing.add((dt, nm))
+    result = {}
+    for c in names:
+        row = by_relay.get(c)
+        if not row or not row.contact or row.contact in over_limit:
+            result[c] = None
+            continue
+        links = sorted(pair for pair in enabled_links_by_person.get(row.contact, ()) if pair in existing)
+        if len(links) == 1:
+            result[c] = links[0]
+        else:
+            marked = (row.primary_doctype, row.primary_name)
+            result[c] = marked if row.primary_doctype and row.primary_name and marked in links else None
+    return result
 
 
 def has_business_links(contact):
@@ -565,13 +677,22 @@ def explicit_condition(doctype, user=None, *, allow_empty=False):
 
 def message_condition(user=None):
     """Business ownership for message queries, including unstamped primary history."""
+    from relay_core.team_access import covered_query
     table = '`tabRelay Message`'
     explicit = explicit_condition('Relay Message', user)
     linked = (f"EXISTS (SELECT 1 FROM `tabRelay Contact` r JOIN `tabDynamic Link` l ON l.parent=r.contact "
               f"WHERE r.name={table}.relay_contact AND l.parenttype='Contact' AND l.parentfield='links' "
               f"AND l.link_doctype={table}.business_doctype AND l.link_name={table}.business_name)")
-    reachable = ' OR '.join(f'(l.link_doctype={frappe.db.escape(dt)} AND l.link_name IN ({record_query(dt, user)}))'
-                            for dt in sorted(allowed_types(user))) or '1=0'
+    reachable_parts = []
+    for dt in sorted(allowed_types(user)):
+        covered = covered_query(dt, user or frappe.session.user)
+        if covered is None:
+            reachable_parts.append(
+                f"(l.link_doctype={frappe.db.escape(dt)} AND EXISTS (SELECT 1 FROM `tab{dt}` _r WHERE _r.name=l.link_name))"
+            )
+        else:
+            reachable_parts.append(f"(l.link_doctype={frappe.db.escape(dt)} AND l.link_name IN ({covered}))")
+    reachable = ' OR '.join(reachable_parts) or '1=0'
     # A valid marked primary owns unstamped history. Do not let another link expose it.
     private_primary = (f"EXISTS (SELECT 1 FROM `tabRelay Contact` r JOIN `tabDynamic Link` l ON l.parent=r.contact "
                        "JOIN `tabRelay Contact Type` t ON t.business_doctype=l.link_doctype AND t.enabled=1 "

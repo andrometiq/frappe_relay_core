@@ -114,11 +114,26 @@ def options(contact=None,business_doctype=None,business_name=None):
     else:
         readable_contact(contact)
         channels=frappe.get_list('Relay Message',filters={'relay_contact':contact},fields=['channel'],distinct=True,page_length=20)
+    ch_names = list(dict.fromkeys(channel.channel for channel in channels if channel.get('channel')))
+    if not ch_names:
+        return []
+    from relay_core.business_access import _is_real_db
+    if _is_real_db() and len(ch_names) > 1:
+        ch_rows = dict(frappe.get_list('Relay Channel', filters={'name': ['in', ch_names]},
+                                       fields=['name', 'channel'], as_list=True, order_by='', limit_page_length=len(ch_names)))
+        for ch in ch_names:
+            if ch not in ch_rows:
+                frappe.get_doc('Relay Channel', ch).check_permission('read')
+        with_policy = set(frappe.get_all('Relay Automation Policy',
+                                         filters={'channel': ['in', ch_names], 'enabled': 1, 'allow_summary': 1},
+                                         pluck='channel', order_by='', limit_page_length=len(ch_names)))
+        return [{'value': ch, 'label': ch_rows[ch]} for ch in ch_names if ch in with_policy]
     allowed=[]
     for channel in channels:
-        frappe.get_doc('Relay Channel',channel.channel).check_permission('read')
+        ch_doc = frappe.get_doc('Relay Channel',channel.channel)
+        ch_doc.check_permission('read')
         policies=frappe.get_all('Relay Automation Policy',filters={'channel':channel.channel,'enabled':1,'allow_summary':1},fields=['name'],limit_page_length=1)
-        if policies:allowed.append({'value':channel.channel,'label':frappe.db.get_value('Relay Channel',channel.channel,'channel')})
+        if policies:allowed.append({'value':channel.channel,'label':ch_doc.channel})
     return allowed
 
 

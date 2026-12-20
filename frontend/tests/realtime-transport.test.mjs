@@ -62,3 +62,20 @@ test('the socket uses its own port only when the browser reaches the web port di
  assert.equal(socketOrigin({origin:'https://relay.trycloudflare.com',port:''},'9001'),'https://relay.trycloudflare.com')
  assert.equal(socketOrigin({origin:'https://relay.example.com',port:''},''),'https://relay.example.com')
 })
+
+test('production client falls back to polling when WebSocket upgrade is blocked', async () => {
+ const rt=await import('../src/services/realtime.js?polling-fallback')
+ const io=new Server({cors:{origin:true},transports:['polling']})
+ io.listen(0,{host:'127.0.0.1'})
+ await once(io.httpServer,'listening')
+ const port=io.httpServer.address().port
+ globalThis.location={origin:'http://127.0.0.1:8000',port:'8000'}
+ globalThis.document={getElementById:()=>({dataset:{site:'relay-test',socketPort:String(port)}})}
+ io.of('/relay-test').on('connection',()=>{})
+ const client=await rt.startRealtime()
+ try{
+  if(!client.connected)await once(client,'connect')
+  assert.equal(client.io.engine.transport.name,'polling')
+  assert.equal(rt.realtimeStatus.value,'Live')
+ }finally{client.disconnect();await io.close();delete globalThis.document;delete globalThis.location}
+})

@@ -187,7 +187,7 @@ useRealtimeRefresh(['Relay Message', 'Contact', 'Relay Contact Type'], ['message
       <LoadingRows v-if="loading && !items.length" label="Loading records…" />
       <button v-for="tile in items" :key="tileKey(tile)" type="button" class="business-tile"
         :class="{ 'is-leaf': ['contact', 'record', 'chat'].includes(tile.kind) }"
-        :disabled="busy" :aria-pressed="tile.kind === 'record' && selectedDoctype === tile.doctype && selected === tile.name" @click="choose(tile)">
+        :aria-pressed="tile.kind === 'record' && selectedDoctype === tile.doctype && selected === tile.name" @click="choose(tile)">
         <Avatar v-if="['contact', 'record', 'chat'].includes(tile.kind)" :label="tile.label" />
         <span v-else class="business-tile-icon" aria-hidden="true"><FeatherIcon :name="tile.kind === 'unlinked' ? 'users' : tile.kind === 'type' ? 'building' : 'folder'" :size="17" /></span>
         <span class="business-tile-copy">
@@ -229,7 +229,7 @@ useRealtimeRefresh(['Relay Message', 'Contact', 'Relay Contact Type'], ['message
 .business-level-count { font-size:11px; color:var(--relay-ink-soft); font-variant-numeric:tabular-nums; }
 .business-search { padding:4px 12px 8px; flex-shrink:0; }
 .business-tiles { flex:1 1 0%; min-height:0; overflow-y:auto; overflow-x:hidden; display:flex; flex-direction:column; }
-.business-tile { display:flex; align-items:center; gap:10px; width:100%; height:62px; flex:none; padding:0 12px; text-align:left; border:0; border-bottom:1px solid var(--relay-stroke); background:transparent; content-visibility:auto; contain-intrinsic-size:auto 62px; transition:background-color 110ms ease; }
+.business-tile { display:flex; align-items:center; gap:10px; width:100%; height:62px; flex:none; padding:0 12px; text-align:left; border:0; border-bottom:1px solid var(--relay-stroke); background:transparent; content-visibility:auto; contain-intrinsic-size:auto 62px; touch-action:manipulation; transition:background-color 110ms ease; }
 .business-tile.is-leaf { height:68px; contain-intrinsic-size:auto 68px; }
 .business-tile:hover { background:var(--relay-hover); }
 .business-tile[aria-pressed=true] { background:var(--relay-accent-soft); box-shadow:inset 3px 0 0 var(--relay-accent); }

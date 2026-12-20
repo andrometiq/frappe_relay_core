@@ -121,7 +121,7 @@ READERS_CACHE_TTL = 60
 def _cache_store():
     """Return a real Frappe cache object if bound and available, skipping mocks or unbound test contexts."""
     try:
-        if not getattr(frappe.local, 'site', None):
+        if not getattr(getattr(frappe, 'local', None), 'site', None):
             return None
         cache = getattr(frappe, 'cache', None)
         if cache is None or not callable(getattr(cache, 'get_value', None)):

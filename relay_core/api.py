@@ -86,16 +86,34 @@ def messages(contact, before=None, after=None, channel=None, limit=50, sender_en
     rows = page_query(
         ['name', 'channel', 'content', 'direction', 'status', 'creation', 'sent_at', 'provider_context',
          'message_type', 'message_data', 'reactions', 'edited_at', 'transcript', 'transcript_status', 'delivery_error', 'provider_id', 'sender_endpoint', 'send_group', 'legacy_author',
-         'relay_contact', 'business_doctype', 'business_name'],
+         'relay_contact', 'business_doctype', 'business_name', 'source_key'],
         filters, limit+1, before, since or after, contact, ingestion=bool(since), search=query).run(as_dict=True)
     more = len(rows) > limit
     rows = rows[:limit]
+    prefetched_origins = {row.name: {'source_key': row.pop('source_key', None), 'legacy_author': row.get('legacy_author')} for row in rows}
+    channel_names = sorted({row.channel for row in rows if row.get('channel')})
     channels = {}
-    for channel_name in {row.channel for row in rows}:
-        channels[channel_name] = frappe.get_doc('Relay Channel', channel_name)
-        channels[channel_name].check_permission('read')
+    if channel_names:
+        if len(channel_names) == 1:
+            channels[channel_names[0]] = frappe.get_doc('Relay Channel', channel_names[0])
+            channels[channel_names[0]].check_permission('read')
+        else:
+            fetched = frappe.get_list(
+                'Relay Channel',
+                filters={'name': ['in', channel_names]},
+                fields=['name', 'channel', 'label', 'title', 'address', 'enabled', 'account',
+                        'mailbox_address', 'mailbox_aliases'],
+                order_by='',
+                limit_page_length=0,
+            )
+            channels = {row.name: row for row in fetched}
+            missing = [ch for ch in channel_names if ch not in channels]
+            for ch in missing:
+                doc = frappe.get_doc('Relay Channel', ch)
+                doc.check_permission('read')
+                channels[ch] = doc
     from relay_core.message_display import add_senders, decorate_messages
-    add_senders(decorate_messages(rows, channels))
+    add_senders(decorate_messages(rows, channels), prefetched_origins=prefetched_origins)
     if not after and not since:
         rows.reverse()
     cursor = rows[-1].name if since and rows else since if since else watermark[0].name if watermark else 'RELAY-MSG-0000000000'
@@ -162,7 +180,8 @@ def business_records(doctype, query=''):
     require_access()
     if not isinstance(doctype, str) or not isinstance(query, str) or len(query)>80:
         frappe.throw('Invalid record search')
-    if not frappe.db.exists('Relay Contact Type', {'business_doctype': doctype, 'enabled': 1}):
+    from relay_core.business_access import enabled_business_types
+    if doctype not in enabled_business_types():
         frappe.throw('Business type is not configured', frappe.PermissionError)
     from relay_core.business_inbox import check_type
     from relay_core.business_groups import title_field
@@ -170,10 +189,13 @@ def business_records(doctype, query=''):
     field = title_field(doctype)
     pattern = '%' + query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
     from pypika.terms import LiteralValue
-    from relay_core.business_access import record_query
-    rows = frappe.qb.get_query(doctype, fields=list(dict.fromkeys(['name', field])),
-        or_filters=[['name', 'like', pattern], [field, 'like', pattern]], order_by='name asc', limit=30).where(
-        LiteralValue(f'`tab{doctype}`.name IN ({record_query(doctype)})')).run(as_dict=True)
+    from relay_core.team_access import covered_query
+    qb = frappe.qb.get_query(doctype, fields=list(dict.fromkeys(['name', field])),
+        or_filters=[['name', 'like', pattern], [field, 'like', pattern]], order_by='name asc', limit=30)
+    covered = covered_query(doctype, frappe.session.user)
+    if covered is not None:
+        qb = qb.where(LiteralValue(f'`tab{doctype}`.name IN ({covered})'))
+    rows = qb.run(as_dict=True)
     return [frappe._dict(name=row.name, value=row.name, label=row.get(field) or row.name, description='') for row in rows]
 
 
@@ -221,12 +243,33 @@ def message_snapshots(contact, names):
     for name in names:validate_reference(name,'MSG')
     rows=frappe.get_list('Relay Message',filters={'relay_contact':contact,'name':['in',names]},
         fields=['name','relay_contact','business_doctype','business_name','channel','content','direction','status','creation','sent_at','provider_context',
-                'message_type','message_data','reactions','edited_at','transcript','transcript_status','delivery_error','provider_id','sender_endpoint','send_group','legacy_author'],page_length=50)
-    channels = {row.channel: frappe.get_doc('Relay Channel', row.channel) for row in rows}
-    for channel in channels.values():
-        channel.check_permission('read')
+                'message_type','message_data','reactions','edited_at','transcript','transcript_status','delivery_error','provider_id','sender_endpoint','send_group','legacy_author','source_key'],
+        order_by='',page_length=50)
+    prefetched_origins = {row.name: {'source_key': row.pop('source_key', None), 'legacy_author': row.get('legacy_author')} for row in rows}
+    distinct_channels = sorted({row.channel for row in rows if row.get('channel')})
+    channels = {}
+    if distinct_channels:
+        if len(distinct_channels) == 1:
+            doc = frappe.get_doc('Relay Channel', distinct_channels[0])
+            doc.check_permission('read')
+            channels[distinct_channels[0]] = doc
+        else:
+            fetched = frappe.get_list(
+                'Relay Channel',
+                filters={'name': ['in', distinct_channels]},
+                fields=['name', 'channel', 'label', 'title', 'address', 'enabled', 'account',
+                        'mailbox_address', 'mailbox_aliases'],
+                order_by='',
+                limit_page_length=0,
+            )
+            channels = {row.name: row for row in fetched}
+            for ch in distinct_channels:
+                if ch not in channels:
+                    doc = frappe.get_doc('Relay Channel', ch)
+                    doc.check_permission('read')
+                    channels[ch] = doc
     from relay_core.message_display import add_senders, decorate_messages
-    add_senders(decorate_messages(rows, channels))
+    add_senders(decorate_messages(rows, channels), prefetched_origins=prefetched_origins)
     return {'items':rows}
 
 
@@ -273,8 +316,25 @@ def conversation_channels(contact):
         return {'items': []}
     channels = frappe.get_list('Relay Channel', filters={'name': ['in', names], 'enabled': 1},
         fields=['name', 'channel'], order_by='channel asc', limit_page_length=100)
-    from relay_core.inbox import unread_count
-    return {'items': [{'value': row.name, 'label': row.channel, 'unread': unread_count(contact, row.name), 'translation_enabled': bool(frappe.conf.get('relay_automation_enabled') and ai_features.is_enabled() and frappe.db.exists('Relay Automation Policy', {'channel':row.name,'enabled':1,'allow_translation':1}))} for row in channels]}
+    if not channels:
+        return {'items': []}
+    ch_names = [row.name for row in channels]
+    from pypika.functions import Count
+    from relay_core.inbox import _unread_query
+    msg = frappe.qb.DocType('Relay Message')
+    unseen = _unread_query(['channel'], contact).where(msg.channel.isin(ch_names)).as_('unseen')
+    unread_by_ch = {ch: int(cnt) for ch, cnt in frappe.qb.from_(unseen).select(unseen.channel, Count('*')).groupby(unseen.channel).run()}
+    translation_channels = set()
+    if frappe.conf.get('relay_automation_enabled') and ai_features.is_enabled():
+        translation_channels = set(frappe.get_all(
+            'Relay Automation Policy',
+            filters={'channel': ['in', ch_names], 'enabled': 1, 'allow_translation': 1},
+            pluck='channel',
+            order_by='',
+            limit_page_length=100,
+        ))
+    return {'items': [{'value': row.name, 'label': row.channel, 'unread': unread_by_ch.get(row.name, 0),
+                       'translation_enabled': row.name in translation_channels} for row in channels]}
 
 
 @frappe.whitelist(methods=['GET'])
@@ -298,12 +358,25 @@ def contact_details(contact):
         primary = primary_record(relay)
         rows = frappe.get_all('Relay Contact Endpoint', filters={'relay_contact': relay},
                              fields=['name', 'channel', 'endpoint', 'verified', 'creation', 'modified'],
-                             limit_page_length=100)
-        for row in rows:
-            channel = frappe.get_doc('Relay Channel', row.channel)
-            if channel.has_permission('read'):
-                row.provider = channel.channel
-                endpoints.append(row)
+                             order_by='', limit_page_length=100)
+        from relay_core.business_access import _is_real_db
+        if rows and _is_real_db():
+            distinct_ch = sorted({getattr(row, 'channel', None) for row in rows if getattr(row, 'channel', None)})
+            readable_channels = dict(frappe.get_list(
+                'Relay Channel', filters={'name': ['in', distinct_ch]},
+                fields=['name', 'channel'], as_list=True, order_by='', limit_page_length=100,
+            )) if distinct_ch else {}
+            for row in rows:
+                provider = readable_channels.get(row.channel)
+                if provider is not None:
+                    row.provider = provider
+                    endpoints.append(row)
+        else:
+            for row in rows:
+                channel = frappe.get_doc('Relay Channel', row.channel)
+                if channel.has_permission('read'):
+                    row.provider = channel.channel
+                    endpoints.append(row)
         from relay_core.endpoint_labels import telegram_labels
         labels = telegram_labels([(row.channel, row.endpoint) for row in endpoints if row.provider == 'Telegram'])
         for row in endpoints:

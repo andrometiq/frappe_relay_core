@@ -12,19 +12,46 @@ from relay_core import locks
 
 def business_links(links):
     """Validate requested links: configured types and records the user can read."""
+    from relay_core.business_access import _is_real_db, covered_names, enabled_business_types
     links = frappe.parse_json(links) if isinstance(links, str) else links
     if not isinstance(links, list) or len(links) > 50:
         frappe.throw('Choose at most 50 business records')
-    result = []
+    parsed = []
     for row in links:
         doctype, name = (row.get('doctype'), row.get('name')) if isinstance(row, dict) else (None, None)
         if not isinstance(doctype, str) or not isinstance(name, str) or not name or len(name) > 140:
             frappe.throw('Choose a business type and record')
+        parsed.append((doctype, name))
+    unique = list(dict.fromkeys(parsed))
+    if not unique:
+        return []
+    if _is_real_db():
+        enabled = enabled_business_types()
+        allowed = allowed_types()
+        by_dt = {}
+        for doctype, name in unique:
+            if doctype not in enabled:
+                frappe.throw('Choose a configured business type', frappe.PermissionError)
+            if doctype not in allowed:
+                frappe.throw('Business type is not accessible', frappe.PermissionError)
+            document_name(name)
+            by_dt.setdefault(doctype, []).append(name)
+        for doctype, names in by_dt.items():
+            covered = covered_names(doctype, names)
+            missing = [n for n in names if n not in covered]
+            if missing:
+                for n in missing:
+                    if not frappe.db.exists(doctype, n):
+                        frappe.throw(f'{doctype} {n} not found', frappe.DoesNotExistError)
+                frappe.throw('Business record is not accessible', frappe.PermissionError)
+        return unique
+    result = []
+    for doctype, name in unique:
         if not frappe.db.exists('Relay Contact Type', {'business_doctype': doctype, 'enabled': 1}):
             frappe.throw('Choose a configured business type', frappe.PermissionError)
         business_document(doctype, name)
         result.append((doctype, name))
-    return list(dict.fromkeys(result))
+    return result
 
 
 HIDDEN_CHARACTERS = {*range(0x200B, 0x2010), *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
@@ -161,9 +188,11 @@ def set_links(contact, links):
     manager = can_manage_links(person.name)
     if not manager:
         person.check_permission('write')
+    from relay_core.business_access import enabled_business_types, readable_links
     wanted = business_links(links)
-    configured = set(frappe.get_all('Relay Contact Type', filters={'enabled': 1}, pluck='business_doctype'))
-    kept = [row for row in person.links if row.link_doctype not in configured or not readable(row)]
+    configured = enabled_business_types()
+    readable_set = set(readable_links([(row.link_doctype, row.link_name) for row in person.links if row.link_doctype in configured]))
+    kept = [row for row in person.links if row.link_doctype not in configured or (row.link_doctype, row.link_name) not in readable_set]
     relay = frappe.db.get_value('Relay Contact', {'contact': person.name}, 'name')
     if relay:
         from relay_core.business_access import preserve_primary_history
@@ -180,11 +209,13 @@ def set_links(contact, links):
 @frappe.whitelist(methods=['POST'])
 def add_link(contact, doctype, name):
     """Append through the existing link service, preserving inaccessible links."""
+    from relay_core.business_access import enabled_business_types, readable_links
     document_name(contact)
     person = frappe.get_doc('Contact', contact)
+    configured = enabled_business_types()
+    readable_set = set(readable_links([(row.link_doctype, row.link_name) for row in person.links if row.link_doctype in configured]))
     wanted = [{'doctype': row.link_doctype, 'name': row.link_name} for row in person.links
-              if frappe.db.exists('Relay Contact Type', {'business_doctype': row.link_doctype, 'enabled': 1})
-              and readable(row)]
+              if row.link_doctype in configured and (row.link_doctype, row.link_name) in readable_set]
     if {'doctype': doctype, 'name': name} not in wanted:
         wanted.append({'doctype': doctype, 'name': name})
     return set_links(contact, wanted)
@@ -227,12 +258,11 @@ def set_primary(contact, doctype=None, name=None):
 
 
 def summary(contact):
-    from relay_core.business_access import primary_record
+    from relay_core.business_access import enabled_business_types, primary_record, readable_links
     relay = frappe.db.get_value('Relay Contact', {'contact': contact}, 'name')
-    configured = set(frappe.get_all('Relay Contact Type', filters={'enabled': 1}, pluck='business_doctype'))
-    links = [{'doctype': row.link_doctype, 'name': row.link_name}
-             for row in frappe.get_doc('Contact', contact).links
-             if row.link_doctype in configured and readable(row)]
+    configured = enabled_business_types()
+    person_links = [(row.link_doctype, row.link_name) for row in frappe.get_doc('Contact', contact).links if row.link_doctype in configured]
+    links = [{'doctype': dt, 'name': nm} for dt, nm in readable_links(person_links)]
     return {'contact': contact, 'relay_contact': relay, 'links': links,
             'primary': primary_record(relay) if relay else None}
 
@@ -266,12 +296,13 @@ def linked_contacts(names):
 
 def unlinked_people():
     """A query-builder filter for people with no configured business links."""
+    from pypika.terms import ExistsCriterion
     person = frappe.qb.DocType('Contact')
     link = frappe.qb.DocType('Dynamic Link')
     types = frappe.qb.DocType('Relay Contact Type')
     linked = (frappe.qb.from_(link).join(types).on(types.business_doctype == link.link_doctype)
-              .select(link.parent).where((link.parenttype == 'Contact') & (link.parentfield == 'links')))
-    return person.name.notin(linked)
+              .select(1).where((link.parent == person.name) & (link.parenttype == 'Contact') & (link.parentfield == 'links')))
+    return ~ExistsCriterion(linked)
 
 
 @frappe.whitelist(methods=['GET'])

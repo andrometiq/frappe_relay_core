@@ -468,11 +468,45 @@ def send_numbers(contact):
     readable_contact(contact)
     numbers = site_numbers('WhatsApp')
     names = [row['name'] for row in numbers]
-    items = []
-    for row in numbers:
-        has_chat = bool(frappe.db.exists('Relay Message', {'relay_contact': contact, 'channel': row['name']}))
-        window = status(contact, row['name']) if has_chat else {'open': False, 'expires_at': None, 'remaining_seconds': 0}
-        items.append({'channel': row['name'], 'label': row['label'], 'address': row['address'], 'has_chat': has_chat, 'window': window})
+    from relay_core.business_access import _is_real_db
+    if names and _is_real_db() and len(names) > 1:
+        from zoneinfo import ZoneInfo
+        from relay_core.service_window import expires_at
+        has_chat_set = set(frappe.get_all(
+            'Relay Message', filters={'relay_contact': contact, 'channel': ['in', names]},
+            pluck='channel', distinct=True, order_by='', limit_page_length=len(names),
+        ))
+        windows = {}
+        active_channels = [ch for ch in names if ch in has_chat_set]
+        if active_channels:
+            from relay_core.timeline import page_query
+            msg = frappe.qb.DocType('Relay Message')
+            base = page_query(['channel', 'name', 'sent_at', 'creation'],
+                              {'relay_contact': contact, 'direction': 'Incoming'}, 1)
+            parts = [base.where(msg.channel == ch) for ch in active_channels]
+            union = parts[0]
+            for part in parts[1:]:
+                union = union * part
+            now = frappe.utils.now_datetime()
+            tz = ZoneInfo(frappe.utils.get_system_timezone())
+            for r in union.run(as_dict=True):
+                exp = expires_at(r)
+                rem = max(0, (exp - now).total_seconds())
+                windows[r.channel] = {'open': rem > 0, 'expires_at': exp,
+                                      'expires_at_iso': exp.replace(tzinfo=tz).isoformat(), 'remaining_seconds': rem}
+        closed = {'open': False, 'expires_at': None, 'expires_at_iso': None, 'remaining_seconds': 0}
+        items = [
+            {'channel': row['name'], 'label': row['label'], 'address': row['address'],
+             'has_chat': row['name'] in has_chat_set,
+             'window': windows.get(row['name'], closed if row['name'] in has_chat_set else {'open': False, 'expires_at': None, 'remaining_seconds': 0})}
+            for row in numbers
+        ]
+    else:
+        items = []
+        for row in numbers:
+            has_chat = bool(frappe.db.exists('Relay Message', {'relay_contact': contact, 'channel': row['name']}))
+            window = status(contact, row['name']) if has_chat else {'open': False, 'expires_at': None, 'remaining_seconds': 0}
+            items.append({'channel': row['name'], 'label': row['label'], 'address': row['address'], 'has_chat': has_chat, 'window': window})
     default = latest_incoming(contact, names)
     if not default and names:
         try:
@@ -836,7 +870,8 @@ def pending_messages(contact=None, before=None, business_doctype=None, business_
     message = frappe.qb.DocType('Relay Message')
     query = (frappe.qb.from_(action).left_join(message).on(action.source_message == message.name)
         .select(action.name, action.source_message, action.start_contact, action.status,
-                action.preview, action.creation, action.target_channel)
+                action.preview, action.creation, action.target_channel, action.operation,
+                action.payload, action.result)
         .where((action.owner == frappe.session.user)
                & action.status.isin(['Dispatching', 'Queued', 'Uncertain', 'Rejected'])
                & (action.operation != 'reaction')
@@ -852,8 +887,74 @@ def pending_messages(contact=None, before=None, business_doctype=None, business_
     if before:
         query = query.where(action.name < before)
     records = query.orderby(action.name, order=Order.desc).limit(51).run(as_dict=True)
+    batch = records[:50]
+    from relay_core.business_access import _is_real_db
+    if batch and _is_real_db() and len(batch) > 1:
+        action_names = [row.name for row in batch]
+        readable_actions = set(frappe.get_list('Relay Message Action', filters={'name': ['in', action_names]},
+                                               pluck='name', order_by='', limit_page_length=len(action_names)))
+        src_names = sorted({row.source_message for row in batch if row.name in readable_actions and row.get('source_message')})
+        sources_by_name = {
+            r.name: r for r in frappe.get_list(
+                'Relay Message', filters={'name': ['in', src_names]},
+                fields=['name', 'relay_contact', 'sender_endpoint', 'channel', 'business_doctype', 'business_name'],
+                order_by='', limit_page_length=len(src_names),
+            )
+        } if src_names else {}
+        ch_names = sorted(
+            {row.target_channel for row in batch if row.get('target_channel')}
+            | {src.channel for src in sources_by_name.values() if src.get('channel')}
+        )
+        channels_by_name = {
+            r.name: r for r in frappe.get_list(
+                'Relay Channel', filters={'name': ['in', ch_names]},
+                fields=['name', 'channel'], order_by='', limit_page_length=len(ch_names),
+            )
+        } if ch_names else {}
+        rc_names = sorted(
+            {row.start_contact for row in batch if row.get('start_contact')}
+            | {src.relay_contact for src in sources_by_name.values() if src.get('relay_contact')}
+        )
+        frappe_contacts = dict(frappe.get_all(
+            'Relay Contact', filters={'name': ['in', rc_names]},
+            fields=['name', 'contact'], as_list=True, order_by='', limit_page_length=len(rc_names),
+        )) if rc_names else {}
+        items = []
+        for row in batch:
+            if row.name not in readable_actions:
+                continue
+            payload = object_value(row.payload)
+            if row.get('start_contact'):
+                start = payload.get('start') or {}
+                if business and (start.get('business_doctype'), start.get('business_name')) != business:
+                    continue
+                rc, ep = row.start_contact, start.get('endpoint') or ''
+                ch = channels_by_name.get(row.target_channel)
+                if not ch:
+                    continue
+            else:
+                src = sources_by_name.get(row.source_message)
+                if not src or (business and (src.get('business_doctype'), src.get('business_name')) != business):
+                    continue
+                rc, ep = src.relay_contact, src.sender_endpoint
+                ch = channels_by_name.get(row.target_channel or src.channel)
+                if not ch:
+                    continue
+            item = {'name': 'pending:' + row.name, 'action': row.name,
+                'contact': rc, 'relay_contact': rc, 'frappe_contact': frappe_contacts.get(rc),
+                'sender_endpoint': ep,
+                'scope': ':'.join(business) if business else contact, 'channel': ch.name,
+                'provider_context': {'provider': ch.channel}, 'direction': 'Outgoing',
+                'content': row.preview or 'Outgoing message', 'creation': row.creation, 'error': action_error(row),
+                'status': {'Dispatching': 'Sending', 'Uncertain': 'Unconfirmed',
+                           'Rejected': 'Failed'}.get(row.status, row.status), '_pending': True,
+                'send_group': payload.get('send_group')}
+            if row.operation == 'email':
+                item.update(emailRequest=payload.get('email_request'), emailSource=row.source_message)
+            items.append(item)
+        return {'items': items, 'next': records[49].name if len(records) > 50 else None}
     items = []
-    for row in records[:50]:
+    for row in batch:
         try:
             doc = frappe.get_doc('Relay Message Action', row.name)
             doc.check_permission('read')
@@ -896,9 +997,46 @@ def action_snapshots(names):
     require_access()
     names=frappe.parse_json(names) if isinstance(names,str) else names
     if not isinstance(names,list) or len(names)>50:frappe.throw('Refresh at most 50 actions')
+    unique = list(dict.fromkeys(names))
+    for name in unique:
+        validate_reference(name, 'MA')
+    from relay_core.business_access import _is_real_db
+    if len(unique) > 1 and _is_real_db():
+        rows = frappe.get_list(
+            'Relay Message Action', filters={'name': ['in', unique]},
+            fields=['name', 'status', 'outbound_message', 'result', 'source_message', 'start_contact', 'target_channel', 'payload'],
+            order_by='', limit_page_length=len(unique),
+        )
+        by_name = {r.name: r for r in rows}
+        if len(by_name) != len(unique):
+            for name in unique:
+                if name not in by_name:
+                    frappe.get_doc('Relay Message Action', name).check_permission('read')
+                    frappe.throw('Action is not accessible', frappe.PermissionError)
+        src_names = sorted({r.source_message for r in rows if r.get('source_message')})
+        by_src = {r.name: r for r in frappe.get_list(
+            'Relay Message', filters={'name': ['in', src_names]},
+            fields=['name', 'relay_contact', 'channel'], order_by='', limit_page_length=len(src_names),
+        )} if src_names else {}
+        rc_names = sorted({r.start_contact for r in rows if r.get('start_contact')} | {s.relay_contact for s in by_src.values() if s.get('relay_contact')})
+        readable_rc = set(frappe.get_list('Relay Contact', filters={'name': ['in', rc_names]}, pluck='name', order_by='', limit_page_length=len(rc_names))) if rc_names else set()
+        ch_names = sorted({r.target_channel for r in rows if r.get('target_channel')} | {s.channel for s in by_src.values() if s.get('channel')})
+        readable_ch = set(frappe.get_list('Relay Channel', filters={'name': ['in', ch_names]}, pluck='name', order_by='', limit_page_length=len(ch_names))) if ch_names else set()
+        items = []
+        for name in unique:
+            row = by_name[name]
+            if row.get('start_contact'):
+                if row.start_contact not in readable_rc or row.target_channel not in readable_ch:
+                    action_target(frappe.get_doc('Relay Message Action', name))
+            else:
+                src = by_src.get(row.source_message)
+                ch = row.target_channel or (src.channel if src else None)
+                if not src or src.relay_contact not in readable_rc or ch not in readable_ch:
+                    action_target(frappe.get_doc('Relay Message Action', name))
+            items.append({'action': name, 'status': row.status, 'message': row.outbound_message, 'error': action_error(row)})
+        return {'items': items}
     items=[]
-    for name in dict.fromkeys(names):
-        validate_reference(name,'MA')
+    for name in unique:
         doc=frappe.get_doc('Relay Message Action',name);doc.check_permission('read')
         action_target(doc)
         items.append({'action':name,'status':doc.status,'message':doc.outbound_message,'error':action_error(doc)})
@@ -1017,14 +1155,37 @@ def actions(contact, before=None):
     if before and (not isinstance(before,str) or not re.fullmatch(r'RELAY-MA-[0-9]{10}',before)):
         raise ValueError('Invalid action cursor')
     action=frappe.qb.DocType('Relay Message Action');message=frappe.qb.DocType('Relay Message')
-    sources=frappe.qb.from_(message).select(message.name).where(message.relay_contact==contact)
-    query=frappe.qb.get_query('Relay Message Action',fields=['name','operation','status','creation','owner','preview','target_channel','outbound_message','source_message','start_contact','result'],ignore_permissions=False,order_by='name desc',limit=21)
-    query=query.where((action.start_contact==contact)|action.source_message.isin(sources))
+    from pypika.terms import ExistsCriterion
+    sources=ExistsCriterion(frappe.qb.from_(message).select(1).where((message.name==action.source_message)&(message.relay_contact==contact)))
+    query=frappe.qb.get_query('Relay Message Action',fields=['name','operation','status','creation','owner','preview','target_channel','outbound_message','source_message','start_contact','result','payload'],ignore_permissions=False,order_by='name desc',limit=21)
+    query=query.where((action.start_contact==contact)|sources)
     if before:query=query.where(action.name<before)
     rows=query.run(as_dict=True)
-    undelivered=undelivered_reasons([row.outbound_message for row in rows[:20] if row.status=='Submitted' and row.outbound_message])
+    page=rows[:20]
+    undelivered=undelivered_reasons([row.outbound_message for row in page if row.status=='Submitted' and row.outbound_message])
+    from relay_core.business_access import _is_real_db
+    if page and _is_real_db():
+        missing_ch_msgs = sorted({row.source_message or row.outbound_message for row in page if not row.target_channel and (row.source_message or row.outbound_message)})
+        msg_channels = dict(frappe.get_all('Relay Message', filters={'name': ['in', missing_ch_msgs]},
+                                           fields=['name', 'channel'], as_list=True, order_by='', limit_page_length=len(missing_ch_msgs))) if missing_ch_msgs else {}
+        distinct_ch = sorted({row.target_channel or msg_channels.get(row.source_message or row.outbound_message) for row in page} - {None, ''})
+        readable_ch = set(frappe.get_list('Relay Channel', filters={'name': ['in', distinct_ch]},
+                                          pluck='name', order_by='', limit_page_length=len(distinct_ch))) if distinct_ch else set()
+        items=[]
+        for row in page:
+            channel=row.target_channel or msg_channels.get(row.source_message or row.outbound_message)
+            if not channel or channel not in readable_ch:continue
+            failed=row.status=='Submitted' and row.outbound_message in undelivered
+            retryable=(row.status=='Rejected' or failed) and row.owner==frappe.session.user and row.operation!='business_prompt'
+            if retryable:
+                payload=object_value(row.get('payload'))
+                retryable=not automatic_delivery(payload) and (row.operation!='email' or isinstance(payload.get('email_values'),dict))
+            items.append({'name':row.name,'operation':row.operation,'status':'Undelivered' if failed else row.status,'creation':row.creation,
+                          'preview':(row.preview or '')[:300], 'message':row.outbound_message,
+                          'can_retry':retryable, 'error':action_error(row) or (undelivered[row.outbound_message] if failed else None)})
+        return {'items':items,'before':rows[19].name if len(rows)>20 else None}
     items=[]
-    for row in rows[:20]:
+    for row in page:
         channel=row.target_channel or frappe.db.get_value('Relay Message',row.source_message or row.outbound_message,'channel')
         if not channel or not frappe.get_doc('Relay Channel',channel).has_permission('read'):continue
         failed=row.status=='Submitted' and row.outbound_message in undelivered
@@ -1041,7 +1202,7 @@ def actions(contact, before=None):
 def undelivered_reasons(messages):
     """Provider failure reason by message, for sends the Hub accepted that WhatsApp later reported as failed."""
     if not messages: return {}
-    rows=frappe.get_all('Relay Message',filters={'name':['in',messages],'status':'Failed'},fields=['name','delivery_error'])
+    rows=frappe.get_all('Relay Message',filters={'name':['in',messages],'status':'Failed'},fields=['name','delivery_error'],order_by='')
     return {row.name:row.delivery_error or 'Not delivered' for row in rows}
 
 

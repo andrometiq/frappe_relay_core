@@ -11,7 +11,7 @@ const row = await readFile(new URL('../src/components/messages/InboxRow.vue', im
 test('the inbox lists business records and opens a record row as its business chat', () => {
   assert.match(inbox, /coreApi\('inbox\.directory', \{ rows: 'business'/)
   assert.match(inbox, /useQueueCounts\(medium, computed\(\(\) => \(\{ \.\.\.params\.value, \.\.\.INBOX_ROWS \}\)\)\)/, 'Tab counts count the same rows')
-  assert.match(inbox, /if \(row\.kind === 'business'\) emit\('business', row\.doctype, \{ name: row\.record, label: row\.title \}\)\n  else emit\('select', row\.name\)/)
+  assert.match(inbox, /if \(row\.kind === 'business'\) emit\('business', row\.doctype, \{\s*name: row\.record,\s*label: row\.title,[\s\S]*?\}\)\s*else emit\('select', row\.name, row\)/)
   assert.match(inbox, /props\.businessType === row\.doctype && props\.businessName === row\.record : props\.selected === row\.name/)
   assert.doesNotMatch(inbox, /\{\{ row\.doctype \}\}<template v-if="row\.contact_name">/, 'A record row is two lines: name and latest message')
 })

@@ -170,6 +170,33 @@ def sequential_name(kind):
     return make_autoname(prefixes[kind] + '.##########')
 
 
+def install_core_indexes():
+    """Install composite indexes across Relay conversation, presence, action, and feedback tables."""
+    import frappe
+    specs = (
+        ('Relay Conversation Assignment', 'relay_assignment_user_contact', ['assigned_to', 'relay_contact']),
+        ('Relay Conversation Assignment', 'relay_assignment_team_contact', ['team', 'relay_contact']),
+        ('Relay Conversation State', 'relay_user_starred', ['user', 'starred', 'relay_contact']),
+        ('Relay Conversation State', 'relay_contact_presence', ['relay_contact', 'last_seen', 'user']),
+        ('Relay Business Conversation State', 'relay_business_presence', ['business_doctype', 'business_name', 'last_seen', 'user']),
+        ('Relay Contact', 'relay_contact_activity', ['last_message_at', 'name']),
+        ('Relay Message Action', 'relay_action_source_creation', ['source_message', 'creation']),
+        ('Relay Message Action', 'relay_action_outbound', ['outbound_message']),
+        ('Relay Flow Action', 'relay_flow_action_ticket_run', ['ticket', 'automation_run', 'step']),
+        ('Relay Flow Action', 'relay_flow_action_ticket_status', ['ticket', 'status', 'creation']),
+        ('Relay Automation Run', 'relay_automation_run_ticket', ['ticket', 'name']),
+        ('Relay Message Feedback', 'relay_feedback_msg_name', ['message', 'name']),
+        ('Relay Business Group Claim', 'relay_group_claim_assignee', ['assigned_to', 'business_doctype', 'grouping_field', 'group_value']),
+    )
+    for doctype, name, columns in specs:
+        try:
+            frappe.db.add_index(doctype, columns, name)
+        except Exception:
+            frappe.logger('relay_core').warning(
+                f'Could not add index {name} on {doctype}({columns})', exc_info=True
+            )
+
+
 def after_migrate():
     import frappe
     install_roles()
@@ -210,6 +237,9 @@ def after_migrate():
     frappe.db.add_index('Relay Hub Event', ['projection_status','name'], 'relay_event_projection')
     from relay_core.relay_chats import install_index as install_chat_index
     install_chat_index()
+    from relay_core.tickets import install_indexes as install_ticket_indexes
+    install_ticket_indexes()
+    install_core_indexes()
     from relay_core.business_groups import install_all_indexes as install_group_indexes
     install_group_indexes()
     from relay_core.relay_core.doctype.relay_contact_endpoint.relay_contact_endpoint import install_indexes as install_endpoint_indexes
@@ -231,16 +261,24 @@ def contact_permission(doc, user=None, permission_type=None):
 
 
 def message_permission(doc, user=None, permission_type=None):
-    from relay_core.business_access import message_allowed, own_message
-    return message_allowed(doc, user) and (own_message(doc, user) or assignment_allowed(doc.relay_contact, user))
+    from relay_core.business_access import allowed, own_message, reference
+    if doc.get('legacy_triage'):
+        return (user or frappe.session.user) == 'Administrator'
+    if own_message(doc, user):
+        return True
+    if not assignment_allowed(doc.relay_contact, user):
+        return False
+    if reference(doc):
+        return allowed(doc, user)
+    return True
 
 
 def assignment_condition(user=None, *, message=False):
     """SQL twin of assignment_allowed, shared by inbox and message queries."""
     from relay_core.business_access import person_condition
     if message:
-        return ('`tabRelay Message`.relay_contact IN (SELECT name FROM `tabRelay Contact` WHERE '
-                + person_condition('`tabRelay Contact`.contact', user) + ')')
+        return ('EXISTS (SELECT 1 FROM `tabRelay Contact` _rc WHERE _rc.name=`tabRelay Message`.relay_contact AND '
+                + person_condition('_rc.contact', user) + ')')
     return person_condition('`tabRelay Contact`.contact', user)
 
 

@@ -14,7 +14,7 @@ import ChatPanel from "./messages/ChatPanel.vue";
 import { canStartChat, channelOffText, noReplyText, plainChatError } from "../services/chatErrors";
 import { objectValue } from './messageContent';
 import MessageThread from "./messages/MessageThread.vue";
-import LoadingRows from "./LoadingRows.vue";
+import ThreadSkeleton from "./messages/ThreadSkeleton.vue";
 import MessageComposer from "./messages/MessageComposer.vue";
 import ComposerMore from "./messages/ComposerMore.vue";
 import { composerActions } from "../services/composerActions";
@@ -33,11 +33,15 @@ import { DOCKED_PANEL_WIDTH, useMobileLayout, useWideScreen } from "../composabl
 import { contactInfoRoute, isContactInfoRoute } from "../services/mobileNav";
 import { linkedLabel, recordIcon } from "../services/contactLinks";
 import { useConversationThreads } from "../composables/useConversationThreads";
-import { contactThread, newestThread, openingThread, replyLock, sourceThread, threadMatches } from "../services/conversationThreads";
+import { contactThread, newestThread, openingThread, replyLock, rowChannels, sourceThread, threadMatches } from "../services/conversationThreads";
 import ThreadTabs from "./messages/ThreadTabs.vue";
 import ThreadDetails from "./messages/ThreadDetails.vue";
 
 // Panels and dialogs that open on demand load in their own chunks, so the inbox paints sooner.
+const loadContactInfoPage = () => import('./messages/ContactInfoPage.vue')
+const loadEmailComposer = () => import('./messages/EmailComposer.vue')
+const loadNoteComposer = () => import('./messages/NoteComposer.vue')
+const loadChatTickets = () => import('./tickets/ChatTickets.vue')
 const StartConversation = defineAsyncComponent(() => import('./messages/StartConversation.vue'))
 const ConversationCases = defineAsyncComponent(() => import('./messages/ConversationCases.vue'))
 const ConversationTopics = defineAsyncComponent(() => import('./messages/ConversationTopics.vue'))
@@ -47,10 +51,35 @@ const InternalNotes = defineAsyncComponent(() => import('./messages/InternalNote
 const MessageSearch = defineAsyncComponent(() => import('./messages/MessageSearch.vue'))
 const BusinessMessageSearch = defineAsyncComponent(() => import('./messages/BusinessMessageSearch.vue'))
 const ConversationSummary = defineAsyncComponent(() => import('./messages/ConversationSummary.vue'))
-const ContactInfoPage = defineAsyncComponent(() => import('./messages/ContactInfoPage.vue'))
-const EmailComposer = defineAsyncComponent(() => import('./messages/EmailComposer.vue'))
-const NoteComposer = defineAsyncComponent(() => import('./messages/NoteComposer.vue'))
-const ChatTickets = defineAsyncComponent(() => import('./tickets/ChatTickets.vue'))
+const ContactInfoPage = defineAsyncComponent(loadContactInfoPage)
+const EmailComposer = defineAsyncComponent(loadEmailComposer)
+const NoteComposer = defineAsyncComponent(loadNoteComposer)
+const ChatTickets = defineAsyncComponent(loadChatTickets)
+
+let prefetchHandle = null
+function scheduleChatChunkPrefetch() {
+  if (typeof navigator !== 'undefined' && navigator.connection?.saveData) return
+  const runPrefetch = () => {
+    prefetchHandle = null
+    for (const load of [loadEmailComposer, loadNoteComposer, loadContactInfoPage, loadChatTickets]) {
+      Promise.resolve().then(load).catch(() => {})
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+    prefetchHandle = { idle: true, id: window.requestIdleCallback(runPrefetch, { timeout: 2500 }) }
+  } else {
+    prefetchHandle = { idle: false, id: setTimeout(runPrefetch, 600) }
+  }
+}
+function cancelChatChunkPrefetch() {
+  if (!prefetchHandle) return
+  if (prefetchHandle.idle && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+    window.cancelIdleCallback(prefetchHandle.id)
+  } else {
+    clearTimeout(prefetchHandle.id)
+  }
+  prefetchHandle = null
+}
 
 const initialReplyWindow = ref(null);
 const initialReaders = ref(null);
@@ -75,7 +104,28 @@ const state = useMessages({ threads: true, onBusinessOpen });
 const threads = useConversationThreads(state);
 const channelEnabled = useEnabledChannels();
 const capabilities = inject("relayCapabilities", ref({}));
-const deliveriesOpen = ref(false), contactRecord = ref(null);
+const deliveriesOpen = ref(false), contactRecord = ref(null), contactSeed = ref(null);
+const contactProfileCache = new Map();
+const PROFILE_CACHE_MAX = 10;
+let profileController = null, contactsController = null;
+function cacheProfile(contact, record) {
+  if (!contact || !record) return;
+  contactProfileCache.delete(contact);
+  contactProfileCache.set(contact, record);
+  while (contactProfileCache.size > PROFILE_CACHE_MAX) contactProfileCache.delete(contactProfileCache.keys().next().value);
+}
+function optimisticContactRecord(seed) {
+  if (!seed || typeof seed !== 'object') return null;
+  return {
+    display_name: seed.display_name || seed.title || seed.label || seed.contact || '',
+    contact: seed.contact || '',
+    phone: seed.phone || '',
+    email: seed.email || '',
+    link_count: seed.unlinked ? 0 : undefined,
+    primary: seed.primary || null,
+    _optimistic: true,
+  };
+}
 const casesOpen = ref(false), topicsOpen = ref(false);
 const activeBusiness = computed(() => ({
   businessDoctype: businessType.value || source.value?.business_doctype || "",
@@ -126,6 +176,18 @@ const groupPath = computed(() => {
   return groups.length ? groups.join(' › ') : groupLabel.value;
 });
 const doctypePill = computed(() => businessName.value ? (businessContext.value?.doctype_label || businessType.value) : (primary.value ? (primary.value.doctype_label || primary.value.doctype) : ''));
+const optimisticChannels = computed(() => {
+  if (threads.items.value.length) return [];
+  if (businessName.value) return rowChannels({ threads: businessContext.value?.channels || [] });
+  if (selected.value && contactSeed.value) {
+    const list = Array.isArray(contactSeed.value.threads) && contactSeed.value.threads.length
+      ? contactSeed.value.threads
+      : contactSeed.value.channel ? [{ channel: contactSeed.value.channel, provider: contactSeed.value.provider || '' }] : [];
+    return rowChannels({ threads: list });
+  }
+  return [];
+});
+const openingLoading = computed(() => !source.value && ((!threadOpen.value && !noThreads.value) || busy.value));
 // The server reads one thread at a time, so every loaded row belongs to the open thread.
 const visibleRows = computed(() => state.displayRows.value);
 const latestTicketMessage = computed(() => visibleRows.value.findLast(row => !row._pending && row.name) || source.value || null);
@@ -255,17 +317,25 @@ function replyTo(message) {
 
 async function loadBusinessContacts() {
   const request = ++contactRequest;
+  contactsController?.abort();
+  contactsController = null;
   linkedContacts.value = [];
   contactsError.value = "";
   if (!businessType.value || !businessName.value) { contactsBusy.value = false; return; }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  contactsController = controller;
   contactsBusy.value = true;
   try {
-    const result = await coreApi("business_inbox.contacts", { doctype: businessType.value, name: businessName.value });
+    const result = controller
+      ? await coreApi("business_inbox.contacts", { doctype: businessType.value, name: businessName.value }, false, { signal: controller.signal })
+      : await coreApi("business_inbox.contacts", { doctype: businessType.value, name: businessName.value });
     if (request !== contactRequest) return;
     linkedContacts.value = result.items || [];
   } catch (e) {
+    if (e?.name === 'AbortError' || e?.code === 20) return;
     if (request === contactRequest) contactsError.value = e.message;
   } finally {
+    if (contactsController === controller) contactsController = null;
     if (request === contactRequest) contactsBusy.value = false;
   }
 }
@@ -278,7 +348,7 @@ function threadRoute(thread) {
   openRoute("#/messages?" + params.toString(), true);
 }
 function chooseThread(thread) {
-  if (busy.value || !thread) return;
+  if (!thread) return;
   if (!threadMatches(thread, channel.value, state.endpoint.value)) { initialReplyWindow.value = null; initialReaders.value = null; closeNotes(); closeTicket(); }
   state.openThread(thread);
   threadRoute(thread);
@@ -323,8 +393,9 @@ async function templateSent() {
   await threads.load();
   await run(() => history());
 }
-function openContact(contact) {
-  if (busy.value) return;
+function openContact(contact, seedRow = null) {
+  if (!contact) return;
+  contactSeed.value = seedRow && typeof seedRow === 'object' ? seedRow : null;
   openRoute('#/messages?contact=' + encodeURIComponent(contact), !!active.value);
   return state.open(contact);
 }
@@ -376,11 +447,32 @@ const { people } = useConversationPresence({
 
 // The chat title and record bar show the primary record, so a link change in contact details reloads the profile.
 async function loadProfile(contact) {
-  try { const record = await coreApi('api.contact_profile', { contact }); if (selected.value === contact) contactRecord.value = record; }
-  catch (e) { if (selected.value === contact) contactsError.value = e.message; }
+  profileController?.abort();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  profileController = controller;
+  try {
+    const record = controller
+      ? await coreApi('api.contact_profile', { contact }, false, { signal: controller.signal })
+      : await coreApi('api.contact_profile', { contact });
+    if (selected.value === contact) {
+      contactRecord.value = record;
+      cacheProfile(contact, record);
+    }
+  } catch (e) {
+    if (e?.name === 'AbortError' || e?.code === 20) return;
+    if ([401, 403].includes(e?.status)) contactProfileCache.delete(contact);
+    if (selected.value === contact) contactsError.value = e.message;
+  } finally {
+    if (profileController === controller) profileController = null;
+  }
 }
 watch(selected, contact => {
-  contactRecord.value = null; closeNotes(); closeTicket(); deliveriesOpen.value = false; panel.value = ''; linking.value = false;
+  closeNotes(); closeTicket(); deliveriesOpen.value = false; panel.value = ''; linking.value = false;
+  profileController?.abort();
+  profileController = null;
+  if (!contact || (contactSeed.value && contactSeed.value.name && contactSeed.value.name !== contact)) contactSeed.value = null;
+  const cached = contact ? contactProfileCache.get(contact) : null;
+  contactRecord.value = cached || (contact ? optimisticContactRecord(contactSeed.value) : null);
   initialReplyWindow.value = null;
   initialReaders.value = null;
   lastVisible.value = ''; visibleMessages.value = [];
@@ -434,8 +526,8 @@ function readThreadRoute() {
 }
 watch([busy, selected], readContactRoute, { flush: 'post' });
 const routeReaders = [readContactRoute, readThreadRoute, readInfoRoute];
-onMounted(() => { readContactRoute(); readInfoRoute(); for (const read of routeReaders) { window.addEventListener('hashchange', read); window.addEventListener('popstate', read); } });
-onBeforeUnmount(() => { ++contactRequest; for (const read of routeReaders) { window.removeEventListener('hashchange', read); window.removeEventListener('popstate', read); } });
+onMounted(() => { readContactRoute(); readInfoRoute(); scheduleChatChunkPrefetch(); for (const read of routeReaders) { window.addEventListener('hashchange', read); window.addEventListener('popstate', read); } });
+onBeforeUnmount(() => { ++contactRequest; profileController?.abort(); contactsController?.abort(); cancelChatChunkPrefetch(); for (const read of routeReaders) { window.removeEventListener('hashchange', read); window.removeEventListener('popstate', read); } });
 // A chat that failed to open tries again when the connection or the tab comes back.
 const loadFailed = state.loadFailed;
 const loadFailedReason = computed(() => loadFailed.value?.status >= 500 ? "The server could not load this chat. Try again." : loadFailed.value?.message);
@@ -482,6 +574,9 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
               <button v-if="otherLinks" type="button" class="conversation-linked" :aria-expanded="contextShown" @click="toggleContext">{{ otherLinks }}</button>
               <button v-if="canLink" type="button" class="conversation-linked" :aria-expanded="contextShown && linking" @click="openLinking">Not linked · Link</button>
             </template>
+            <span v-if="optimisticChannels.length" class="conversation-header-channels" aria-label="Available channels">
+              <span v-for="mark in optimisticChannels" :key="mark.channel + (mark.endpoint || '')" class="header-channel-badge" :data-provider="mark.provider" :title="mark.label"><FeatherIcon :name="mark.icon" :size="11" aria-hidden="true" /><span>{{ mark.provider || 'Chat' }}</span></span>
+            </span>
           </div>
         </div>
         <div class="conversation-heading-actions">
@@ -523,7 +618,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
         title="Could not load this chat" :description="plainChatError(threads.error.value) || 'Check your connection and try again.'" icon="alert-circle">
         <Button label="Retry" variant="solid" icon-left="refresh-cw" @click="threads.load()" />
       </WorkspaceState>
-      <LoadingRows v-else-if="!threadOpen && !noThreads" class="conversation-thread-loading" label="Loading conversation…" :count="3" />
+      <ThreadSkeleton v-else-if="!threadOpen && !noThreads" class="conversation-thread-loading" label="Loading conversation…" />
       <MessageThread v-else :key="active + ':' + channel + ':' + state.endpoint.value" :position="state.viewPosition.value"
         :newer="newer" :anchor="restored" :unread="state.firstUnread.value" :rows="visibleRows" :more="more" :busy="busy" :paging="paging" :paging-error="pagingError" :error="state.error.value" :emoji="emoji"
         :selected="active" :provider="provider" :one-channel="threadOpen" :initial-readers="initialReaders" :contact-name="activeContact?.label || title" :can-comment="true" :notes="threadNotes.items.value" :reply-closed="replyClosed" @note="startNote" @ticket="openTicket"
@@ -552,6 +647,9 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
           <NoteComposer :key="noteContact" :contact="noteContact" v-bind="noteBusiness" :messages="noteMessages" :reply-to="noteReply"
             @busy="noteBusy = $event" @added="showToast('Note added'); threadNotes.load()" @clear-messages="noteMessages = []" @clear-reply="noteReply = null" />
         </template>
+        <div v-else-if="openingLoading" class="composer-writing composer-loading-bar" aria-hidden="true">
+          <span class="composer-loading-pill" />
+        </div>
         <div v-else class="composer-writing composer-closed composer-start">
           <ComposerMore v-if="noteContact" :actions="composerActions({ off: true, busy })" @action="setComposeMode('note')"><template #details>{{ noReplyCopy }}</template></ComposerMore>
           <p class="composer-closed-copy" role="status">{{ noReplyCopy }}</p>
@@ -619,4 +717,12 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: () => state.pendingCu
 .conversation-who > :deep(*) { flex:none; margin:0; }
 .conversation-who > :deep(*:last-child) { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .header-ticket-btn { padding:0 9px !important; font-size:12px !important; }
+.conversation-header-channels { display:inline-flex !important; align-items:center; gap:4px; flex:none; }
+.header-channel-badge { display:inline-flex; align-items:center; gap:3px; height:17px; padding:0 6px; border-radius:4px; background:var(--relay-layer-strong); color:var(--relay-ink-3); font-size:10.5px; font-weight:500; }
+.header-channel-badge[data-provider="WhatsApp"] { color:var(--relay-whatsapp); }
+.header-channel-badge[data-provider="Telegram"] { color:var(--relay-telegram); }
+.header-channel-badge[data-provider="Email"] { color:var(--relay-email); }
+.composer-loading-bar { min-height:44px; align-items:center; padding:8px 14px; }
+.composer-loading-pill { display:block; width:min(220px, 55%); height:12px; border-radius:6px; background:linear-gradient(90deg, var(--surface-gray-2), var(--surface-gray-3), var(--surface-gray-2)); background-size:220% 100%; animation:relay-skeleton 1.35s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .composer-loading-pill { animation:none; } }
 </style>

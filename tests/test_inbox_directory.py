@@ -143,8 +143,8 @@ class DirectoryQueryTests(unittest.TestCase):
                 with self.subTest(mode=mode), self.assertRaises(ValueError):
                     inbox.directory(mode=mode)
         read, unread = self.statements
-        self.assertIn('`name` NOT IN (SELECT `tabRelay Message`.`relay_contact`', read)
-        self.assertIn('`name` IN (SELECT `tabRelay Message`.`relay_contact`', unread)
+        self.assertIn('NOT EXISTS (SELECT `tabRelay Message`.`relay_contact`', read)
+        self.assertIn('EXISTS (SELECT `tabRelay Message`.`relay_contact`', unread)
         self.assertIn("`tabRelay Message Read`.`user`='agent@example.invalid'", read, 'Read means read by the session user')
         self.assertNotIn('Relay Conversation Assignment', read + unread)
 
@@ -154,7 +154,7 @@ class DirectoryQueryTests(unittest.TestCase):
             for assigned in ('other@example.invalid', 'all'):
                 with self.subTest(assigned=assigned), self.assertRaises(ValueError):
                     inbox.directory(assigned=assigned)
-        self.assertIn("IN (SELECT `relay_contact` FROM `tabRelay Conversation Assignment` WHERE `assigned_to`='agent@example.invalid')", self.statements[0])
+        self.assertIn("EXISTS (SELECT 1 FROM `tabRelay Conversation Assignment` WHERE `tabRelay Conversation Assignment`.`relay_contact`=`tabRelay Contact`.`name` AND `tabRelay Conversation Assignment`.`assigned_to`='agent@example.invalid')", self.statements[0])
 
     def test_assigned_to_me_narrows_business_rows_to_the_chats_last_written_by_them(self):
         with patch.object(inbox, 'require_access'), patch.object(inbox, 'chosen_contacts', return_value=['C-1']) as chosen, \
@@ -193,9 +193,9 @@ class DirectoryQueryTests(unittest.TestCase):
                 with self.subTest(values=values), self.assertRaises((ValueError, PermissionError)):
                     inbox.directory(**values)
         one_type, one_record, none = self.statements
-        self.assertIn("`contact` IN (SELECT `parent` FROM `tabDynamic Link` WHERE `parenttype`='Contact' AND NOT `parent` IS NULL AND `link_doctype`='Customer')", one_type)
-        self.assertIn("`link_doctype`='Customer' AND `link_name`='CUST-1'", one_record)
-        self.assertIn("(`contact` IS NULL OR `contact` NOT IN (SELECT `parent` FROM `tabDynamic Link` WHERE `parenttype`='Contact' AND NOT `parent` IS NULL AND `link_doctype` IN ('Customer','Supplier')))", none)
+        self.assertIn("EXISTS (SELECT 1 FROM `tabDynamic Link` WHERE `tabDynamic Link`.`parent`=`tabRelay Contact`.`contact` AND `tabDynamic Link`.`parenttype`='Contact' AND `tabDynamic Link`.`parentfield`='links' AND `tabDynamic Link`.`link_doctype`='Customer')", one_type)
+        self.assertIn("`tabDynamic Link`.`link_doctype`='Customer' AND `tabDynamic Link`.`link_name`='CUST-1'", one_record)
+        self.assertIn("(`contact` IS NULL OR NOT EXISTS (SELECT 1 FROM `tabDynamic Link` WHERE `tabDynamic Link`.`parent`=`tabRelay Contact`.`contact` AND `tabDynamic Link`.`parenttype`='Contact' AND `tabDynamic Link`.`parentfield`='links' AND `tabDynamic Link`.`link_doctype` IN ('Customer','Supplier')))", none)
 
     def test_a_medium_passes_every_one_of_its_channels_to_the_rows(self):
         names = [f'WA-{i}' for i in range(150)]

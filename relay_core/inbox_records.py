@@ -85,10 +85,17 @@ def unlinked_condition():
     A legacy message without business context does not make a linked person unlinked.
     Keep this in SQL so linked rows cannot consume a page or inflate its queue count.
     """
-    from relay_core.inbox import filtered_contacts
+    from pypika.terms import ExistsCriterion
+    chat = frappe.qb.DocType(CHAT)
     contact = frappe.qb.DocType('Relay Contact')
-    people = filtered_contacts(frappe.qb.from_(contact).select(contact.name), mode='unlinked')
-    return frappe.qb.DocType(CHAT).business_name.isin(people)
+    links = frappe.qb.DocType('Dynamic Link')
+    types = frappe.qb.DocType('Relay Contact Type')
+    linked = (frappe.qb.from_(contact)
+              .join(links).on((links.parent == contact.contact) & (links.parenttype == 'Contact') & (links.parentfield == 'links'))
+              .join(types).on((types.business_doctype == links.link_doctype) & (types.enabled == 1))
+              .select(1)
+              .where(contact.name == chat.business_name))
+    return ~ExistsCriterion(linked)
 
 
 def search_filters(query, business_type=None):
@@ -209,7 +216,7 @@ def record_titles(rows):
 
 
 def items(rows):
-    providers = dict(frappe.get_list('Relay Channel', fields=['name', 'channel'], as_list=True, limit_page_length=0))
+    providers = dict(frappe.get_list('Relay Channel', fields=['name', 'channel'], as_list=True, order_by='', limit_page_length=0))
     chats = contact_rows([row.business_name for row in rows if row.business_doctype == CONTACT])
     channels, directions, tickets = row_channels(rows, providers), last_directions(rows), open_tickets(rows)
     titles = record_titles(rows)
@@ -245,8 +252,8 @@ def contact_rows(names):
     from relay_core.inbox import state_key
     linked = linked_contacts(names)
     states = {row.relay_contact: row for row in frappe.get_all('Relay Conversation State', fields=['relay_contact', 'starred', 'folder'],
-                                                               filters={'state_key': ['in', [state_key(name) for name in names]]})}
-    people = dict(frappe.get_all(CONTACT, filters={'name': ['in', names]}, fields=['name', 'contact'], as_list=True))
+                                                               filters={'state_key': ['in', [state_key(name) for name in names]]}, order_by='')}
+    people = dict(frappe.get_all(CONTACT, filters={'name': ['in', names]}, fields=['name', 'contact'], as_list=True, order_by=''))
     return {name: {'contact': people.get(name), 'unlinked': name not in linked, 'starred': (states.get(name) or {}).get('starred', 0),
                    'folder': (states.get(name) or {}).get('folder') or ''} for name in names}
 
@@ -300,7 +307,7 @@ def chat_endpoints(contacts):
         return {}
     result = {}
     for row in frappe.get_all('Relay Contact Endpoint', filters={'relay_contact': ['in', contacts]},
-                              fields=['relay_contact', 'channel', 'endpoint'], limit_page_length=1000):
+                              fields=['relay_contact', 'channel', 'endpoint'], order_by='', limit_page_length=1000):
         result.setdefault((CONTACT, row.relay_contact), set()).add((row.channel, row.endpoint or ''))
     return result
 
@@ -317,14 +324,24 @@ def open_tickets(rows):
     records = [row for row in rows if row.business_doctype != CONTACT]
     if not records:
         return {}
-    statuses = frappe.get_all('Relay Ticket Status', filters={'state': 'Open'}, pluck='name')
+    from relay_core import tickets
+    statuses = (tickets._status_names('Open') if frappe is tickets.frappe
+                else frappe.get_all('Relay Ticket Status', filters={'state': 'Open'}, pluck='name', order_by=''))
     if not statuses:
         return {}
     result = {}
-    from relay_core.tickets import staff_filters
-    for ticket in frappe.get_list('Relay Ticket', fields=['business_doctype', 'business_name'], limit_page_length=1000, filters=staff_filters({
+    for ticket in frappe.get_list(
+        'Relay Ticket',
+        fields=['business_doctype', 'business_name', {'COUNT': 'name', 'as': 'total'}],
+        filters=tickets.staff_filters({
             'business_doctype': ['in', list({row.business_doctype for row in records})],
-            'business_name': ['in', list({row.business_name for row in records})], 'ticket_status': ['in', statuses]})):
+            'business_name': ['in', list({row.business_name for row in records})],
+            'ticket_status': ['in', statuses],
+        }),
+        group_by='business_doctype, business_name',
+        order_by='',
+        limit_page_length=0,
+    ):
         key = (ticket.business_doctype, ticket.business_name)
-        result[key] = result.get(key, 0) + 1
+        result[key] = int(ticket.get('total') or 1) if 'total' in ticket else result.get(key, 0) + 1
     return result

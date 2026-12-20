@@ -210,8 +210,18 @@ function pressStart(event, row) {
 function pressEnd() { clearTimeout(pressTimer) }
 function openRow(row) {
   if (pressed) { pressed = false; return }
-  if (row.kind === 'business') emit('business', row.doctype, { name: row.record, label: row.title })
-  else emit('select', row.name)
+  if (row.kind === 'business') emit('business', row.doctype, {
+    name: row.record,
+    label: row.title,
+    doctype_label: row.doctype_label || row.doctype,
+    grouping_value: row.grouping_value || '',
+    groups: Array.isArray(row.groups) ? row.groups : [],
+    threads: Array.isArray(row.threads) ? row.threads : [],
+    channel: row.channel || '',
+    provider: row.provider || '',
+    contact: row.contact || '',
+  })
+  else emit('select', row.name, row)
 }
 // Handlers are the same functions for every row, so a row re-renders only when its own data changes.
 const canLink = row => canLinkRow(row, capabilities.value.manage)
@@ -364,7 +374,7 @@ useRealtimeRefresh(['Relay Message'], ['messages', 'receipts', 'inbox', 'reads',
       @browse="browse" @select-folder="selectFolder" @select-view="selectView"
       @edit-folder="folderDialogs?.openEditor($event)" @delete-folder="folderDialogs?.confirmRemove($event)" />
 
-    <BusinessDirectory v-if="groupingView" :filters="{ ...browseParams, medium: medium === 'all' ? undefined : medium }" :selected="businessName" :selected-doctype="businessType" :busy="busy" @navigate="emit('navigate')" @select="(doctype, record) => emit('business', doctype, record)" @chat="name => emit('select', name)" />
+    <BusinessDirectory v-if="groupingView" :filters="{ ...browseParams, medium: medium === 'all' ? undefined : medium }" :selected="businessName" :selected-doctype="businessType" :busy="busy" @navigate="emit('navigate')" @select="(doctype, record) => emit('business', doctype, record)" @chat="(name, tile) => emit('select', name, tile)" />
     <template v-else>
       <div v-if="error" class="px-3 py-3"><ErrorMessage :message="error" /><Button label="Retry" class="mt-2" @click="load()" /></div>
       <div ref="rowList" class="directory-rows" :aria-busy="loading" @scroll.passive="onScroll">

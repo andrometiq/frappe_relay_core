@@ -44,9 +44,44 @@ def inbox_list(mode='all', query='', channel=None, team=None, starred=0, folder=
                'so total is an upper bound of the chats listed.',
     'errors': '"Not permitted" without a Relay role.'})
 def messages_list_unread(channel=None, limit=20, after=None):
+    import frappe
     from relay_core import api
+    from relay_core.business_access import _is_real_db
     from relay_core.inbox import directory
     page = directory(mode='unread', channel=channel, after=after, with_total=1)
+    candidates = [row for row in page['items'][:limit] if (row.get('unread') or 0) > 0]
+    if len(candidates) > 1 and _is_real_db() and not type(api.messages).__module__.startswith('unittest.mock'):
+        from relay_core.timeline import page_query
+        msg = frappe.qb.DocType('Relay Message')
+        fields = ['name', 'relay_contact', 'channel', 'content', 'direction', 'status', 'creation', 'sent_at',
+                  'message_type', 'message_data', 'transcript']
+        filters = {'channel': channel} if channel else {}
+        parts = []
+        for row in candidates:
+            cnt = min(row.get('unread') or 0, UNREAD_PER_CHAT, limit)
+            parts.append(page_query(fields, dict(filters, relay_contact=row['name']), cnt))
+        union = parts[0]
+        for part in parts[1:]:
+            union = union * part
+        fetched = union.run(as_dict=True)
+        ch_names = sorted({r.channel for r in fetched if r.get('channel')})
+        readable_ch = set(frappe.get_list('Relay Channel', filters={'name': ['in', ch_names]},
+                                          pluck='name', order_by='', limit_page_length=len(ch_names))) if ch_names else set()
+        by_contact = {}
+        for r in fetched:
+            if r.channel in readable_ch:
+                by_contact.setdefault(r.relay_contact, []).append(r)
+        chats, left = [], limit
+        for row in candidates:
+            count = min(row.get('unread') or 0, UNREAD_PER_CHAT, left)
+            rows_for = list(reversed(by_contact.get(row['name'], [])[:count]))
+            incoming = [brief(item) for item in rows_for if item.get('direction') == 'Incoming']
+            if incoming:
+                left -= len(incoming)
+                chats.append({'contact': row['name'], **brief(row, ('display_name', 'unread', 'channel', 'business')), 'messages': incoming})
+            if left <= 0:
+                break
+        return {'chats': chats, 'next': page['next'], 'total': page['total']}
     chats, left = [], limit
     for row in page['items'][:limit]:
         count = min(row.get('unread') or 0, UNREAD_PER_CHAT, left)

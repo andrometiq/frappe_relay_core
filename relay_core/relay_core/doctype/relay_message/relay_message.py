@@ -40,6 +40,8 @@ def install_indexes():
         ('relay_dir_thread_name', ['direction', 'relay_contact', 'channel', 'sender_endpoint', 'name']),
         # Business-scoped direction + contact covering index for unread_threads and business timelines.
         ('relay_business_dir_contact_name', ['business_doctype', 'business_name', 'direction', 'relay_contact', 'name']),
+        # Ticket transcript & delivery history lookup in name order.
+        ('relay_ticket_name', ['ticket', 'name']),
     ):
         try:
             frappe.db.add_index('Relay Message', columns, name)

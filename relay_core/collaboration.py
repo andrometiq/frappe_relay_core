@@ -29,6 +29,28 @@ def references(contact, values):
         frappe.throw('Select at most 20 distinct messages')
     for name in values:
         validate_reference(name, 'MSG')
+    from relay_core.business_access import _is_real_db
+    if len(values) > 1 and _is_real_db():
+        msg_rows = frappe.get_list('Relay Message', filters={'name': ['in', values]},
+                                   fields=['name', 'relay_contact', 'channel'], order_by='', limit_page_length=len(values))
+        by_name = {row.name: row for row in msg_rows}
+        if len(by_name) != len(values):
+            for name in values:
+                if name not in by_name:
+                    frappe.get_doc('Relay Message', name).check_permission('read')
+                    frappe.throw('Message is not accessible', frappe.PermissionError)
+        distinct_ch = sorted({row.channel for row in msg_rows if row.get('channel')})
+        readable_ch = set(frappe.get_list('Relay Channel', filters={'name': ['in', distinct_ch]},
+                                          pluck='name', order_by='', limit_page_length=len(distinct_ch))) if distinct_ch else set()
+        for ch in distinct_ch:
+            if ch not in readable_ch:
+                frappe.get_doc('Relay Channel', ch).check_permission('read')
+                frappe.throw('Channel is not accessible', frappe.PermissionError)
+        for name in values:
+            if by_name[name].relay_contact != contact:
+                frappe.throw('Message belongs to another conversation', frappe.PermissionError)
+        return values
+    for name in values:
         message = frappe.get_doc('Relay Message', name)
         message.check_permission('read')
         frappe.get_doc('Relay Channel', message.channel).check_permission('read')
@@ -106,6 +128,153 @@ def serialize(doc):
             'files':note_files([doc.name]).get(doc.name,[]) if doc.get('ai_instruction') and not doc.deleted else []}
 
 
+def serialize_batch(rows, *, prechecked_contacts=None):
+    """Batch-authorize and serialize comment rows in O(1) queries instead of per-comment `get_doc` loops."""
+    if not rows:
+        return []
+    from relay_core.ai_reply import note_files
+    from relay_core.business_access import _is_real_db, allowed_types, covered_names, primaries
+    if not _is_real_db():
+        out = []
+        for row in rows:
+            try:
+                out.append(serialize(frappe.get_doc('Relay Internal Comment', row.name)))
+            except frappe.PermissionError:
+                continue
+        return out
+    parsed_msgs = {}
+    all_msg_names = []
+    all_contacts = set()
+    for row in rows:
+        all_contacts.add(row.relay_contact)
+        refs = frappe.parse_json(row.messages) or []
+        parsed_msgs[row.name] = refs if isinstance(refs, list) else []
+        all_msg_names.extend(parsed_msgs[row.name])
+    unique_msgs = list(dict.fromkeys(m for m in all_msg_names if isinstance(m, str)))
+    # Check readable contacts once (unless already checked by caller).
+    if prechecked_contacts is not None:
+        readable_rc = set(prechecked_contacts)
+    else:
+        rc_list = sorted(all_contacts)
+        readable_rc = set(frappe.get_list('Relay Contact', filters={'name': ['in', rc_list]},
+                                          pluck='name', order_by='', limit_page_length=len(rc_list))) if rc_list else set()
+    # Batch-fetch readable messages & channels.
+    msg_rows = frappe.get_list(
+        'Relay Message', filters={'name': ['in', unique_msgs]},
+        fields=['name', 'relay_contact', 'channel', 'business_doctype', 'business_name', 'legacy_triage'],
+        order_by='', limit_page_length=len(unique_msgs),
+    ) if unique_msgs else []
+    by_msg = {r.name: r for r in msg_rows}
+    ch_names = sorted({r.channel for r in msg_rows if r.get('channel')})
+    readable_ch = set(frappe.get_list(
+        'Relay Channel', filters={'name': ['in', ch_names]},
+        pluck='name', order_by='', limit_page_length=len(ch_names),
+    )) if ch_names else set()
+    # Batch-resolve primaries for unstamped comments/messages and check unlinked status.
+    needs_primary = {row.relay_contact for row in rows if not row.get('business_name')} | {
+        r.relay_contact for r in msg_rows if not r.get('legacy_triage') and not (r.get('business_doctype') and r.get('business_name'))
+    }
+    owners = primaries(needs_primary) if needs_primary else {}
+    # Batch-check whether contacts with no business are truly unlinked (no Dynamic Link rows at all).
+    unlinked_check = set()
+    resolved_biz = {}
+    for row in rows:
+        bdt, bnm = row.get('business_doctype'), row.get('business_name')
+        refs = parsed_msgs[row.name]
+        if not bnm and refs:
+            targets = set()
+            for m in refs:
+                mr = by_msg.get(m)
+                if not mr:
+                    targets.add(None)
+                elif mr.get('legacy_triage'):
+                    targets.add(None)
+                elif mr.get('business_doctype') and mr.get('business_name'):
+                    targets.add((mr.business_doctype, mr.business_name))
+                else:
+                    targets.add(owners.get(mr.relay_contact))
+            if len(targets) == 1 and None not in targets:
+                bdt, bnm = targets.pop()
+        if not bnm:
+            primary_target = owners.get(row.relay_contact)
+            if primary_target:
+                bdt, bnm = primary_target
+        resolved_biz[row.name] = (bdt, bnm)
+        if not (bdt or bnm):
+            unlinked_check.add(row.relay_contact)
+    # Batch-verify business access per doctype.
+    allowed_dt = allowed_types()
+    biz_by_dt = {}
+    for bdt, bnm in resolved_biz.values():
+        if bdt and bnm and bdt in allowed_dt:
+            biz_by_dt.setdefault(bdt, set()).add(bnm)
+    covered_by_dt = {dt: covered_names(dt, sorted(nms)) for dt, nms in biz_by_dt.items()}
+    # Batch-check unlinked_contact for contacts with no business.
+    truly_unlinked = set()
+    if unlinked_check:
+        rc_people = dict(frappe.get_all('Relay Contact', filters={'name': ['in', sorted(unlinked_check)]},
+                                        fields=['name', 'contact'], as_list=True, order_by='', limit_page_length=len(unlinked_check)))
+        people_ids = [p for p in rc_people.values() if p]
+        has_any_link = set(frappe.get_all('Dynamic Link', filters={'parent': ['in', people_ids], 'parenttype': 'Contact', 'parentfield': 'links'},
+                                          pluck='parent', order_by='', limit_page_length=0)) if people_ids else set()
+        for rc in unlinked_check:
+            p = rc_people.get(rc)
+            if not p or p not in has_any_link:
+                truly_unlinked.add(rc)
+    authorized = []
+    for row in rows:
+        if row.relay_contact not in readable_rc:
+            continue
+        bdt, bnm = resolved_biz[row.name]
+        if bdt or bnm:
+            if not (bdt and bnm and bdt in allowed_dt and bnm in covered_by_dt.get(bdt, ())):
+                continue
+        elif row.relay_contact not in truly_unlinked:
+            continue
+        refs = parsed_msgs[row.name]
+        if len(refs) > 20 or len(refs) != len(set(refs)):
+            continue
+        ok = True
+        for m in refs:
+            mr = by_msg.get(m)
+            if not mr or mr.relay_contact != row.relay_contact or mr.channel not in readable_ch:
+                ok = False
+                break
+        if ok:
+            authorized.append((row, [] if row.deleted else refs))
+    if not authorized:
+        return []
+    author_ids = sorted({row.owner for row, _ in authorized if row.get('owner')})
+    author_names = dict(frappe.get_all('User', filters={'name': ['in', author_ids]},
+                                       fields=['name', 'full_name'], as_list=True, order_by='', limit_page_length=len(author_ids))) if author_ids else {}
+    ai_notes = [row.name for row, _ in authorized if row.get('ai_instruction') and not row.deleted]
+    files_by_note = note_files(ai_notes) if ai_notes else {}
+    can_mgr = can_manage()
+    me = frappe.session.user
+    items = []
+    for row, values in authorized:
+        can_ed = not row.deleted and (row.owner == me or can_mgr)
+        items.append({
+            'name': row.name,
+            'body': '' if row.deleted else row.body,
+            'deleted': bool(row.deleted),
+            'author': row.owner,
+            'author_name': author_names.get(row.owner) or row.owner,
+            'creation': row.creation,
+            'modified': row.modified,
+            'messages': values,
+            'reply_to': row.reply_to,
+            'can_edit': can_ed,
+            'assigned_to': row.assigned_to,
+            'task_status': row.task_status,
+            'can_complete': not row.deleted and bool(row.assigned_to) and (can_ed or row.assigned_to == me),
+            'mentions': frappe.parse_json(row.mentions) or [],
+            'ai_instruction': bool(row.get('ai_instruction')),
+            'files': files_by_note.get(row.name, []) if row.get('ai_instruction') and not row.deleted else [],
+        })
+    return items
+
+
 @frappe.whitelist(methods=['GET'])
 def comments(contact, before=None):
     require_access(); readable_contact(contact)
@@ -114,11 +283,13 @@ def comments(contact, before=None):
         if not isinstance(before,str) or not re.fullmatch(r'RELAY-NOTE-[0-9]{10}',before):
             frappe.throw('Invalid comment cursor')
         filters['name']=['<',before]
-    rows=frappe.get_all('Relay Internal Comment',filters=filters,fields=['name'],order_by='name desc',limit_page_length=31)
-    items=[]
-    for row in reversed(rows[:30]):
-        try: items.append(serialize(frappe.get_doc('Relay Internal Comment', row.name)))
-        except frappe.PermissionError: continue
+    rows=frappe.get_all('Relay Internal Comment',filters=filters,
+        fields=['name','relay_contact','body','deleted','owner','creation','modified',
+                'messages','reply_to','assigned_to','task_status','mentions','ai_instruction',
+                'business_doctype','business_name'],
+        order_by='name desc',limit_page_length=31)
+    page = list(reversed(rows[:30]))
+    items = serialize_batch(page, prechecked_contacts={contact})
     return {'items':items,
             'more':len(rows)>30,'before':rows[29].name if len(rows)>30 else None}
 
@@ -192,14 +363,14 @@ def recipients(contact,values,doc=None):
 
 @frappe.whitelist(methods=['GET'])
 def colleagues(contact,query=''):
-    require_access();readable_contact(contact)
-    from relay_core.permissions import can_read_contact_as
+    require_access();relay,_=readable_contact(contact)
     from relay_core.teams import _agent_options
     if not isinstance(query,str) or len(query)>80:frappe.throw('Invalid colleague search')
     query=query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
     # Every Relay user who reads the chat, not only its team: a mention needs read access, not team membership.
+    # `_agent_options` already filters `User.enabled == 1`; reuse the loaded Relay Contact doc instead of reloading per agent.
     rows=_agent_options(query)
-    return [dict(value=row.name,label=row.full_name or row.name) for row in rows if can_read_contact_as(contact,row.name)]
+    return [dict(value=row.name,label=row.full_name or row.name) for row in rows if relay.has_permission('read', user=row.name)]
 
 
 
@@ -243,8 +414,44 @@ def notifications(before=None):
         if not isinstance(before,str) or not re.fullmatch(r'RELAY-NOTIFY-[0-9]{10}',before):frappe.throw('Invalid notification cursor')
         filters['name']=['<',before]
     rows=frappe.get_all('Relay Notification',filters=filters,fields=['name','relay_contact','comment','feedback','kind','is_read','creation'],order_by='name desc',limit_page_length=31)
+    page = rows[:30]
+    from relay_core.business_access import _is_real_db
+    if page and _is_real_db():
+        rc_names = sorted({row.relay_contact for row in page if row.get('relay_contact')})
+        readable_rc = dict(frappe.get_list('Relay Contact', filters={'name': ['in', rc_names]},
+                                           fields=['name', 'display_name'], as_list=True, order_by='', limit_page_length=len(rc_names))) if rc_names else {}
+        fb_names = sorted({row.feedback for row in page if row.get('feedback') and row.relay_contact in readable_rc})
+        fb_by_name = {
+            r.name: {'message': r.message, 'body': (r.text or r.transcript or 'Voice note or file')[:180]}
+            for r in frappe.get_all('Relay Message Feedback', filters={'name': ['in', fb_names]},
+                                    fields=['name', 'message', 'text', 'transcript'], order_by='', limit_page_length=len(fb_names))
+        } if fb_names else {}
+        comment_names = sorted({row.comment for row in page if not row.get('feedback') and row.get('comment') and row.relay_contact in readable_rc})
+        comment_rows = frappe.get_all(
+            'Relay Internal Comment', filters={'name': ['in', comment_names], 'deleted': 0},
+            fields=['name', 'relay_contact', 'body', 'deleted', 'owner', 'creation', 'modified',
+                    'messages', 'reply_to', 'assigned_to', 'task_status', 'mentions', 'ai_instruction',
+                    'business_doctype', 'business_name'],
+            order_by='', limit_page_length=len(comment_names),
+        ) if comment_names else []
+        serialized_comments = {item['name']: item for item in serialize_batch(comment_rows, prechecked_contacts=set(readable_rc))}
+        items = []
+        for row in page:
+            if row.relay_contact not in readable_rc:
+                continue
+            cname = readable_rc[row.relay_contact]
+            if row.feedback:
+                fb = fb_by_name.get(row.feedback)
+                if fb is not None:
+                    items.append(dict(row, contact_name=cname, **fb))
+                continue
+            value = serialized_comments.get(row.comment)
+            if not value:
+                continue
+            items.append(dict(row, contact_name=cname, body=value['body'][:180]))
+        return {'items': items, 'next': rows[29].name if len(rows) > 30 else None}
     items=[]
-    for row in rows[:30]:
+    for row in page:
         try:readable_contact(row.relay_contact)
         except frappe.PermissionError:continue
         if row.feedback:

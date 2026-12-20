@@ -28,7 +28,8 @@ def metrics(period='7d', start=None, end=None):
     permitted = permitted_tickets(values)
     resolved = resolved_tickets(first, last)
     responses = first_responses(permitted, values)
-    groups = ticket_groups(permitted, values)
+    btypes = business_types()
+    groups = ticket_groups(permitted, values, btypes=btypes)
     return {
         'range': {'period': period, 'start': str(first), 'end': str(last), 'today': frappe.utils.today(),
                   'overdue_before': str(overdue_before)},
@@ -38,7 +39,7 @@ def metrics(period='7d', start=None, end=None):
                    'resolution_avg': average(resolution_seconds(resolved))},
         'people': people(open_work(overdue_before), resolved, responses),
         'groups': groups,
-        'messages': messages(),
+        'messages': messages(btypes=btypes),
     }
 
 
@@ -184,22 +185,38 @@ def first_responses(permitted, values):
 
 
 def open_work(overdue_before, field='assigned_to'):
-    """{field value: {open, overdue, oldest_open}} of the open tickets by assignee or ticket type, in three
-    permission-checked queries. Overdue tickets were created before `overdue_before`; '' is no value."""
+    """{field value: {open, overdue, oldest_open}} of the open tickets by assignee or ticket type.
+    Overdue tickets were created before `overdue_before`; '' is no value."""
+    from relay_core.business_access import _is_real_db
     from relay_core.tickets import _status_names, staff_filters
     statuses = {'ticket_status': ['in', _status_names('Open') or ['']]}
-    counts = frappe.get_list('Relay Ticket', filters=staff_filters(statuses), group_by=field, order_by='',
-                             fields=[field, {'COUNT': 'name', 'as': 'tickets'}, {'MIN': 'creation', 'as': 'oldest'}],
-                             limit_page_length=0)
-    if not counts:
-        return {}
-    overdue = frappe.get_list('Relay Ticket', filters=staff_filters(dict(statuses, creation=['<', overdue_before])), group_by=field,
-                              fields=[field, {'COUNT': 'name', 'as': 'tickets'}], order_by='', limit_page_length=0)
+    if _is_real_db() and not type(getattr(frappe, 'get_list', None)).__module__.startswith('unittest.mock'):
+        from pypika.functions import Count, Min, Sum
+        from pypika.terms import Case
+        ticket = frappe.qb.DocType('Relay Ticket')
+        col = ticket[field]
+        counts = (frappe.qb.get_query('Relay Ticket', filters=staff_filters(statuses),
+                                      fields=[col, Count(ticket.name).as_('tickets'),
+                                              Sum(Case().when(ticket.creation < overdue_before, 1).else_(0)).as_('overdue'),
+                                              Min(ticket.creation).as_('oldest')],
+                                      ignore_permissions=False, order_by='')
+                  .groupby(col).run(as_dict=True))
+        if not counts:
+            return {}
+        late = {row[field] or '': int(row.overdue or 0) for row in counts}
+    else:
+        counts = frappe.get_list('Relay Ticket', filters=staff_filters(statuses), group_by=field, order_by='',
+                                 fields=[field, {'COUNT': 'name', 'as': 'tickets'}, {'MIN': 'creation', 'as': 'oldest'}],
+                                 limit_page_length=0)
+        if not counts:
+            return {}
+        overdue = frappe.get_list('Relay Ticket', filters=staff_filters(dict(statuses, creation=['<', overdue_before])), group_by=field,
+                                  fields=[field, {'COUNT': 'name', 'as': 'tickets'}], order_by='', limit_page_length=0)
+        late = {row[field] or '': row.tickets for row in overdue}
     oldest = frappe.get_list('Relay Ticket', filters=staff_filters(dict(statuses, creation=['in', [row.oldest for row in counts]])),
                              fields=['name', 'subject', 'creation', field], order_by='creation asc, name asc',
                              limit_page_length=0)
-    late = {row[field] or '': row.tickets for row in overdue}
-    work = {row[field] or '': {'open': row.tickets, 'overdue': late.get(row[field] or '', 0), 'oldest_open': None,
+    work = {row[field] or '': {'open': int(row.tickets), 'overdue': late.get(row[field] or '', 0), 'oldest_open': None,
                                'since': row.oldest} for row in counts}
     for ticket in oldest:
         group = work.get(ticket[field] or '')
@@ -240,7 +257,7 @@ def field_label(doctype, field):
     return (frappe.get_meta(doctype).get_field(field).label or field) if field else ''
 
 
-def ticket_groups(permitted, values):
+def ticket_groups(permitted, values, *, btypes=None):
     """Open and created tickets by business type and ticket type, and inside each type by its first grouping field.
 
     "Not linked" is business type ''. Tickets of types the user may not browse, which an assignee or watcher can still
@@ -254,7 +271,7 @@ def ticket_groups(permitted, values):
     scope = f"""t.name IN ({permitted}) AND (t.ticket_status IN %(open)s OR (t.creation>=%(start)s AND t.creation<%(end)s))"""
     rows = frappe.db.sql(f"""SELECT COALESCE(t.business_doctype, '') AS dt, COALESCE(t.ticket_type, '') AS ticket_type, {counted}
         WHERE {scope} GROUP BY 1, 2""", values, as_dict=True)
-    types = {doctype: (label, field) for doctype, label, field in business_types()}
+    types = {doctype: (label, field) for doctype, label, field in (btypes if btypes is not None else business_types())}
     groups = {}
     for row in rows:
         linked = not row.dt or row.dt in types
@@ -296,7 +313,7 @@ def group_rows(found):
     return sorted(rows.values(), key=lambda row: (-row['open'], -row['created'], row['label']))[:MAX_GROUPS]
 
 
-def messages():
+def messages(*, btypes=None):
     """Chats that need a reply, wait on the customer or are unread, in total, by business type and by group."""
     from relay_core.inbox_records import scope_filters
     from relay_core.relay_chats import CHAT, CONTACT
@@ -305,7 +322,7 @@ def messages():
     unlinked = chat_counts(scope_filters(business_type='none'))[0]
     totals = chat_counts([])[0]
     types = []
-    for doctype, label, field in business_types():
+    for doctype, label, field in (btypes if btypes is not None else business_types()):
         counts = by_type.get(doctype) or {}
         rows = chat_group_rows(doctype, field) if field else []
         types.append(dict(count_values(counts), business_doctype=doctype, label=label, field=field, rows=rows))

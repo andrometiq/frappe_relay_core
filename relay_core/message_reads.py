@@ -8,8 +8,13 @@ from relay_core.permissions import require_access, readable_contact, can_read_co
 MAX_BUSINESS_CHATS = 100
 
 
-def can_read_message_as(doc,user):
-    return bool(frappe.db.get_value('User',user,'enabled') and doc.has_permission('read',user=user))
+def can_read_message_as(doc, user, *, enabled_users=None):
+    if enabled_users is not None:
+        if user not in enabled_users:
+            return False
+    elif not frappe.db.get_value('User', user, 'enabled'):
+        return False
+    return bool(doc.has_permission('read', user=user))
 
 
 def expected_readers(doc):
@@ -37,16 +42,47 @@ def mark(contact, messages):
     if not isinstance(messages, list) or not messages or len(messages) > 50 or any(not isinstance(name, str) for name in messages):
         frappe.throw('Choose between 1 and 50 visible messages')
     names = list(dict.fromkeys(messages))
-    from relay_core.business_access import primary
-    from relay_core.relay_chats import key_of
-    owners, chats = {contact: primary(contact)}, {}
     for name in names:
         document_name(name)
-        doc = frappe.get_doc('Relay Message', name); doc.check_permission('read')
-        if doc.relay_contact != contact: frappe.throw('Message belongs to another conversation', frappe.PermissionError)
-        frappe.get_doc('Relay Channel', doc.channel).check_permission('read')
-        key = key_of(doc, owners)
-        if key: chats[key] = max(chats.get(key, ''), name)
+    from relay_core.business_access import _is_real_db, primary
+    from relay_core.relay_chats import key_of
+    owners, chats = {contact: primary(contact)}, {}
+    if _is_real_db() and len(names) > 1:
+        msg_rows = frappe.get_list(
+            'Relay Message',
+            filters={'name': ['in', names]},
+            fields=['name', 'relay_contact', 'channel', 'business_doctype', 'business_name', 'legacy_triage'],
+            order_by='',
+            limit_page_length=len(names),
+        )
+        by_name = {row.name: row for row in msg_rows}
+        if len(by_name) != len(names):
+            for name in names:
+                if name not in by_name:
+                    frappe.get_doc('Relay Message', name).check_permission('read')
+                    frappe.throw('Message is not accessible', frappe.PermissionError)
+        distinct_ch = sorted({row.channel for row in msg_rows if row.get('channel')})
+        readable_ch = set(frappe.get_list(
+            'Relay Channel', filters={'name': ['in', distinct_ch]}, pluck='name', order_by='', limit_page_length=len(distinct_ch),
+        )) if distinct_ch else set()
+        for ch in distinct_ch:
+            if ch not in readable_ch:
+                frappe.get_doc('Relay Channel', ch).check_permission('read')
+                frappe.throw('Channel is not accessible', frappe.PermissionError)
+        for name in names:
+            doc = by_name[name]
+            if doc.relay_contact != contact:
+                frappe.throw('Message belongs to another conversation', frappe.PermissionError)
+            key = key_of(doc, owners)
+            if key:
+                chats[key] = max(chats.get(key, ''), name)
+    else:
+        for name in names:
+            doc = frappe.get_doc('Relay Message', name); doc.check_permission('read')
+            if doc.relay_contact != contact: frappe.throw('Message belongs to another conversation', frappe.PermissionError)
+            frappe.get_doc('Relay Channel', doc.channel).check_permission('read')
+            key = key_of(doc, owners)
+            if key: chats[key] = max(chats.get(key, ''), name)
     from relay_core.conversation_state import fresh_write
     fresh_write(lambda: record_contact_reads(contact, names, chats))
     from relay_core import whatsapp_presence
@@ -166,14 +202,22 @@ def coverage(message):
     require_access()
     doc = frappe.get_doc('Relay Message', message); doc.check_permission('read'); readable_contact(doc.relay_contact)
     frappe.get_doc('Relay Channel', doc.channel).check_permission('read')
-    expected=sorted({user for user in expected_readers(doc) if can_read_message_as(doc,user)})
+    expected_raw = expected_readers(doc)
     # Unassigned conversations do not invent a required team; show bounded actual readers.
     readers = frappe.get_all('Relay Message Read', filters={'message':message},fields=['user','creation'],order_by='creation desc',limit_page_length=101)
-    visible = [row for row in readers[:100] if can_read_message_as(doc,row.user)]
+    candidate_users = sorted({*expected_raw, *(row.user for row in readers[:100])})
+    enabled_users = set(frappe.get_all('User', filters={'name': ['in', candidate_users], 'enabled': 1}, pluck='name', order_by='', limit_page_length=200)) if candidate_users else set()
+    perm_cache = {}
+    def _can_read(user):
+        if user not in perm_cache:
+            perm_cache[user] = can_read_message_as(doc, user, enabled_users=enabled_users)
+        return perm_cache[user]
+    expected=sorted({user for user in expected_raw if _can_read(user)})
+    visible = [row for row in readers[:100] if _can_read(row.user)]
     # Required readers are looked up separately so older evidence is not lost at the display bound.
-    required_seen = set(frappe.get_all('Relay Message Read', filters={'message':message,'user':['in',expected]},pluck='user',limit_page_length=100)) if expected else set()
+    required_seen = set(frappe.get_all('Relay Message Read', filters={'message':message,'user':['in',expected]},pluck='user',order_by='',limit_page_length=100)) if expected else set()
     users=list(set(expected+[row.user for row in visible]))
-    profiles={row.name:row for row in frappe.get_all('User',filters={'name':['in',users]},fields=['name','full_name','user_image'],limit_page_length=200)} if users else {}
+    profiles={row.name:row for row in frappe.get_all('User',filters={'name':['in',users]},fields=['name','full_name','user_image'],order_by='',limit_page_length=200)} if users else {}
     profile = lambda user: {'user':user,'full_name':profiles.get(user,{}).get('full_name') or user,'user_image':profiles.get(user,{}).get('user_image')}
     return {'read_by':[dict(profile(row.user),read_at=row.creation) for row in visible], 'more':len(readers)>100,
             'expected':len(expected),'read':len(required_seen),'unread_by':[profile(user) for user in expected if user not in required_seen],
@@ -201,13 +245,29 @@ def cursors(messages):
         frappe.throw('Choose up to 150 messages')
     if not messages:return {'readers':[],'more':False}
     rows=frappe.get_list('Relay Message',filters={'name':['in',list(set(messages))]},
-        fields=['name','relay_contact','channel','business_doctype','business_name'],limit_page_length=150)
-    allowed=[];contacts=set();channels=set()
-    for row in rows:
-        if row.relay_contact not in contacts:readable_contact(row.relay_contact);contacts.add(row.relay_contact)
-        if row.channel not in channels:frappe.get_doc('Relay Channel',row.channel).check_permission('read');channels.add(row.channel)
-        allowed.append(row.name)
+        fields=['name','relay_contact','channel','business_doctype','business_name'],order_by='',limit_page_length=150)
+    distinct_contacts = sorted({row.relay_contact for row in rows if row.get('relay_contact')})
+    distinct_channels = sorted({row.channel for row in rows if row.get('channel')})
+    from relay_core.business_access import _is_real_db
+    if _is_real_db() and (len(distinct_contacts) > 1 or len(distinct_channels) > 1):
+        readable_contacts = set(frappe.get_list('Relay Contact', filters={'name': ['in', distinct_contacts]}, pluck='name', order_by='', limit_page_length=150)) if distinct_contacts else set()
+        for c in distinct_contacts:
+            if c not in readable_contacts:
+                readable_contact(c)
+        readable_channels = set(frappe.get_list('Relay Channel', filters={'name': ['in', distinct_channels]}, pluck='name', order_by='', limit_page_length=150)) if distinct_channels else set()
+        for ch in distinct_channels:
+            if ch not in readable_channels:
+                frappe.get_doc('Relay Channel', ch).check_permission('read')
+        contacts = set(distinct_contacts)
+        allowed = [row.name for row in rows]
+    else:
+        allowed=[];contacts=set();channels=set()
+        for row in rows:
+            if row.relay_contact not in contacts:readable_contact(row.relay_contact);contacts.add(row.relay_contact)
+            if row.channel not in channels:frappe.get_doc('Relay Channel',row.channel).check_permission('read');channels.add(row.channel)
+            allowed.append(row.name)
     if not allowed:return {'readers':[],'more':False}
+    row_by_name = {row.name: row for row in rows}
     state=frappe.qb.DocType('Relay Conversation State');business_state=frappe.qb.DocType('Relay Business Conversation State');read=frappe.qb.DocType('Relay Message Read')
     markers=(frappe.qb.from_(state).left_join(read).on((read.user==state.user)&(read.message==state.last_read))
         .select(state.user,state.relay_contact,state.last_read,read.creation.as_('read_at'))
@@ -217,16 +277,31 @@ def cursors(messages):
         .select(business_state.user,business_state.business_doctype,business_state.business_name,
             business_state.last_read,read.creation.as_('read_at'))
         .where(business_state.last_read.isin(allowed)).orderby(business_state.user).limit(101).run(as_dict=True))
-    marked={row.last_read for row in markers[:100]+business_markers[:100]}
-    documents={name:frappe.get_doc('Relay Message',name) for name in marked}
-    visible=[row for row in markers[:100] if can_read_message_as(documents[row.last_read],row.user)]
-    for row in business_markers[:100]:
-        doc=documents.get(row.last_read)
-        if (doc and doc.get('business_doctype')==row.business_doctype and doc.get('business_name')==row.business_name
-                and can_read_message_as(doc,row.user)):
+    all_users = sorted({row.user for row in markers[:100] + business_markers[:100] if row.get('user')})
+    enabled_users = set(frappe.get_all('User', filters={'name': ['in', all_users], 'enabled': 1}, pluck='name', order_by='', limit_page_length=200)) if all_users else set()
+    other_marked = {row.last_read for row in markers[:100] + business_markers[:100] if row.user != frappe.session.user and row.user in enabled_users}
+    documents = {name: frappe.get_doc('Relay Message', name) for name in other_marked}
+    visible = []
+    for row in markers[:100]:
+        if row.user == frappe.session.user:
+            if row.user in enabled_users:
+                visible.append(row)
+        elif row.user in enabled_users and can_read_message_as(documents[row.last_read], row.user, enabled_users=enabled_users):
             visible.append(row)
+    for row in business_markers[:100]:
+        if row.user not in enabled_users:
+            continue
+        if row.user == frappe.session.user:
+            meta = row_by_name.get(row.last_read) or {}
+            if meta.get('business_doctype') == row.business_doctype and meta.get('business_name') == row.business_name:
+                visible.append(row)
+        else:
+            doc = documents.get(row.last_read)
+            if (doc and doc.get('business_doctype') == row.business_doctype and doc.get('business_name') == row.business_name
+                    and can_read_message_as(doc, row.user, enabled_users=enabled_users)):
+                visible.append(row)
     visible=list({(row.user,row.last_read):row for row in visible}.values())[:100]
-    profiles={row.name:row for row in frappe.get_all('User',filters={'name':['in',[v.user for v in visible]]},fields=['name','full_name','user_image'],limit_page_length=100)} if visible else {}
+    profiles={row.name:row for row in frappe.get_all('User',filters={'name':['in',[v.user for v in visible]]},fields=['name','full_name','user_image'],order_by='',limit_page_length=100)} if visible else {}
     return {'readers':[{'user':row.user,'full_name':profiles.get(row.user,{}).get('full_name') or row.user,
         'user_image':profiles.get(row.user,{}).get('user_image'),'last_read_message':row.last_read,'last_read_at':row.read_at} for row in visible],
         'more':len(markers)>100 or len(business_markers)>100}

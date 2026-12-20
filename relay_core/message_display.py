@@ -93,10 +93,10 @@ def origins(outgoing, prefetched=None):
     if prefetched is not None:
         stored = {name: prefetched[name] for name in outgoing if name in prefetched}
     else:
-        stored = {row.name: row for row in frappe.get_all('Relay Message', filters={'name': ['in', outgoing]}, fields=['name', 'source_key', 'legacy_author'])}
+        stored = {row.name: row for row in frappe.get_all('Relay Message', filters={'name': ['in', outgoing]}, fields=['name', 'source_key', 'legacy_author'], order_by='')}
     keys = [row.get('source_key') for row in stored.values() if row.get('source_key')]
     actions = {row.request_key: row for row in frappe.get_all('Relay Message Action', filters={'request_key': ['in', keys]},
-                                                              fields=['request_key', 'owner', 'payload'])} if keys else {}
+                                                              fields=['request_key', 'owner', 'payload'], order_by='')} if keys else {}
     found = {}
     for name in outgoing:
         message = stored.get(name) or {}

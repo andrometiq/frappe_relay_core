@@ -27,8 +27,29 @@ def can_follow(ticket, user):
 
 def message_business(names):
     """The one business record of all messages, stored or their contact's primary one, when the caller can read it."""
-    from relay_core.business_access import allowed_types, reference
-    targets = {reference(frappe.get_doc('Relay Message', name)) for name in names}
+    from relay_core.business_access import _is_real_db, allowed_types, primaries, reference
+    unique = list(dict.fromkeys(names))
+    if _is_real_db() and len(unique) > 1:
+        rows = frappe.get_all(
+            'Relay Message', filters={'name': ['in', unique]},
+            fields=['name', 'relay_contact', 'business_doctype', 'business_name', 'legacy_triage'],
+            order_by='', limit_page_length=len(unique),
+        )
+        if len(rows) == len(unique):
+            unstamped_contacts = [r.relay_contact for r in rows if not r.get('legacy_triage') and not (r.get('business_doctype') and r.get('business_name'))]
+            owners = primaries(unstamped_contacts) if unstamped_contacts else {}
+            targets = set()
+            for r in rows:
+                if r.get('legacy_triage'):
+                    targets.add(None)
+                elif r.get('business_doctype') and r.get('business_name'):
+                    targets.add((r.business_doctype, r.business_name))
+                else:
+                    targets.add(owners.get(r.relay_contact))
+        else:
+            targets = {reference(frappe.get_doc('Relay Message', name)) for name in unique}
+    else:
+        targets = {reference(frappe.get_doc('Relay Message', name)) for name in unique}
     if len(targets) != 1:
         frappe.throw('Select messages from the same business record')
     target = targets.pop()
@@ -86,8 +107,16 @@ def comments(name):
     rows = frappe.get_all('Comment', filters={'reference_doctype': 'Relay Ticket', 'reference_name': name,
         'comment_type': 'Comment'}, fields=['name', 'content', 'owner', 'creation'],
         order_by='creation desc', limit_page_length=100)
+    authors = list(dict.fromkeys(row.owner for row in rows if row.owner))
+    from relay_core.business_access import _is_real_db
+    if authors and _is_real_db():
+        full_names = dict(frappe.get_all('User', filters={'name': ['in', authors]},
+                                         fields=['name', 'full_name'], as_list=True, order_by='', limit_page_length=len(authors)))
+        get_name = lambda u: full_names.get(u) or u
+    else:
+        get_name = frappe.utils.get_fullname
     return [{'name': row.name, 'body': html.unescape(row.content or ''), 'author': row.owner,
-             'author_name': frappe.utils.get_fullname(row.owner), 'creation': row.creation}
+             'author_name': get_name(row.owner), 'creation': row.creation}
             for row in reversed(rows)]
 
 
