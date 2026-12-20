@@ -25,6 +25,7 @@ const RAIL = [
   { name: 'Inbox', icon: 'inbox', pages: ['Messages'] },
   { name: 'Tickets', icon: 'ticket', pages: ['Tickets'] },
   { name: 'Contacts', icon: 'users', pages: ['Contacts'] },
+  { name: 'Channels', icon: 'radio', pages: ['Channels'] },
   { name: 'Templates', icon: 'layout', pages: ['WhatsApp'], section: 'templates' },
   { name: 'Campaigns', icon: 'megaphone', pages: ['WhatsApp'], section: 'campaigns', needsSection: true },
   { name: 'Automation', icon: 'zap', pages: ['Channel automation', 'Business events', 'Flows', 'Skills', 'Knowledge', 'Persona', 'Events'] },

@@ -349,7 +349,7 @@ def messages(doctype, name, before=None, after=None, channel=None, limit=50, fro
         if not isinstance(names,list) or not 1<=len(names)<=50:frappe.throw('Refresh between 1 and 50 messages')
         for item in names:validate_reference(item,'MSG')
         filters['name']=['in',names]
-    if medium not in (None, '', 'WhatsApp', 'Telegram', 'Email'):frappe.throw('Unsupported business inbox channel')
+    if medium not in (None, '', 'WhatsApp', 'Telegram', 'Email', 'Messenger', 'Instagram'):frappe.throw('Unsupported business inbox channel')
     contact_cond = _contact_condition(message, linked)
     if contact_cond is None:
         return {'items': [], 'has_more': False, 'ingestion_cursor': since or 'RELAY-MSG-0000000000', 'first': None, 'last': None}

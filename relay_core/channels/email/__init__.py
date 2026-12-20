@@ -4,6 +4,12 @@ from relay_core.channels.contract import ANY_FILE, Channel
 
 class Email(Channel):
     name = 'Email'
+    label = 'Email'
+    icon = 'mail'
+    transport = 'imap_smtp'
+    adapter_ready = True
+    configurable = True
+    endpoint_kind = 'email'
     features = {
         'text': True, 'max_text_length': 100000, 'max_caption_length': None,
         'media': {'document': [ANY_FILE]}, 'max_media_bytes': None,

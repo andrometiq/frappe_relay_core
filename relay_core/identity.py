@@ -52,6 +52,12 @@ def normalize(provider, value):
         number = re.sub(r'[ +()\-]', '', value)
         if number.isdigit():
             value = number
+    elif provider == 'Messenger':
+        from relay_core.channels.messenger import normalize_psid
+        value = normalize_psid(value)
+    elif provider == 'Instagram':
+        from relay_core.channels.instagram import normalize_igsid
+        value = normalize_igsid(value)
     else:
         raise ValueError('Unsupported identity channel')
     return value

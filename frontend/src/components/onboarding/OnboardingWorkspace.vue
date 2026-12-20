@@ -4,6 +4,7 @@ import { Badge, Button, ErrorMessage, FeatherIcon } from '@relay/ui'
 import { coreApi } from '../../services/coreApi'
 import { onRealtime, subscribeRoom } from '../../services/realtime'
 import { CLOSED, STEPS, activeStep, readQueue, setupQuery, setupRoute, watchSetup } from '../../services/onboarding'
+import { resolveChannelCatalog } from '../../services/channelsHub'
 import { useMobileLayout } from '../../composables/useMobileLayout'
 import LoadingRows from '../LoadingRows.vue'
 import OnboardingHub from './OnboardingHub.vue'
@@ -35,11 +36,17 @@ const channelCards = computed(() => {
   if (!state.value) return []
   const waActive = (state.value.channels || []).filter(row => row.enabled)
   const others = state.value.other_channels || []
+  const catalog = resolveChannelCatalog(capabilities.value)
+  const byName = Object.fromEntries(catalog.map(row => [row.name, row]))
   const emailRows = others.filter(row => row.channel === 'Email')
   const tgRows = others.filter(row => row.channel === 'Telegram')
+  const msgRows = others.filter(row => row.channel === 'Messenger')
+  const igRows = others.filter(row => row.channel === 'Instagram')
   const enabledList = capabilities.value?.enabled_channels || []
   const waReachable = activeStep(state.value.step, 'number') === 'number'
   const signupWorking = state.value.signup && ['created', 'waiting_for_meta', 'working'].includes(state.value.signup.state)
+  const msgCount = msgRows.length || (byName.Messenger?.connected ? byName.Messenger.account_count : 0)
+  const igCount = igRows.length || (byName.Instagram?.connected ? byName.Instagram.account_count : 0)
 
   return [
     {
@@ -55,6 +62,7 @@ const channelCards = computed(() => {
         ? waActive.map(row => row.address || row.label).filter(Boolean).slice(0, 2).join(', ')
         : 'Connect via Meta Partner Embedded Signup in Step 3.',
       action: !waActive.length && waReachable ? { label: 'Connect', onClick: () => go('number') } : null,
+      href: waActive.length ? '#/channels?channel=whatsapp' : '',
     },
     {
       key: 'email',
@@ -62,13 +70,13 @@ const channelCards = computed(() => {
       subtitle: 'OAuth / SMTP',
       icon: 'mail',
       tone: 'email',
-      connected: emailRows.length > 0,
-      statusLabel: emailRows.length ? `${emailRows.length} connected` : enabledList.includes('Email') ? 'Available' : 'Optional',
-      statusTheme: emailRows.length ? 'blue' : 'gray',
+      connected: emailRows.length > 0 || Boolean(byName.Email?.connected),
+      statusLabel: emailRows.length ? `${emailRows.length} connected` : enabledList.includes('Email') ? 'Available' : 'Ready to connect',
+      statusTheme: emailRows.length ? 'green' : 'gray',
       detail: emailRows.length
         ? emailRows.map(row => row.address || row.label).filter(Boolean).slice(0, 2).join(', ')
         : 'Sync shared mailboxes with automatic thread grouping.',
-      href: !emailRows.length ? '#/settings?tab=email' : '',
+      href: '#/settings?tab=email',
     },
     {
       key: 'telegram',
@@ -76,13 +84,41 @@ const channelCards = computed(() => {
       subtitle: 'BotFather',
       icon: 'send',
       tone: 'tg',
-      connected: tgRows.length > 0,
-      statusLabel: tgRows.length ? `${tgRows.length} connected` : enabledList.includes('Telegram') ? 'Available' : 'Optional',
-      statusTheme: tgRows.length ? 'blue' : 'gray',
+      connected: tgRows.length > 0 || Boolean(byName.Telegram?.connected),
+      statusLabel: tgRows.length ? `${tgRows.length} connected` : enabledList.includes('Telegram') ? 'Available' : 'Ready to connect',
+      statusTheme: tgRows.length ? 'green' : 'gray',
       detail: tgRows.length
         ? tgRows.map(row => row.label || row.address).filter(Boolean).slice(0, 2).join(', ')
         : 'Attach a bot token for instant direct & group messaging.',
-      href: !tgRows.length ? '#/settings' : '',
+      href: '#/settings?tab=telegram',
+    },
+    {
+      key: 'messenger',
+      name: 'Facebook Messenger',
+      subtitle: 'Meta Page OAuth',
+      icon: 'message-square',
+      tone: 'messenger',
+      connected: msgCount > 0,
+      statusLabel: msgCount ? `${msgCount} connected` : 'Ready for Meta Connect',
+      statusTheme: msgCount ? 'green' : 'blue',
+      detail: msgRows.length
+        ? msgRows.map(row => row.label || row.address).filter(Boolean).slice(0, 2).join(', ')
+        : '24h + 7d Human Agent replies, DMs & media via Facebook Pages.',
+      href: '#/channels?channel=messenger',
+    },
+    {
+      key: 'instagram',
+      name: 'Instagram DM',
+      subtitle: 'Instagram Professional',
+      icon: 'camera',
+      tone: 'instagram',
+      connected: igCount > 0,
+      statusLabel: igCount ? `${igCount} connected` : 'Ready for Meta Connect',
+      statusTheme: igCount ? 'green' : 'blue',
+      detail: igRows.length
+        ? igRows.map(row => row.label || row.address).filter(Boolean).slice(0, 2).join(', ')
+        : '24h + 7d Human Agent replies, DMs & story replies.',
+      href: '#/channels?channel=instagram',
     },
   ]
 })
@@ -145,23 +181,23 @@ onBeforeUnmount(() => { window.removeEventListener('hashchange', readRoute); sto
         <LoadingRows v-if="!state && !error" label="Loading setup…" :count="3" />
 
         <template v-else-if="state">
-          <!-- Zero-Clutter Channel Readiness Strip (WhatsApp, Email, Telegram) -->
+          <!-- Zero-Clutter Channel Readiness Strip (All 5 Channels) -->
           <div class="onboarding-channels" aria-label="Channel readiness">
             <article v-for="card in channelCards" :key="card.key" class="channel-card" :class="['is-' + card.tone, { 'is-connected': card.connected }]">
               <div class="channel-card__top">
                 <span class="channel-card__icon" :class="'is-' + card.tone">
                   <FeatherIcon :name="card.icon" :size="16" />
                 </span>
-                <div class="channel-card__heading">
-                  <strong>{{ card.name }}</strong>
-                  <small>{{ card.subtitle }}</small>
-                </div>
                 <Badge class="channel-card__badge" :label="card.statusLabel" :theme="card.statusTheme" />
+              </div>
+              <div class="channel-card__heading">
+                <strong>{{ card.name }}</strong>
+                <small>{{ card.subtitle }}</small>
               </div>
               <p class="channel-card__detail">{{ card.detail }}</p>
               <div v-if="card.action || card.href" class="channel-card__foot">
-                <Button v-if="card.action" size="xs" variant="outline" :label="card.action.label" @click="card.action.onClick" />
-                <a v-else-if="card.href" class="channel-card__link" :href="card.href">Configure →</a>
+                <Button v-if="card.action" size="xs" variant="outline" :label="card.action.label" class="hit-zone" @click="card.action.onClick" />
+                <a v-else-if="card.href" class="channel-card__link hit-zone" :href="card.href">{{ card.connected ? 'Manage' : 'Configure' }} →</a>
               </div>
             </article>
           </div>
@@ -214,19 +250,23 @@ onBeforeUnmount(() => { window.removeEventListener('hashchange', readRoute); sto
 .onboarding-scroll { flex:1 1 0%; min-height:0; overflow-y:auto; padding:20px 22px 32px; background:var(--relay-panel); }
 .onboarding-container { max-width:1040px; margin:0 auto; display:flex; flex-direction:column; gap:18px; }
 
-.onboarding-channels { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; }
+.onboarding-channels { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap:12px; }
 .channel-card { display:flex; flex-direction:column; gap:8px; padding:14px; border:1px solid var(--relay-stroke); border-radius:11px; background:var(--relay-layer); min-width:0; transition:border-color .14s ease; }
 .channel-card.is-connected.is-wa { border-color:color-mix(in srgb, var(--relay-whatsapp) 35%, var(--relay-stroke)); }
 .channel-card.is-connected.is-email { border-color:var(--outline-blue-1); }
 .channel-card.is-connected.is-tg { border-color:color-mix(in srgb, var(--relay-telegram) 35%, var(--relay-stroke)); }
-.channel-card__top { display:flex; align-items:center; gap:9px; min-width:0; }
+.channel-card.is-connected.is-messenger { border-color:color-mix(in srgb, var(--relay-messenger, var(--relay-accent)) 35%, var(--relay-stroke)); }
+.channel-card.is-connected.is-instagram { border-color:color-mix(in srgb, var(--relay-instagram, var(--relay-purple)) 35%, var(--relay-stroke)); }
+.channel-card__top { display:flex; align-items:center; justify-content:space-between; gap:9px; min-width:0; }
 .channel-card__icon { display:grid; place-items:center; width:32px; height:32px; border-radius:8px; flex-shrink:0; }
 .channel-card__icon.is-wa { background:var(--surface-green-1); color:var(--relay-whatsapp); }
 .channel-card__icon.is-email { background:var(--surface-blue-1); color:var(--relay-accent-text); }
 .channel-card__icon.is-tg { background:color-mix(in srgb, var(--relay-telegram) 14%, transparent); color:var(--relay-telegram); }
-.channel-card__heading { display:flex; flex-direction:column; min-width:0; flex:1; }
-.channel-card__heading strong { font-size:13.5px; font-weight:600; color:var(--relay-ink); line-height:1.25; }
-.channel-card__heading small { font-size:11.5px; color:var(--relay-ink-soft); }
+.channel-card__icon.is-messenger { background:color-mix(in srgb, var(--relay-messenger, var(--relay-accent)) 14%, transparent); color:var(--relay-messenger, var(--relay-accent-text)); }
+.channel-card__icon.is-instagram { background:color-mix(in srgb, var(--relay-instagram, var(--relay-purple)) 14%, transparent); color:var(--relay-instagram, var(--relay-purple)); }
+.channel-card__heading { display:flex; flex-direction:column; min-width:0; }
+.channel-card__heading strong { font-size:14px; font-weight:600; color:var(--relay-ink); line-height:1.25; }
+.channel-card__heading small { font-size:11.5px; color:var(--relay-ink-soft); margin-top:1px; }
 .channel-card__badge { flex-shrink:0; white-space:nowrap; }
 .channel-card__detail { font-size:12.5px; color:var(--relay-ink-3); line-height:1.45; overflow-wrap:anywhere; }
 .channel-card__foot { margin-top:auto; padding-top:2px; }

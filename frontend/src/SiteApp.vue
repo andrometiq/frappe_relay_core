@@ -36,7 +36,8 @@ const views = {
   'Channel automation': defineAsyncComponent(() => import('./components/ChannelAutomation.vue')),
   Flows: defineAsyncComponent(() => import('./components/FlowsWorkspace.vue')),
   Contacts: defineAsyncComponent(() => import('./components/ContactsWorkspace.vue')),
-  WhatsApp: defineAsyncComponent(() => import('./components/whatsapp/WhatsAppSection.vue')),
+  Channels: defineAsyncComponent(() => import('./components/channels/ChannelsWorkspace.vue')),
+  WhatsApp: defineAsyncComponent(() => import('./components/channels/ChannelsWorkspace.vue')),
   Teams: defineAsyncComponent(() => import('./components/AccessWorkspace.vue')),
   Settings: defineAsyncComponent(() => import('./components/SiteSettings.vue')),
   Activity: defineAsyncComponent(() => import('./components/ActivityWorkspace.vue')),
@@ -46,6 +47,7 @@ const navigation = [
   { name: 'Messages', label: 'Inbox', icon: 'inbox' },
   { name: 'Tickets', label: 'Tickets', icon: 'ticket' },
   { name: 'Contacts', label: 'Contacts', icon: 'users' },
+  { name: 'Channels', label: 'Channels', icon: 'radio' },
   { name: 'WhatsApp', label: 'WhatsApp', icon: 'message-circle', channel: 'WhatsApp' },
   { name: 'Business events', label: 'Business events', icon: 'zap', business_events: true },
   { name: 'Channel automation', label: 'Channel automation', icon: 'list-ordered', manage: true },
@@ -79,17 +81,31 @@ const section = computed(() => {
 const currentGroup = computed(() => activeRailGroup(rail.value, view.value, section.value))
 const sidebarGroup = computed(() => currentGroup.value?.pages.length > 1 && !currentGroup.value.ownSidebar ? currentGroup.value : null)
 // Pages that draw their own heading and section sidebar; the shell title stays for phones and screen readers.
-const ownTitle = computed(() => ['Tickets', 'Settings', 'Teams'].includes(view.value) || (view.value === 'WhatsApp' && section.value === 'templates'))
+const ownTitle = computed(() => ['Tickets', 'Settings', 'Teams', 'Channels', 'WhatsApp'].includes(view.value))
 // Desktop pages that head themselves (the inbox, Tickets, Templates, Settings) get no shell header; phones always keep it.
 const shellHeader = computed(() => isMobile.value || !(view.value === 'Messages' || ownTitle.value))
 const live = computed(() => realtimeStatus.value === 'Live')
 const connectionLabel = computed(() => realtimeStatus.value === 'Reconnecting' ? 'Reconnecting' : realtimeStatus.value === 'Connecting' ? 'Connecting' : 'Offline')
-const pageTitle = computed(() => view.value === 'WhatsApp' && section.value === 'templates' ? 'Templates' : current.value?.label)
+const pageTitle = computed(() => {
+  if (view.value === 'WhatsApp') {
+    if (section.value === 'templates') return 'Templates'
+    if (section.value === 'campaigns') return 'Bulk campaigns'
+    if (section.value === 'forms') return 'Forms'
+    if (section.value === 'billing') return 'Billing'
+    return 'Channels'
+  }
+  return current.value?.label
+})
 watch([hash, view], () => { moreOpen.value = false; pagesOpen.value = false })
 function openSection(name) { location.hash = whatsappRoute(name) }
 function openGroup(group) {
   if (group.section) openSection(group.section)
+  else if (group.pages[0].name === 'Channels' && view.value === 'Channels' && location.hash !== '#/channels') location.hash = '#/channels'
   else view.value = group.pages[0].name
+}
+function navigatePage(name) {
+  if (name === 'Channels' && view.value === 'Channels' && location.hash !== '#/channels') location.hash = '#/channels'
+  else view.value = name
 }
 const user = window.frappe?.session?.user || document.getElementById('app')?.dataset.user || 'Account'
 const userTitle = computed(() => linkedTitle('User', user, 'Account'))
@@ -174,7 +190,7 @@ onErrorCaptured(e => {
       <AccessDenied v-else-if="current && !navAllowed(current, capabilities)" :page="current" :capabilities="capabilities" />
       <component :is="views[view]" v-else-if="ready" v-bind="['Skills', 'Business events', 'Knowledge', 'Persona', 'Events'].includes(view) ? { kind: {Skills:'skills', 'Business events':'business_events', Knowledge:'knowledge', Persona:'persona', Events:'events'}[view] } : {}" />
     </main>
-    <MobileTabBar v-if="isMobile && ready" v-model:open="moreOpen" :items="visible" :sections="sections" :view="view" :section="section" :badge="inboxBadge" @navigate="view = $event" @section="openSection">
+    <MobileTabBar v-if="isMobile && ready" v-model:open="moreOpen" :items="visible" :sections="sections" :view="view" :section="section" :badge="inboxBadge" @navigate="navigatePage" @section="openSection">
       <template #footer>
         <a href="/app/relay-core" class="mobile-sheet-item"><span class="mobile-sheet-icon"><FeatherIcon name="grid" :size="18" /></span><span>Frappe Desk</span></a>
         <div class="relay-account mobile-sheet-account">

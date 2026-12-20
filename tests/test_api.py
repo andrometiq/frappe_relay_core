@@ -68,13 +68,19 @@ class ApiTests(unittest.TestCase):
         self.use_role('Relay Communication Manager')
         whatsapp=Mock();whatsapp.name='WhatsApp';whatsapp.get_features.return_value={'templates':True}
         numbers=[{'name':'WA-1','label':'Sales','address':'+91 1'},{'name':'WA-2','label':'Support','address':'+91 2'}]
-        with patch('relay_core.channels.enabled',return_value=[whatsapp]),patch('relay_core.hub_channels.site_numbers',return_value=numbers) as listed:
+        with patch('relay_core.channels.enabled',return_value=[whatsapp]),patch('relay_core.hub_channels.site_channels_by_medium',return_value={'WhatsApp':numbers}) as listed:
             result=self.api.capabilities()
+        catalog=result.pop('channel_catalog')
         self.assertEqual(result,{'onboarding':{'required':False,'step':'done'},'contact_transfer':True,'manage':True,'teams':False,'teams_enabled':False,'folders':True,'billing':True,'multi_team':True,'configure':False,
                                  'ai':True,'skills':True,'knowledge':True,'persona':True,'events':True,'business_events':True,'flows':True,
-                                 'enabled_channels':['WhatsApp'],'max_file_bytes':file_limits.MAX_BYTES,'channels':{'WhatsApp':{'templates':True}},'whatsapp_numbers':numbers,
+                                 'enabled_channels':['WhatsApp'],'supported_channels':['WhatsApp','Email','Telegram','Messenger','Instagram'],
+                                 'max_file_bytes':file_limits.MAX_BYTES,'channels':{'WhatsApp':{'templates':True}},'whatsapp_numbers':numbers,
                                  'inbox_channels':[dict(row,medium='WhatsApp') for row in numbers]})
-        listed.assert_called_once_with('WhatsApp')
+        self.assertEqual([entry['name'] for entry in catalog],['WhatsApp','Email','Telegram','Messenger','Instagram'])
+        self.assertEqual(catalog[0]['accounts'],numbers)
+        self.assertTrue(catalog[0]['connected'])
+        self.assertFalse(catalog[1]['connected'])
+        listed.assert_called_once_with()
 
     def test_capabilities_give_the_browser_the_site_file_limit(self):
         self.use_role('Relay Communication User')
@@ -87,7 +93,7 @@ class ApiTests(unittest.TestCase):
         for name in ('WhatsApp','Email'):
             medium=Mock();medium.name=name;medium.get_features.return_value={};mediums.append(medium)
         rows={'WhatsApp':[{'name':'WA-1','label':'Sales','address':'+91 1'}],'Email':[{'name':'EM-1','label':'Desk','address':'desk@x'}]}
-        with patch('relay_core.channels.enabled',return_value=mediums),patch('relay_core.hub_channels.site_numbers',side_effect=rows.get):
+        with patch('relay_core.channels.enabled',return_value=mediums),patch('relay_core.hub_channels.site_channels_by_medium',return_value=rows):
             result=self.api.capabilities()
         self.assertEqual(result['inbox_channels'],[{'name':'WA-1','label':'Sales','address':'+91 1','medium':'WhatsApp'},
                                                    {'name':'EM-1','label':'Desk','address':'desk@x','medium':'Email'}])
@@ -95,10 +101,10 @@ class ApiTests(unittest.TestCase):
 
     def test_capabilities_list_no_numbers_when_whatsapp_is_off(self):
         self.use_role('Relay Communication User')
-        with patch('relay_core.channels.enabled',return_value=[]),patch('relay_core.hub_channels.site_numbers') as listed:
+        with patch('relay_core.channels.enabled',return_value=[]),patch('relay_core.hub_channels.site_channels_by_medium',return_value={}) as listed:
             result=self.api.capabilities()
         self.assertEqual((result['whatsapp_numbers'],result['inbox_channels']),([],[]))
-        listed.assert_not_called()
+        listed.assert_called_once_with()
 
     def test_capabilities_follow_each_role(self):
         flags=('manage','teams','billing','multi_team','configure','skills','business_events','knowledge','events','persona')

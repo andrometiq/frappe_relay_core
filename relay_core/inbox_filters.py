@@ -3,7 +3,7 @@ import json
 
 import frappe
 
-MEDIUMS = (None, '', 'WhatsApp', 'Telegram', 'Email')
+MEDIUMS = (None, '', 'WhatsApp', 'Telegram', 'Email', 'Messenger', 'Instagram')
 NO_RECORD = 'none'
 MAX_CHANNELS = 50
 

@@ -18,13 +18,14 @@ test('the desktop rail is 56px of icons and every item has a tooltip and a spoke
   assert.equal((app.match(/:aria-label="group\.name"/g) || []).length, 2)
 })
 
-test('rail groups keep the order Inbox, Tickets, Contacts, Templates, Campaigns, Automation, Reports and Settings at the bottom', () => {
-  const all = ['Messages', 'Tickets', 'Contacts', 'WhatsApp', 'Business events', 'Flows', 'Skills', 'Knowledge', 'Persona', 'Events', 'Settings', 'Teams', 'Activity'].map(page)
+test('rail groups keep the order Inbox, Tickets, Contacts, Channels, Templates, Campaigns, Automation, Reports and Settings at the bottom', () => {
+  const all = ['Messages', 'Tickets', 'Contacts', 'Channels', 'WhatsApp', 'Business events', 'Flows', 'Skills', 'Knowledge', 'Persona', 'Events', 'Settings', 'Teams', 'Activity'].map(page)
   const groups = railGroups(all, [{ name: 'templates' }, { name: 'campaigns' }])
-  assert.deepEqual(names(groups), [['Inbox', ['Messages']], ['Tickets', ['Tickets']], ['Contacts', ['Contacts']], ['Templates', ['WhatsApp']],
+  assert.deepEqual(names(groups), [['Inbox', ['Messages']], ['Tickets', ['Tickets']], ['Contacts', ['Contacts']], ['Channels', ['Channels']], ['Templates', ['WhatsApp']],
     ['Campaigns', ['WhatsApp']], ['Automation', ['Business events', 'Flows', 'Skills', 'Knowledge', 'Persona', 'Events']], ['Reports', ['Activity']], ['Settings', ['Settings', 'Teams']]])
   assert.deepEqual(groups.filter(group => group.bottom).map(group => group.name), ['Settings'])
   assert.equal(groups.find(group => group.name === 'Tickets').icon, 'ticket')
+  assert.equal(groups.find(group => group.name === 'Channels').icon, 'radio')
 })
 
 test('Campaigns needs its WhatsApp section and WhatsApp tabs light the matching rail group', () => {

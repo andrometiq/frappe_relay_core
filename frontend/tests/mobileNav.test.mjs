@@ -43,6 +43,20 @@ test('Templates lights only on its own section; other WhatsApp sections and More
   assert.equal(activeMobileTab(tabs, 'Contacts', ''), 'More')
 })
 
+test('when Channels is present, mobile tab bar shows Inbox, Tickets and Channels and lights Channels on Channels or WhatsApp', () => {
+  const withChannels = [...navigation, { name: 'Channels', label: 'Channels', icon: 'radio' }]
+  const admin = { configure: true, teams: true, enabled_channels: ['WhatsApp'] }
+  const { tabs, more } = splitMobileNav(withChannels.filter(item => navAllowed(item, admin)), [{ name: 'templates' }, { name: 'campaigns' }])
+  assert.deepEqual(names(tabs), ['Messages', 'Tickets', 'Channels'])
+  assert.deepEqual(tabs.map(tab => tab.label), ['Inbox', 'Tickets', 'Channels'])
+  assert.equal(tabs[2].icon, 'radio')
+  assert.deepEqual(names(more), ['Contacts', 'Skills', 'Teams', 'Settings'])
+  assert.equal(activeMobileTab(tabs, 'Channels', ''), 'Channels')
+  assert.equal(activeMobileTab(tabs, 'WhatsApp', 'templates'), 'Channels')
+  assert.equal(activeMobileTab(tabs, 'WhatsApp', 'campaigns'), 'Channels')
+  assert.equal(activeMobileTab(tabs, 'Contacts', ''), 'More')
+})
+
 test('contact info is the chat route with info=1', () => {
   const route = contactInfoRoute('#/messages?contact=RELAY-CON-1')
   assert.equal(route, '#/messages?contact=RELAY-CON-1&info=1')

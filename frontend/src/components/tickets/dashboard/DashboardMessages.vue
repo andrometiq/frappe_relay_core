@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { FeatherIcon } from '@relay/ui'
 import { chatRoute, messageLinks } from '../../../services/ticketDashboard'
 import { relativeTime } from '../../relativeTime'
 
@@ -15,7 +16,14 @@ const rows = computed(() => props.messages.types.flatMap(type => [
 
 <template>
   <section class="workflow-card ticket-panel dashboard-messages" aria-label="Messages">
-    <h3>Messages</h3>
+    <div class="dashboard-messages__head">
+      <h3>Messages</h3>
+      <a href="#/channels?tab=metrics" class="dashboard-channel-link hit-zone">
+        <FeatherIcon name="chart-column" :size="13" />
+        <span>Channel metrics</span>
+        <FeatherIcon name="arrow-up-right" :size="13" />
+      </a>
+    </div>
     <div class="dashboard-tiles">
       <a v-for="tile in tiles" :key="tile.key" class="dashboard-tile" :href="tile.route" :aria-label="`${tile.label}: ${tile.value}. Show these chats`">
         <span>{{ tile.label }}</span><strong>{{ tile.value }}</strong>
@@ -46,6 +54,9 @@ const rows = computed(() => props.messages.types.flatMap(type => [
 </template>
 
 <style scoped>
+.dashboard-messages__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dashboard-channel-link { display: inline-flex; align-items: center; gap: 4px; color: var(--relay-accent-text); font-size: 12px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.dashboard-channel-link:hover { text-decoration: underline; }
 .dashboard-messages h3, .dashboard-messages h4 { font-size: 13px; font-weight: 600; color: var(--ink-gray-8); }
 .dashboard-empty { font-size: 13px; color: var(--ink-gray-6); }
 .dashboard-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }

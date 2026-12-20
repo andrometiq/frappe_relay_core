@@ -97,15 +97,18 @@ test('a view matches the list filters, keeps the search and ignores the status p
   assert.equal(ticketViewKey(sections, { ...emptyTicketFilters(), assigned_to: 'a@x' }), '', 'A dashboard filter is no view')
 })
 
-test('settings sections follow the person and the enabled channels', () => {
+test('settings sections follow the person and expose all five channels for configuration', () => {
   const keys = capabilities => settingsSections(capabilities).flatMap(section => section.items.map(item => item.key))
-  const manager = { manage: true, configure: false, enabled_channels: ['WhatsApp', 'Email'] }
-  assert.deepEqual(keys(manager), ['overview', 'whatsapp', 'email', 'access', 'teams', 'business-types', 'replies', 'tickets', 'features', 'hub'])
+  const manager = { manage: true, configure: false, enabled_channels: ['WhatsApp'] }
+  assert.deepEqual(keys(manager), ['overview', 'whatsapp', 'email', 'telegram', 'messenger', 'instagram', 'access', 'teams', 'business-types', 'replies', 'tickets', 'features', 'hub'])
   assert.ok(keys({ ...manager, configure: true }).includes('billing'))
   assert.deepEqual(keys({ manage: false, enabled_channels: ['WhatsApp'] }), ['access'], 'Everyone else sees only Access')
   assert.equal(settingsTab(settingsSections(manager), 'hub'), 'hub')
+  assert.equal(settingsTab(settingsSections(manager), 'messenger'), 'messenger')
+  assert.equal(settingsTab(settingsSections(manager), 'instagram'), 'instagram')
   assert.equal(settingsTab(settingsSections(manager), 'billing'), 'overview', 'A tab the person may not open falls back')
-  assert.deepEqual(['access', 'overview', 'hub', 'teams'].map(settingsRoute), ['#/teams', '#/settings', '#/settings?tab=hub', '#/settings?tab=teams'])
+  assert.deepEqual(['access', 'overview', 'hub', 'teams', 'messenger', 'instagram'].map(settingsRoute),
+    ['#/teams', '#/settings', '#/settings?tab=hub', '#/settings?tab=teams', '#/settings?tab=messenger', '#/settings?tab=instagram'])
 })
 
 test('long names shrink with an ellipsis, Desk links are touch targets and contact endpoints stay linked', () => {

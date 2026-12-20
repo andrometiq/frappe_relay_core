@@ -12,6 +12,12 @@ DOCUMENTS = [
 
 class WhatsApp(Channel):
     name = 'WhatsApp'
+    label = 'WhatsApp'
+    icon = 'message-circle'
+    transport = 'meta_whatsapp_cloud'
+    adapter_ready = True
+    configurable = True
+    endpoint_kind = 'E164'
     features = {
         'text': True, 'max_text_length': 4096, 'max_caption_length': 1024,
         'media': {'photo': ['image/jpeg', 'image/png'], 'video': ['video/mp4'], 'audio': AUDIO,
@@ -32,6 +38,6 @@ class WhatsApp(Channel):
         from relay_core.whatsapp import checked_client
         try:
             return checked_client()[1]
-        except (HubError, ValueError, frappe.ValidationError):
+        except (HubError, ValueError, frappe.ValidationError, RuntimeError):
             # An unconfigured or unreachable account only switches the account features off.
             return {}

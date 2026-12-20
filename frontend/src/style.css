@@ -54,6 +54,8 @@
   --relay-whatsapp:#16a34a;
   --relay-telegram:#0284c7;
   --relay-email:#2563eb;
+  --relay-messenger:#006aff;
+  --relay-instagram:#c026d3;
 
   /* Semantic Status */
   --relay-green:#15803d;
@@ -191,6 +193,8 @@
   --relay-whatsapp:#4ade80;
   --relay-telegram:#38bdf8;
   --relay-email:#60a5fa;
+  --relay-messenger:#60a5fa;
+  --relay-instagram:#e879f9;
 
   --relay-green:#4ade80;
   --relay-amber:#fbbf24;

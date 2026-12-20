@@ -14,6 +14,13 @@ MEGABYTE = 1024 * 1024
 class Channel:
     """One messaging channel and its fixed feature list."""
     name: str = ''
+    label: str = ''
+    icon: str = ''
+    transport: str = ''
+    adapter_ready: bool = True
+    configurable: bool = True
+    endpoint_kind: str = ''
+    human_agent_window_days: int | None = None
     features: dict = {}
     # Features that also need the Hub account flag of the same value, such as 'forms': 'flows'.
     account_flags: dict = {}
@@ -22,6 +29,13 @@ class Channel:
         super().__init_subclass__(**kwargs)
         if set(cls.features) != set(FEATURES):
             raise TypeError(f'{cls.name} must declare exactly the contract features')
+        if not cls.label:
+            cls.label = cls.name
+
+    def normalize_endpoint(self, value: str) -> str:
+        """Normalize a recipient/sender endpoint for this channel."""
+        from relay_core.identity import normalize
+        return normalize(self.name, value)
 
     def get_account_flags(self) -> dict:
         """Hub capability flags of the configured account."""

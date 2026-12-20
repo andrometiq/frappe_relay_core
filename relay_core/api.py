@@ -276,12 +276,14 @@ def message_snapshots(contact, names):
 @frappe.whitelist(methods=['GET'])
 def capabilities():
     require_access()
-    from relay_core.channels import enabled
+    from relay_core.channels import SUPPORTED_CHANNELS, catalog, enabled
     channels=enabled()
     manage=can_manage()
-    from relay_core.hub_channels import site_numbers
+    from relay_core.hub_channels import site_channels_by_medium
     enabled_names=[item.name for item in channels]
-    numbers={medium:site_numbers(medium) for medium in enabled_names}
+    all_accounts=site_channels_by_medium()
+    numbers={medium:all_accounts.get(medium, []) for medium in enabled_names}
+    enabled_features={item.name:item.get_features() for item in channels}
     teams=False
     from relay_core.contact_import import allowed as contact_transfer_allowed
     from relay_core.file_limits import get_max_bytes
@@ -296,8 +298,11 @@ def capabilities():
             'events':frappe.has_permission('Relay AI Event', 'write'),
             'business_events':frappe.has_permission('Relay Business Event Rule', 'write'),
             'flows':manage and features.is_enabled('flows'),
-            'enabled_channels':enabled_names, 'max_file_bytes':get_max_bytes(),
-            'channels':{item.name:item.get_features() for item in channels},
+            'enabled_channels':enabled_names,
+            'supported_channels':list(SUPPORTED_CHANNELS),
+            'channel_catalog':catalog(accounts_by_medium=all_accounts, features_by_medium=enabled_features),
+            'max_file_bytes':get_max_bytes(),
+            'channels':enabled_features,
             'whatsapp_numbers':numbers.get('WhatsApp',[]),
             'inbox_channels':[dict(row,medium=medium) for medium,rows in numbers.items() for row in rows]}
 

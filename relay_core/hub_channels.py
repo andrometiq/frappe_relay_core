@@ -43,6 +43,28 @@ def site_numbers(medium: str = 'WhatsApp') -> list[dict]:
     return [{'name': row.name, 'label': row.label or row.title or row.name, 'address': row.address or ''} for row in rows]
 
 
+def site_channels_by_medium() -> dict[str, list[dict]]:
+    """All enabled Relay Channels on the site's Hub account that the user may read, grouped by medium in one query."""
+    if getattr(getattr(frappe, 'local', None), 'db', None) is None:
+        return {}
+    from relay_core.settings import value as connection_value
+    rows = frappe.get_list(
+        'Relay Channel',
+        fields=['name', 'channel', 'label', 'title', 'address'],
+        order_by='creation asc',
+        filters={'account': connection_value('relay_hub_account'), 'enabled': 1},
+        limit_page_length=200,
+    )
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(row.channel, []).append({
+            'name': row.name,
+            'label': row.label or row.title or row.name,
+            'address': row.address or '',
+        })
+    return grouped
+
+
 def hub_arguments(channel, arguments: dict) -> dict:
     """Hub tool arguments that name the sending channel when the site has more than one of its type.
 

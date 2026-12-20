@@ -4,6 +4,12 @@ from relay_core.channels.contract import ANY_FILE, MEGABYTE, Channel
 
 class Telegram(Channel):
     name = 'Telegram'
+    label = 'Telegram'
+    icon = 'send'
+    transport = 'telegram_bot_api'
+    adapter_ready = True
+    configurable = True
+    endpoint_kind = 'chat_id'
     features = {
         'text': True, 'max_text_length': 4096, 'max_caption_length': 1024,
         'media': {'photo': ['image/jpeg', 'image/png', 'image/webp'], 'video': ['video/mp4'],
