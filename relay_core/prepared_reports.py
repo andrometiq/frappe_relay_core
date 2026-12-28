@@ -176,17 +176,15 @@ def build_artifact(doc):
         output=BytesIO();workbook.save(output);content=output.getvalue()
     else:
         from weasyprint import HTML
+        from relay_core.report_resources import EmbeddedResources
         esc=lambda value:escape(str(value or ''))
         image_resources={'relay-image:'+name:raw for name,raw in previews.items()}
-        def deny(url,*args,**kwargs):
-            if url in image_resources:return {'string':image_resources[url],'mime_type':'image/jpeg'}
-            raise ValueError('External report resources are not allowed')
         blocks=[]
         for row in rows:
             blocks.append('<article><header>'+esc(row.get('business_records'))+' · '+esc(row['message_time'])+' · '+esc(row['contact'])+' · '+esc(row['channel'])+' · '+esc(row['direction'])+' · '+esc(row['status'])+'</header><div>'+esc(row['content'])+'</div><small>'+esc(row.get('source_references') or row['message'])+' · '+esc(row['message_type'])+'</small><p>'+esc(row.get('attachments'))+'</p>'+('<img style="max-width:100%;max-height:350px" src="'+esc('relay-image:'+row['message'])+'">' if row['message'] in previews else '<p>'+esc(media_notes.get(row['message'],''))+'</p>')+'</article>')
         count_label = (str(len(rows))+' daily summaries · '+str(len(source_names(rows)))+' source messages') if values['report_mode']=='Daily summary' else str(len(rows))+' messages'
         html='<html><meta charset="utf-8"><style>@page{size:A4;margin:16mm;@bottom-right{content:counter(page)}}body{font-family:sans-serif;font-size:10pt}article{padding:12px 0;border-bottom:1px solid #ddd}header,small{color:#555;font-size:8pt}article div{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}h1{font-size:18pt}</style><h1>Communication report</h1><p>'+esc(values['business_doctype'])+' · '+esc('; '.join(values['business_names']))+'</p><p>'+esc(values['from_date'])+' through '+esc(values['to_date'])+' · '+esc(count_label)+'</p>'+''.join(blocks)+'</html>'
-        content=HTML(string=html,url_fetcher=deny).write_pdf()
+        content=HTML(string=html,url_fetcher=EmbeddedResources(image_resources)).write_pdf()
     path=artifact_path(doc);path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
     temporary=path.with_suffix(path.suffix+'.tmp')
     with open(temporary,'wb') as stream:
