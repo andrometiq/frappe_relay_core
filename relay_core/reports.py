@@ -20,8 +20,7 @@ def preview(doctype, name):
 
 def pdf_bytes(report):
     from weasyprint import HTML
-    def deny_fetch(url, *args, **kwargs):
-        raise ValueError('Report resources must be embedded as plain text')
+    from relay_core.report_resources import EmbeddedResources
     esc=lambda value:escape(str(value or ''))
     rows=''.join('<tr>'+''.join('<td>'+esc(row[key])+'</td>' for key in ('created','contact','direction','status','content'))+'</tr>' for row in report['messages'])
     html='''<!doctype html><html><meta charset="utf-8"><style>
@@ -32,7 +31,7 @@ def pdf_bytes(report):
     html+='<p>Generated '+esc(report['generated_at'])+'. Latest accessible messages, limited to 100. This is not a complete account total.</p>'
     html+='<p>'+str(report['count'])+' messages in this report'+(' · Earlier messages exist.' if report['has_more'] else '.')+'</p>'
     html+='<table><thead><tr><th>Time</th><th>Contact</th><th>Direction</th><th>Status</th><th>Message</th></tr></thead><tbody>'+rows+'</tbody></table></body></html>'
-    return HTML(string=html,url_fetcher=deny_fetch).write_pdf()
+    return HTML(string=html,url_fetcher=EmbeddedResources()).write_pdf()
 
 
 @frappe.whitelist(methods=['GET'])
