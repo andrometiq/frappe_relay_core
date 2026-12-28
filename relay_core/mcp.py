@@ -1,6 +1,6 @@
 """Stateless, authenticated MCP endpoint over the Core's permission-checked services.
 
-Endpoint: /api/method/relay_core.mcp.endpoint. Frappe API-key authentication runs before this handler; the Hub
+Endpoint: /api/method/relay_core.mcp.endpoint. Frappe API-key or OAuth authentication runs before this handler; the Hub
 token never leaves the site's server configuration. Tools live in relay_core.mcp_tools.
 """
 import json
@@ -13,6 +13,7 @@ from relay_core.permissions import require_access
 PROTOCOL = '2025-06-18'
 SMALL_BYTES = 1024 * 1024
 LARGE_BYTES = 7 * 1024 * 1024
+AUTH_SCHEMES = ('token', 'bearer')  # An API key, or the OAuth sign-in Frappe offers in its 401 answer.
 
 
 class ProtocolError(Exception):
@@ -88,9 +89,9 @@ def endpoint(**kwargs):
     if frappe.request.method == 'GET':
         return respond('This MCP server has no event stream', 405)
     # Frappe validates this token before dispatch; reject cookie-only browser use.
-    authorization = frappe.get_request_header('Authorization') or ''
-    if frappe.session.user == 'Guest' or not authorization.startswith('token '):
-        return respond('API token required', 401)
+    scheme = (frappe.get_request_header('Authorization') or '').partition(' ')[0].lower()
+    if frappe.session.user == 'Guest' or scheme not in AUTH_SCHEMES:
+        return respond('API key or OAuth sign-in required', 401)
     if frappe.get_request_header('Origin'):
         return respond('Browser access is not permitted', 403)
     require_access()

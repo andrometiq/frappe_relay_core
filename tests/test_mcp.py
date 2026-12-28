@@ -53,6 +53,15 @@ class EndpointTests(unittest.TestCase):
             self.fake.request.content_length = length
             self.assertEqual(self.call()[0], 413, length)
 
+    def test_api_key_and_oauth_logins_only(self):
+        for header, status in (('token key:secret', 200), ('Bearer access-token', 200), ('bearer access-token', 200),
+                               ('Basic a2V5OnNlY3JldA==', 401), ('Bearerx access-token', 401), ('', 401)):
+            self.headers['Authorization'] = header
+            self.assertEqual(self.call()[0], status, header)
+        self.headers['Authorization'] = 'Bearer access-token'
+        self.fake.session.user = 'Guest'
+        self.assertEqual(self.call()[0], 401)
+
     def test_large_requests_only_for_media_upload(self):
         self.fake.request.content_length = 2 * 1024 * 1024
         self.body.update(method='tools/call', params={'name': 'templates_media_upload', 'arguments': {}})

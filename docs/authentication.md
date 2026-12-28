@@ -59,8 +59,12 @@ Content-Type: application/json
 
 This stateless JSON MCP facade supports protocol `2025-06-18`. It returns JSON-RPC
 directly, without a Frappe `message` wrapper. Cookie-only callers and requests
-with a browser `Origin` header are rejected. It is a provisioned-token interface;
-it does not implement OAuth discovery or authorization.
+with a browser `Origin` header are rejected.
+
+A client can also sign in with OAuth, as a connector in the Claude app does. It sends
+`Authorization: Bearer <access-token>`. Frappe serves the discovery, client
+registration, sign-in and token endpoints. Both logins act as their Frappe user,
+who needs a Relay role.
 
 Discover schemas with `tools/list`. Unknown tools and extra top-level arguments
 are rejected. Notifications cannot execute actions. See the
