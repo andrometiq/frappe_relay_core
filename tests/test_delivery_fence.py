@@ -250,3 +250,25 @@ class HubAwayTests(unittest.TestCase):
         with self.assertRaises(messaging.HubError):
             self.reconcile({'flow_run': {'name': 'run'}}, lookup=messaging.HubError('Hub is unreachable'))
         self.assertEqual(self.hub.call_tool.call_count, 1)
+
+
+class RecoveryRoundTests(unittest.TestCase):
+    """The minute job after an outage in the middle of a poll campaign."""
+
+    def recover(self, waiting, clock):
+        rows = [_dict(name=f'poll-{number}', owner='staff') for number in range(waiting)]
+        fake = Mock(session=_dict(user='Administrator'))
+        fake.get_all.side_effect = lambda *args, filters, limit_page_length, **kwargs: [rows.pop(0) for _ in rows[:limit_page_length]]
+        with patch.object(messaging, 'frappe', fake), patch.object(messaging, 'recovery_candidates', return_value=[_dict(name='other', owner='staff')]), \
+                patch.object(messaging, 'reconcile') as reconcile, patch.object(messaging.time, 'monotonic', side_effect=clock):
+            messaging.recover()
+        for call in fake.get_all.call_args_list:
+            self.assertEqual(call.kwargs['filters']['payload'], ['like', '%"campaign_poll"%'])
+            self.assertEqual(call.kwargs['filters']['modified'], ['<', fake.utils.now_datetime()])  # Each once in a run.
+        return [call.args[0] for call in reconcile.call_args_list]
+
+    def test_all_waiting_poll_replies_go_in_one_run(self):
+        self.assertEqual(self.recover(70, lambda: 0), ['other', *(f'poll-{number}' for number in range(70))])
+
+    def test_a_slow_hub_ends_the_run_after_its_time(self):
+        self.assertEqual(len(self.recover(70, iter([0, 1, messaging.POLL_SECONDS + 1]).__next__)), 31)

@@ -10,6 +10,7 @@ import binascii
 import hashlib
 import json
 import re
+import time
 import frappe
 from relay_core.business_access import document_name
 from relay_core import ai_features
@@ -31,6 +32,7 @@ from relay_core.polls import LIST_DESCRIPTION, LIST_TITLE
 
 outgoing_flow = ContextVar('relay_outgoing_flow', default=None)
 outgoing_poll = ContextVar('relay_outgoing_poll', default=None)
+POLL_SECONDS = 30  # Of each recovery run, for the poll replies Hub did not confirm.
 # A fixed message of a channel automation step, which its run sends before any AI reply of the same run.
 outgoing_step = ContextVar('relay_outgoing_step', default=False)
 
@@ -986,9 +988,22 @@ def recovery_candidates():
     return sorted(rows, key=lambda row:(row.modified,row.name))[:30]
 
 
+def poll_candidates(since):
+    """Replies of a campaign poll Hub did not confirm, not tried since then. They end within a day, unlike other messages."""
+    return frappe.get_all('Relay Message Action', filters={'status': ['in', ['Dispatching', 'Uncertain']], 'modified': ['<', since],
+        'payload': ['like', '%"campaign_poll"%']}, fields=['name', 'owner', 'modified'], order_by='modified asc, name asc', limit_page_length=30)
+
+
 def recover():
+    since, until = frappe.utils.now_datetime(), time.monotonic() + POLL_SECONDS
+    recover_rows(recovery_candidates())
+    # After an outage in the middle of a campaign hundreds of people wait for their question.
+    while time.monotonic() < until and (rows := poll_candidates(since)):
+        recover_rows(rows)
+
+
+def recover_rows(rows):
     original = frappe.session.user
-    rows = recovery_candidates()
     for row in rows:
         try:
             if not frappe.db.get_value('User',row.owner,'enabled'): continue
