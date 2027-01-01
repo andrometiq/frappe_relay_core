@@ -94,7 +94,9 @@ def closed_at(ticket, changes):
 def open_chats(names=None):
     """{ticket: time of the customer's first unanswered message, or None} of the readable open tickets with a chat.
 
-    An answer is a later outgoing message that did not fail; a campaign answers nobody. `names` limits the tickets."""
+    `names` limits the tickets. An answer is a later outgoing message of the team or the AI that did not fail; what a flow or
+    a campaign sends by itself answers nobody. An answer that a flow took asks for none, unless it is linked to the ticket,
+    as the one that handed the chat over is."""
     from relay_core.ticket_dashboard import permitted_tickets
     from relay_core.tickets import _status_names
     from relay_core.timeline import index_hint, timeline_sql
@@ -103,18 +105,28 @@ def open_chats(names=None):
     values = {'open': tuple(_status_names('Open')) or ('',), 'quiet': NO_ANSWER_TYPES}
     if names is not None:
         values['names'] = tuple(names)
-    chat = lambda alias: (f"""FROM `tabRelay Message` {alias}{index_hint('relay_channel_time')}
-        WHERE {alias}.relay_contact=f.relay_contact AND {alias}.channel=f.channel AND {timeline_sql(alias)}>={timeline_sql('f')}""")
-    answered = f"""(SELECT {timeline_sql('o')} {chat('o')} AND o.direction='Outgoing' AND COALESCE(o.status, '')<>'Failed'
-        AND NOT EXISTS (SELECT 1 FROM `tabRelay Campaign Recipient` c WHERE c.provider_id=o.provider_id AND o.provider_id<>'')
-        ORDER BY {timeline_sql('o')} DESC, o.name DESC LIMIT 1)"""
-    rows = frappe.db.sql(f"""SELECT t.name, (SELECT MIN({timeline_sql('m')}) {chat('m')} AND m.direction='Incoming'
-            AND COALESCE(m.message_type, '') NOT IN %(quiet)s AND {timeline_sql('m')}>COALESCE({answered}, '1000-01-01')) AS since
-        FROM `tabRelay Ticket` t
-        JOIN `tabRelay Ticket Message` l ON l.parent=t.name AND l.parenttype='Relay Ticket' AND l.idx=1
-        JOIN `tabRelay Message` f ON f.name=l.message
-        WHERE t.ticket_status IN %(open)s {'AND t.name IN %(names)s' if names is not None else ''}
-            AND t.name IN ({permitted_tickets(values)})""", values, as_dict=True)
+    in_chat = lambda alias, chat: (f"""`tabRelay Message` {alias}{index_hint('relay_channel_time')}""",
+                                   f'{alias}.relay_contact={chat}.relay_contact AND {alias}.channel={chat}.channel')
+    (answers, answers_chat), (later, later_chat) = in_chat('o', 'f'), in_chat('k', 'chat')
+    time = timeline_sql('k')
+    # DISTINCT keeps `chat` a table of its own, so each answer is looked up once. `k` reads only the index: MariaDB cannot
+    # use the time in it before it loads a row, and a long chat would load them all.
+    rows = frappe.db.sql(f"""WITH chat AS (SELECT DISTINCT t.name, f.relay_contact, f.channel, {timeline_sql('f')} AS start,
+                (SELECT {timeline_sql('o')} FROM {answers} WHERE {answers_chat} AND o.direction='Outgoing' AND o.automatic=0
+                    AND COALESCE(o.status, '')<>'Failed' AND NOT EXISTS (SELECT 1 FROM `tabRelay Campaign Recipient` c
+                        WHERE c.provider_id=o.provider_id AND o.provider_id<>'')
+                    ORDER BY {timeline_sql('o')} DESC LIMIT 1) AS answered
+            FROM `tabRelay Ticket` t
+            JOIN `tabRelay Ticket Message` l ON l.parent=t.name AND l.parenttype='Relay Ticket' AND l.idx=1
+            JOIN `tabRelay Message` f ON f.name=l.message
+            WHERE t.ticket_status IN %(open)s {'AND t.name IN %(names)s' if names is not None else ''}
+                AND t.name IN ({permitted_tickets(values)}))
+        SELECT chat.name, MIN(CASE WHEN m.name IS NOT NULL THEN {time} END) AS since FROM chat
+        LEFT JOIN {later} ON {later_chat} AND {time}>=chat.start AND (chat.answered IS NULL OR {time}>chat.answered)
+        LEFT JOIN `tabRelay Message` m ON m.name=k.name AND m.direction='Incoming' AND COALESCE(m.message_type, '') NOT IN %(quiet)s
+            AND (NOT EXISTS (SELECT 1 FROM `tabRelay Flow Event` e WHERE e.message=m.name AND e.input_applied=1)
+                OR EXISTS (SELECT 1 FROM `tabRelay Ticket Message` own WHERE own.message=m.name AND own.parent=chat.name))
+        GROUP BY chat.name""", values, as_dict=True)
     return {row.name: row.since for row in rows}
 
 
@@ -139,11 +151,10 @@ def add_reply_state(rows):
 
 def on_message(doc, method=None):
     """A customer who writes again shortly after the closing opens the ticket again. The inbound message never fails for it."""
-    if not is_answer(doc):
-        return
     frappe.db.savepoint('ticket_reopen')
     try:
-        reopen(doc)
+        if is_answer(doc):
+            reopen(doc)
     except frappe.QueryDeadlockError:
         raise  # The whole transaction is gone; the worker retries it.
     except Exception:
@@ -160,6 +171,29 @@ def is_answer(doc):
     return not opt_out.is_keyword(doc) and not campaign_polls.claims(doc)
 
 
+def answers_flow(doc):
+    """Whether the message is the answer a campaign's flow waits for: a tap, or a text its current step accepts. Any other
+    text is for the team, also while the flow waits."""
+    from relay_core.campaign_flows import claim
+    from relay_core.flows.campaign_runs import RUN, as_object
+    from relay_core.flows.contracts import parse_input
+    from relay_core.flows.service import input_value, run_nodes
+    found = claim(doc)
+    if not found:
+        return False
+    if as_object(doc.get('message_data')).get('selection_type') or as_object(doc.get('message_data')).get('selection_id'):
+        return True
+    run = frappe.db.get_value(RUN, found.run, ['status', 'step', 'version', 'campaign'], as_dict=True)
+    if not run or run.status != 'Waiting':
+        return False
+    node = run_nodes(run, frappe.db.get_value('Relay Flow Version', run.version, ['nodes'], as_dict=True))[run.step]
+    try:
+        parse_input(node, input_value(doc, node), {'message_type': doc.message_type, 'name': doc.name})
+    except ValueError:
+        return False
+    return True
+
+
 def reopen(doc):
     """Open the chat's last closed ticket when it was closed within the reopen days and no other ticket is open."""
     days = ticket_settings.reopen_days()
@@ -168,6 +202,8 @@ def reopen(doc):
     since = frappe.utils.add_days(frappe.utils.now_datetime(), -days)
     rows = chat_tickets(doc, since)
     if not rows or any(not ticket_settings.is_closed(row) for row in rows):
+        return None
+    if answers_flow(doc):
         return None
     ticket = frappe.get_doc('Relay Ticket', rows[0].name, for_update=True)
     from relay_core import ai_features
@@ -193,10 +229,10 @@ def chat_tickets(doc, since):
     """The open tickets of the message's chat and those changed after `since`, last changed first. A ticket of another
     business record is not the chat's."""
     from relay_core.tickets import _status_names
-    return frappe.db.sql("""SELECT t.name, t.ticket_status FROM `tabRelay Ticket` t
-        JOIN `tabRelay Ticket Message` l ON l.parent=t.name AND l.parenttype='Relay Ticket' AND l.idx=1
-        JOIN `tabRelay Message` f ON f.name=l.message
-        WHERE (t.ticket_status IN %(open)s OR t.modified>=%(since)s) AND f.relay_contact=%(contact)s AND f.channel=%(channel)s
+    return frappe.db.sql("""SELECT t.name, t.ticket_status FROM `tabRelay Message` f
+        JOIN `tabRelay Ticket Message` l ON l.message=f.name AND l.parenttype='Relay Ticket' AND l.idx=1
+        JOIN `tabRelay Ticket` t ON t.name=l.parent
+        WHERE f.relay_contact=%(contact)s AND f.channel=%(channel)s AND (t.ticket_status IN %(open)s OR t.modified>=%(since)s)
             AND (%(record)s='' OR COALESCE(t.business_name, '') IN ('', %(record)s))
         ORDER BY t.modified DESC, t.name DESC""", {
             'open': tuple(_status_names('Open')) or ('',), 'since': since, 'contact': doc.relay_contact, 'channel': doc.channel,

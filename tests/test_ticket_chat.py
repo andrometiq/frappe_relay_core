@@ -13,8 +13,9 @@ from relay_core import ticket_chat, ticket_settings
 SCHEMA = """
 CREATE TABLE `tabRelay Ticket` (name, ticket_status, business_name, modified);
 CREATE TABLE `tabRelay Ticket Message` (parent, parenttype, idx, message);
-CREATE TABLE `tabRelay Message` (name, relay_contact, channel, direction, message_type, status, provider_id, sent_at, creation);
+CREATE TABLE `tabRelay Message` (name, relay_contact, channel, direction, message_type, status, provider_id, sent_at, creation, automatic);
 CREATE TABLE `tabRelay Campaign Recipient` (provider_id);
+CREATE TABLE `tabRelay Flow Event` (message, input_applied);
 """
 
 
@@ -64,9 +65,9 @@ class Site:
         self.data.execute('INSERT INTO `tabRelay Ticket` VALUES (?,?,?,?)', (name, status, business, modified))
         self.data.execute("INSERT INTO `tabRelay Ticket Message` VALUES (?, 'Relay Ticket', 1, ?)", (name, first))
 
-    def message(self, chat, direction, at, *, channel='WA', kind='text', status='Delivered', provider_id=''):
+    def message(self, chat, direction, at, *, channel='WA', kind='text', status='Delivered', provider_id='', automatic=0):
         name = f"M-{self.data.execute('SELECT COUNT(*) FROM `tabRelay Message`').fetchone()[0]:04}"
-        self.data.execute('INSERT INTO `tabRelay Message` VALUES (?,?,?,?,?,?,?,?,?)', (name, chat, channel, direction, kind, status, provider_id, None, at))
+        self.data.execute('INSERT INTO `tabRelay Message` VALUES (?,?,?,?,?,?,?,?,?,?)', (name, chat, channel, direction, kind, status, provider_id, None, at, automatic))
         return name
 
 
@@ -104,6 +105,34 @@ class WaitingTests(unittest.TestCase):
             s.message('C1', 'Incoming', '2027-01-10 09:00:00', kind='reaction')
             self.assertEqual(ticket_chat.open_chats(), {'T1': None})
 
+    def flow_answer(self, s, at, applied=1):
+        name = s.message('C1', 'Incoming', at)
+        s.data.execute('INSERT INTO `tabRelay Flow Event` VALUES (?, ?)', (name, applied))
+        return name
+
+    def test_a_flow_answers_nobody_and_an_answer_it_took_asks_for_none(self):
+        with site() as s:
+            s.ticket('T1')
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00', automatic=1)
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 08:00:00'})
+            s.message('C1', 'Outgoing', '2027-01-10 08:40:00')
+            self.flow_answer(s, '2027-01-10 08:50:00')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None})
+            self.flow_answer(s, '2027-01-10 09:00:00', applied=0)
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 09:00:00'}, 'The flow did not understand this text')
+
+    def test_an_answer_that_hands_the_chat_over_waits_for_the_team(self):
+        with site() as s:
+            s.ticket('T1')
+            s.data.execute("INSERT INTO `tabRelay Flow Event` SELECT message, 1 FROM `tabRelay Ticket Message`")
+            s.message('C1', 'Outgoing', '2027-01-10 08:00:05', automatic=1)
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 08:00:00'})
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00')
+            again = self.flow_answer(s, '2027-01-10 09:00:00')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None})
+            s.data.execute("INSERT INTO `tabRelay Ticket Message` VALUES ('T1', 'Relay Ticket', 2, ?)", (again,))
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 09:00:00'})
+
     def test_other_chats_channels_closed_and_unreadable_tickets_do_not_count(self):
         with site() as s:
             s.ticket('T1')
@@ -131,13 +160,14 @@ class WaitingTests(unittest.TestCase):
 
 
 class ReopenTests(unittest.TestCase):
-    def reopen(self, s, *, closed='2027-01-09 10:00:00', conversation=None, ai=False, **message):
+    def reopen(self, s, *, closed='2027-01-09 10:00:00', conversation=None, ai=False, flow=False, **message):
         doc = Row(name='M-9', relay_contact='C1', channel='WA', direction='Incoming', message_type='text', **message)
         self.ticket = Row(name='T1', ticket_status='Done', assigned_to='asha@example.invalid', conversation_key=conversation, modified=closed,
                           flags=types.SimpleNamespace(), save=Mock())
         s.get_doc.return_value = self.ticket
         s.get_all.return_value = [Row(owner='bala@example.invalid', creation=closed, data='{"changed":[["ticket_status","Open","Done"]]}')]
-        with patch('relay_core.ticket_tags.notify') as self.notify, patch('relay_core.ai_features.is_enabled', return_value=ai):
+        with patch('relay_core.ticket_tags.notify') as self.notify, patch('relay_core.ai_features.is_enabled', return_value=ai), \
+                patch.object(ticket_chat, 'answers_flow', return_value=flow):
             return ticket_chat.reopen(doc)
 
     def test_a_new_message_opens_the_recently_closed_ticket_and_tells_its_owner(self):
@@ -166,6 +196,30 @@ class ReopenTests(unittest.TestCase):
             self.assertIsNone(self.reopen(s, conversation='key', ai=True))
             self.assertEqual(self.reopen(s, conversation='key', ai=False), 'T1')
             self.assertIsNone(self.reopen(s, business_name='CUST-2'))
+
+    def test_an_answer_that_a_flow_takes_opens_nothing(self):
+        with site() as s:
+            s.ticket('T1', status='Done')
+            self.assertIsNone(self.reopen(s, flow=True))
+            self.ticket.save.assert_not_called()
+            self.notify.assert_not_called()
+
+    def test_a_flow_takes_a_tap_or_a_text_that_fits_its_step(self):
+        step = {'kind': 'input', 'input_type': 'number', 'id': 'boxes', 'variable': 'boxes', 'text': 'How many?'}
+        run = Row(status='Waiting', step=0, version='V1', campaign='C')
+        message = Row(name='M-9', direction='Incoming', message_type='text', content='12')
+        with site() as s, patch('relay_core.campaign_flows.claim', return_value=Row(run='R1')) as claim, \
+                patch('relay_core.flows.service.run_nodes', return_value=[step]):
+            s.db.get_value.side_effect = lambda doctype, *args, **kwargs: run if doctype == 'Relay Flow Run' else Row(nodes='[]')
+            self.assertTrue(ticket_chat.answers_flow(message))
+            self.assertFalse(ticket_chat.answers_flow(Row(message, content='Please call me')))
+            tap = Row(message, content='Yes', message_data='{"selection_type": "button", "selection_id": "x"}')
+            self.assertTrue(ticket_chat.answers_flow(tap))
+            run.status = 'Completed'
+            self.assertFalse(ticket_chat.answers_flow(message))
+            self.assertTrue(ticket_chat.answers_flow(tap))
+            claim.return_value = None
+            self.assertFalse(ticket_chat.answers_flow(tap))
 
     def test_a_failure_never_stops_the_inbound_message(self):
         with site() as s, patch.object(ticket_chat, 'is_answer', return_value=True), patch.object(ticket_chat, 'reopen', side_effect=ValueError('no')) as opened:
