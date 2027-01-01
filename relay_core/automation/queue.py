@@ -13,6 +13,8 @@ from frappe.utils.background_jobs import (
 from redis.exceptions import WatchError
 from rq import Callback
 
+from relay_core.inbound import retry_callback
+
 
 QUEUE = 'default'
 BATCH_SIZE = 100
@@ -149,6 +151,7 @@ def recover():
         wake()
 
 
+@retry_callback
 def _process(message):
     # The acknowledgement and all hook intents share this transaction. Death
     # before commit rolls both back; death afterwards cannot replay the hooks.

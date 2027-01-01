@@ -1,7 +1,9 @@
 """Poll campaigns. A tap on the template's opt-in button asks the campaign question; the person picks an option, then
 confirms or changes it. A tap on the opt-out button opts the number out. No AI, flow or ticket handles these taps."""
 import json
+import random
 import re
+import time
 
 import frappe
 from frappe import _dict
@@ -16,6 +18,7 @@ RECIPIENT = 'Relay Campaign Recipient'
 CHOICE = re.compile(r'cpoll:([\w-]+):(\d+|confirm:\d+|change)')
 THANKS = 'Thank you, your response is recorded.'
 ALREADY = 'Your response is already recorded. Thank you.'
+TRIES = 10  # Of one reply that meets other writes in the database.
 CONFIRMED, CHOSEN, ASKED, OPTED_OUT = 'Confirmed', 'Chosen', 'Asked', 'Opted out'
 
 
@@ -200,13 +203,21 @@ def on_message(doc, method=None):
 
 
 def send_reply(message, kind, data, user):
-    """Send one poll step as the user who started the campaign; the message's request key makes a retry safe."""
+    """Send one poll step as the user who started the campaign. Many taps at once can meet in the database; the step
+    starts again with the message's request key, so nothing is sent twice."""
     from relay_core.messaging import outgoing_poll, send_one
     previous = frappe.session.user
     token = outgoing_poll.set(message)
     try:
-        frappe.set_user(user or 'Administrator')
-        return send_one(message, kind, data, 'campaign-poll-' + message, quote=1)
+        for attempt in range(TRIES):
+            try:
+                frappe.set_user(user or 'Administrator')
+                return send_one(message, kind, data, 'campaign-poll-' + message, quote=1)
+            except frappe.QueryDeadlockError:
+                frappe.db.rollback()
+                if attempt == TRIES - 1:
+                    raise
+                time.sleep(random.uniform(.02, .1) * (attempt + 1))
     finally:
         outgoing_poll.reset(token)
         frappe.set_user(previous)

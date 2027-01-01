@@ -220,6 +220,20 @@ class PollSendTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in fake.set_user.call_args_list], ['manager@example.com', 'Guest'])
         self.assertIsNone(messaging.outgoing_poll.get())
 
+    def test_a_reply_that_meets_another_write_is_repeated_with_the_same_key(self):
+        for lost, sent in ((2, True), (campaign_polls.TRIES, False)):
+            fake = Mock(session=_dict(user='Guest'), QueryDeadlockError=frappe.QueryDeadlockError)
+            send_one = Mock(side_effect=[frappe.QueryDeadlockError('1020')] * lost + [{'status': 'Submitted'}])
+            with patch.object(campaign_polls, 'frappe', fake), patch.object(messaging, 'send_one', send_one), patch.object(campaign_polls.time, 'sleep'):
+                if sent:
+                    self.assertEqual(campaign_polls.send_reply('MSG-1', 'text', {'text': 'Thanks'}, 'manager@example.com')['status'], 'Submitted')
+                else:
+                    with self.assertRaises(frappe.QueryDeadlockError):
+                        campaign_polls.send_reply('MSG-1', 'text', {'text': 'Thanks'}, 'manager@example.com')
+            self.assertEqual({call.args[3] for call in send_one.call_args_list}, {'campaign-poll-MSG-1'})
+            self.assertEqual(fake.db.rollback.call_count, lost)
+            self.assertEqual(fake.set_user.call_args.args[0], 'Guest')
+
     def test_a_poll_step_is_automatic_and_not_stopped_by_staff_ownership(self):
         payload = {'campaign_poll': 'MSG-1', 'delivery_episodes': []}
         self.assertTrue(messaging.automatic_delivery(payload))

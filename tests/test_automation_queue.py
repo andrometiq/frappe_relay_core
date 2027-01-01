@@ -255,6 +255,17 @@ class AutomationQueueTests(unittest.TestCase):
             queue._process('message')
         self.assertEqual(order, [('Relay Message', True), ('Relay Contact', True), 'read'])
 
+    def test_a_message_that_meets_another_write_starts_again(self):
+        import frappe
+        fake = Mock()
+        fake.db.get_value.side_effect = [('Pending', 'contact'), frappe.QueryDeadlockError('1020'), ('Pending', 'contact'), 'contact']
+        fake.get_doc.return_value = _dict(direction='Outgoing')
+        with patch.object(queue, 'frappe', fake), patch('relay_core.inbound.frappe') as outer:
+            outer.QueryDeadlockError = frappe.QueryDeadlockError
+            queue._process('message')
+        outer.db.rollback.assert_called_once()
+        fake.db.set_value.assert_called_once()
+
     def test_a_message_without_a_contact_takes_no_contact_lock(self):
         fake = Mock()
         fake.db.get_value.return_value = ('Pending', None)
