@@ -36,9 +36,9 @@ const overdueLabel = computed(() => `Open > ${props.todo.overdue_hours} h`)
           <strong>{{ card.overdue }}</strong><span>overdue</span>
         </a>
         <p class="dashboard-todo__today">
-          <a :href="card.routes.created" :aria-label="`${card.created_today} ${card.label} tickets created today`">{{ card.created_today }} new</a>
+          <a class="hit-zone" :href="card.routes.created" :aria-label="`${card.created_today} ${card.label} tickets created today`">{{ card.created_today }} new</a>
           <span aria-hidden="true">·</span>
-          <a :href="card.routes.closed" :aria-label="`${card.closed_today} ${card.label} tickets closed today`">{{ card.closed_today }} closed</a>
+          <a class="hit-zone" :href="card.routes.closed" :aria-label="`${card.closed_today} ${card.label} tickets closed today`">{{ card.closed_today }} closed</a>
           <span>today</span>
         </p>
       </article>
@@ -77,12 +77,12 @@ const overdueLabel = computed(() => `Open > ${props.todo.overdue_hours} h`)
 .dashboard-todo__card--overdue { border-color: var(--outline-red-1, #f3c3bf); }
 .dashboard-todo__open { grid-area: open; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; border-radius: 6px; }
 .dashboard-todo__open > * { max-width: 100%; }
-.dashboard-todo__open :deep(.p-tag-label) { overflow: hidden; text-overflow: ellipsis; }
+.dashboard-todo__open :deep(.relay-badge > span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dashboard-todo__open strong, .dashboard-todo__mine strong { font-size: 22px; line-height: 28px; font-weight: 600; color: var(--ink-gray-9); font-variant-numeric: tabular-nums; }
 .dashboard-todo__open small, .dashboard-todo__today, .dashboard-todo__mine span, .dashboard-todo__overdue span { font-size: 12px; color: var(--ink-gray-6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dashboard-todo__overdue { grid-area: overdue; display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-start; padding: 2px 4px; border-radius: 6px; color: var(--ink-gray-6); }
 .dashboard-todo__overdue strong { font-size: 18px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.dashboard-todo__today { grid-area: today; display: flex; gap: 4px; }
+.dashboard-todo__today { grid-area: today; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .dashboard-todo__today a { color: var(--ink-gray-8); }
 .dashboard-todo__queue { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .dashboard-todo .dashboard-todo__mine { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 12px; border: 1px solid var(--outline-gray-2); border-radius: 8px; background: var(--surface-white); text-align: left; }
