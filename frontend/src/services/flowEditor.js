@@ -1,5 +1,5 @@
 // Flow steps as the server stores them (relay_core/flows/contracts.py) and the plain fields the step editor shows.
-import { cleanSettings, cleanWaiting, links } from './flowWaiting.js'
+import { cleanSettings, cleanWaiting, links, outcomes } from './flowWaiting.js'
 
 export const STEP_KINDS = [
   { value: 'template', label: 'Wait for the answer to the campaign message', group: 'Campaign' },
@@ -101,11 +101,17 @@ export function cleanStep(step) {
   return result
 }
 
+// A colour stays only while a step still has its result.
+function usedSettings(draft) {
+  const known = outcomes(draft.nodes), { colors, ...settings } = draft.settings
+  return cleanSettings({ ...settings, colors: Object.fromEntries(Object.entries(colors || {}).filter(([name]) => known.includes(name))) })
+}
+
 export function flowValues(draft) {
   return {
     title: draft.title, command: draft.command || '', keywords: draft.keywords || '', template_button: draft.template_button || '',
     channel: draft.channel, execution_user: draft.execution_user, business_doctype: draft.business_doctype,
-    nodes: draft.nodes.map(cleanStep), ...(draft.settings === undefined ? {} : { settings: cleanSettings(draft.settings) }),
+    nodes: draft.nodes.map(cleanStep), ...(draft.settings === undefined ? {} : { settings: usedSettings(draft) }),
   }
 }
 

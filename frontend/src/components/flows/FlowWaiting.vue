@@ -2,14 +2,14 @@
 // What a waiting step does while nobody answers, and with a wrong answer. Everything here belongs to this one step.
 import { computed } from 'vue'
 import { Button, FormControl } from '@relay/ui'
-import RelaySelect from '../RelaySelect.vue'
 import FlowTarget from './FlowTarget.vue'
 import FlowTemplate from './FlowTemplate.vue'
-import { DEFAULT_WRONG, MAX_REMINDERS, UNITS, newReminder } from '../../services/flowWaiting.js'
+import { DEFAULT_WRONG, MAX_REMINDERS, UNITS, newReminder, sinceStart } from '../../services/flowWaiting.js'
 
 const props = defineProps({ step: Object, steps: Array, templates: Array, campaign: Boolean, disabled: Boolean })
 const reminders = computed(() => props.step.reminders || [])
 const buttons = computed(() => props.step.kind === 'template' || props.step.input_type === 'choice')
+const from = computed(() => props.step.kind === 'template' ? 'after sending' : 'after the question')
 const addReminder = () => { props.step.reminders = [...reminders.value, newReminder(props.step, props.campaign)] }
 function kind(row, value) {
   if (value === 'template') { delete row.text; row.template = { name: '', language: '', values: {} } } else { delete row.template; row.text = '' }
@@ -22,17 +22,17 @@ const toggle = (key, value) => { if (props.step[key]) delete props.step[key]; el
     <h4>If there is no answer</h4>
     <ol class="flow-waiting-line">
       <li v-for="(row, index) in reminders" :key="index">
-        <div class="flow-delay"><span>After</span><FormControl v-model="row.after" type="number" min="1" :aria-label="`Reminder ${index + 1} waiting time`" :disabled="disabled" />
-          <RelaySelect v-model="row.unit" hide-label :label="`Reminder ${index + 1} unit`" :options="UNITS" :disabled="disabled" /><span>send reminder {{ index + 1 }}</span>
+        <div class="flow-delay"><span>{{ index ? 'After another' : 'After' }}</span><FormControl v-model="row.after" type="number" min="1" :aria-label="`Reminder ${index + 1} waiting time`" :disabled="disabled" />
+          <FormControl v-model="row.unit" type="select" :aria-label="`Reminder ${index + 1} unit`" :options="UNITS" :disabled="disabled" /><span>send reminder {{ index + 1 }}<small v-if="index"> ({{ sinceStart(step, index) }} {{ from }})</small></span>
           <Button icon="trash" variant="ghost" :aria-label="`Remove reminder ${index + 1}`" :disabled="disabled" @click="step.reminders.splice(index, 1)" /></div>
-        <RelaySelect v-if="campaign" class="flow-reminder-kind" :model-value="row.template ? 'template' : 'text'" :label="`Reminder ${index + 1} is`" :disabled="disabled"
+        <FormControl type="select" v-if="campaign" class="flow-reminder-kind" :model-value="row.template ? 'template' : 'text'" :label="`Reminder ${index + 1} is`" :disabled="disabled"
           :options="[{ value: 'template', label: 'An approved template (always arrives)' }, { value: 'text', label: 'A text (only to people who wrote in the last 24 hours)' }]" @update:model-value="kind(row, $event)" />
         <FlowTemplate v-if="row.template" v-model="row.template" :templates="templates" :disabled="disabled" />
         <FormControl v-else v-model="row.text" type="textarea" rows="2" label="Reminder text" maxlength="1000" :disabled="disabled" />
       </li>
       <li v-if="step.timeout" class="flow-limit">
         <div class="flow-delay"><span>{{ reminders.length ? 'After another' : 'After' }}</span><FormControl v-model="step.timeout.after" type="number" min="1" aria-label="Time limit" :disabled="disabled" />
-          <RelaySelect v-model="step.timeout.unit" hide-label label="Time limit unit" :options="UNITS" :disabled="disabled" /><span>stop waiting</span>
+          <FormControl v-model="step.timeout.unit" type="select" aria-label="Time limit unit" :options="UNITS" :disabled="disabled" /><span>stop waiting<small v-if="reminders.length"> ({{ sinceStart(step, reminders.length) }} {{ from }})</small></span>
           <Button v-if="!campaign" icon="trash" variant="ghost" aria-label="Remove time limit" :disabled="disabled" @click="toggle('timeout')" /></div>
         <FlowTarget v-model="step.timeout" label="Then" :steps="steps" :disabled="disabled" />
       </li>
@@ -59,9 +59,11 @@ const toggle = (key, value) => { if (props.step[key]) delete props.step[key]; el
 .flow-waiting h4 { font-size: 13px; font-weight: 600; color: var(--ink-gray-8); }
 .flow-waiting-line { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .flow-waiting-line > li, .flow-limit { display: grid; gap: 8px; padding-left: 12px; border-left: 2px solid var(--outline-gray-3); min-width: 0; }
-.flow-delay { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-gray-8); }
+.flow-delay { position: relative; padding-right: 48px; min-height: 32px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-gray-8); }
 .flow-delay > :nth-child(2) { width: 76px; }
-.flow-delay :deep(button) { margin-left: auto; }
+.flow-delay > .relay-field:nth-child(3) { width: 120px; }
+.flow-delay small { font-size: 12px; color: var(--ink-gray-6); }
+.flow-delay > :deep(button) { position: absolute; top: 0; right: 0; }
 .flow-waiting-add { display: flex; flex-wrap: wrap; gap: 8px; }
 .flow-waiting-hint { font-size: 12px; color: var(--ink-gray-6); }
 </style>

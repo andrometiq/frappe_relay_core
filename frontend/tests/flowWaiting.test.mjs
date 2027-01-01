@@ -66,3 +66,21 @@ test('the campaign type Message flow shows only where the channel offers it', ()
   assert.equal(types(false).includes('flow'), false)
   assert.equal(messageTypes([]).some(row => row.value === 'flow'), false)
 })
+
+test('a collapsed step says where it leads, what silence does and what is missing', async () => {
+  const { cleanSettings, outcomes, resultTheme, sinceStart, stepGap, stepNamed, stepSummary, templateTexts, withNumber } = await import('../src/services/flowWaiting.js')
+  const ask = { id: 'answer', kind: 'template', choices: [{ label: 'Yes', next: 'ok' }, { label: 'No', next: 'why' }], reminders: [{ after: 2, unit: 'hours', text: 'a' }, { after: 3, unit: 'hours', text: 'b' }], timeout: { after: 19, unit: 'hours', outcome: 'Accepted by silence' } }
+  const end = { id: 'ok', kind: 'end', text: 'Thank you', outcome: 'Confirmed' }, name = id => ({ ok: 2, why: 3 })[id]
+  assert.equal(stepSummary(ask, name), 'Yes → 2   No → 3 · 2 reminders, then “Accepted by silence”')
+  assert.equal(stepSummary(end), 'Thank you')
+  assert.deepEqual([sinceStart(ask, 0), sinceStart(ask, 1), sinceStart(ask, 2)], ['2 hours', '5 hours', '1 day'])
+  assert.equal(stepGap(ask), '')
+  assert.equal(stepGap({ ...ask, choices: [{ label: 'Yes', next: '' }] }), 'Choose where Yes leads.')
+  assert.equal(stepGap({ ...ask, timeout: { after: 1, unit: 'hours', outcome: ' ' } }), 'Say what happens when nobody answers.')
+  assert.equal(stepNamed('Step ok: wrong', [ask, end]), 1); assert.equal(stepNamed('Reminder 2 of step answer goes', [ask, end]), 0); assert.equal(stepNamed('Not permitted', [ask, end]), -1)
+  assert.equal(withNumber('Reminder 2 of step answer goes', [ask, end]), 'Reminder 2 of step 1 goes')
+  assert.deepEqual(outcomes([ask, end, end]), ['Accepted by silence', 'Confirmed'])
+  assert.deepEqual([resultTheme('Confirmed', { Confirmed: 'green' }), resultTheme('Confirmed'), resultTheme('Waiting')], ['green', 'gray', 'blue'])
+  assert.deepEqual(cleanSettings({ colors: { A: 'gray', B: 'red' } }), { colors: { B: 'red' } }); assert.deepEqual(cleanSettings({ colors: { A: 'gray' } }), {})
+  assert.deepEqual(templateTexts([{ name: 'a', language: 'en', components: [{ type: 'BODY', text: 'Hi' }, { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Yes' }, { type: 'URL', text: 'Go' }] }] }]), { 'a|en': { text: 'Hi', buttons: ['Yes'] } })
+})

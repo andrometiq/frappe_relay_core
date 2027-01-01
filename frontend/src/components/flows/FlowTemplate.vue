@@ -2,7 +2,6 @@
 // One approved template a step sends, and values that differ from the campaign message.
 import { computed } from 'vue'
 import { FormControl } from '@relay/ui'
-import RelaySelect from '../RelaySelect.vue'
 import { templateBody } from '../../services/templateList.js'
 import { placeholders } from '../../services/campaignProgress.js'
 import { templateKey } from '../../services/flowWaiting.js'
@@ -23,7 +22,7 @@ const setValue = (name, value) => { template.value = { ...template.value, values
 
 <template>
   <div class="flow-template">
-    <RelaySelect :model-value="key" :label="label" :options="options" :disabled="disabled" @update:model-value="choose" />
+    <FormControl type="select" :model-value="key" :label="label" :options="options" :disabled="disabled" @update:model-value="choose" />
     <p v-if="found" class="flow-template-text">{{ templateBody(found) }}</p>
     <details v-if="values.length">
       <summary>Values: same as in the campaign message</summary>

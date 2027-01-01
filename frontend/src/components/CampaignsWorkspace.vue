@@ -53,6 +53,9 @@ const columnOptions = (field) => [{ value: "", label: field.key === "header_medi
 const headerField = computed(() => sheet.value?.fields.find((field) => field.key === "header_media"));
 const missing = computed(() => sheet.value && mapping.value ? missingMapping(sheet.value.fields, mapping.value) : []);
 const counts = computed(() => campaign.value?.counts || {});
+const checking = computed(() => ['Draft', 'Importing'].includes(campaign.value?.status));
+// Once people have answered, their answers matter more than the sending.
+const answered = computed(() => (campaign.value?.flow?.outcomes || []).some((row) => !['Waiting', 'Not delivered', 'Not sent'].includes(row.outcome)));
 const media = (kind) => channelFeature(capabilities.value, "WhatsApp", "media." + kind);
 const types = computed(() => messageTypes(["photo", "video", "document"].filter(media), Boolean(capabilities.value?.flows && channelFeature(capabilities.value, "WhatsApp", "campaign_flows"))));
 const columnsUsed = computed(() => placeholders(text.value));
@@ -221,6 +224,9 @@ const campaignSentinel = useLoadMore({ loading: busy, hasMore: () => workspace.n
           :loading="busy" :disabled="action === 'start' && !canSend" @click="request(action)" />
         <Button v-if="canRetry" :label="`Retry failed (${counts.failed.toLocaleString()})`" variant="solid" icon-left="refresh-cw" :loading="busy" @click="confirming = 'retry'" />
       </template>
+      <FrappeFormSection v-if="answered" title="Answers">
+        <CampaignFlowReport :campaign="campaign" />
+      </FrappeFormSection>
       <FrappeFormSection :title="campaign.status === 'Draft' ? 'Summary' : 'Progress'">
         <div class="campaign-counters">
           <div v-for="[key, label] in shownCounters(campaign.status, counts)" :key="key"><span>{{ label }}</span><strong>{{ (counts[key] || 0).toLocaleString() }}</strong>
@@ -239,7 +245,7 @@ const campaignSentinel = useLoadMore({ loading: busy, hasMore: () => workspace.n
       <FrappeFormSection v-if="campaign.flow" title="Message flow">
         <CampaignFlow :campaign="campaign" :busy="busy" @save="workspace.configureFlow" @control="workspace.controlFlow" />
       </FrappeFormSection>
-      <FrappeFormSection v-if="campaign.flow?.outcomes" title="Answers">
+      <FrappeFormSection v-if="campaign.flow?.outcomes && !answered" title="Answers">
         <CampaignFlowReport :campaign="campaign" />
       </FrappeFormSection>
       <FrappeFormSection v-if="campaign.status === 'Draft'" title="1. Upload recipients"
@@ -269,7 +275,7 @@ const campaignSentinel = useLoadMore({ loading: busy, hasMore: () => workspace.n
           <Button label="Validate" variant="solid" :loading="busy" :disabled="missing.length > 0" @click="validateSheet" />
         </div>
       </FrappeFormSection>
-      <FrappeFormSection title="2. Validate">
+      <FrappeFormSection v-if="checking || campaign.error_rows?.length || campaign.file_issues?.length" :title="checking ? '2. Validate' : 'Rows with errors'">
         <CampaignValidation :campaign="campaign" :busy="busy" @download="workspace.download('error_report')" />
       </FrappeFormSection>
       <FrappeFormSection v-if="campaign.status === 'Draft'" title="3. Send">

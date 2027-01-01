@@ -3,18 +3,18 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Badge, Button, ErrorMessage, FormControl } from '@relay/ui'
 import { coreApi } from '../../services/coreApi.js'
-import { duration } from '../../services/flowWaiting.js'
+import { duration, resultTheme } from '../../services/flowWaiting.js'
 
-const props = defineProps({ values: Object })
-const moves = ref([]), result = ref(null), text = ref(''), error = ref(''), busy = ref(false), chat = ref(null)
+const props = defineProps({ values: Object, texts: Object })
+const moves = ref([]), result = ref(null), text = ref(''), error = ref(''), busy = ref(false), moved = ref(null)
 const waiting = computed(() => result.value?.status === 'Waiting')
 const options = computed(() => waiting.value ? result.value.lines.findLast(line => line.buttons)?.buttons || [] : [])
 async function play(next) {
   busy.value = true; error.value = ''
   try {
-    result.value = await coreApi('flows.trial.run', { nodes: props.values.nodes, settings: props.values.settings || {}, moves: next }, true)
+    result.value = await coreApi('flows.trial.run', { nodes: props.values.nodes, settings: props.values.settings || {}, moves: next, texts: props.texts }, true)
     moves.value = next
-    await nextTick(); chat.value?.scrollTo?.({ top: chat.value.scrollHeight })
+    await nextTick(); moved.value?.scrollIntoView?.({ block: 'nearest' })
   } catch (e) { error.value = e.message } finally { busy.value = false }
 }
 const answer = value => { if (value.trim()) { text.value = ''; play([...moves.value, { answer: value.trim() }]) } }
@@ -24,10 +24,10 @@ watch(() => JSON.stringify(props.values), () => { result.value = null; moves.val
 
 <template>
   <section class="flow-trial" aria-label="Try the flow">
-    <div class="flow-trial-heading"><div><h3>Try it</h3><p>Play the customer. Nothing is sent or saved.</p></div>
+    <div class="flow-trial-heading"><div><h3>Try it</h3><p>You play the customer. Nothing is sent or saved.</p></div>
       <Button :label="result ? 'Start again' : 'Start'" icon-left="play" :loading="busy" @click="play([])" /></div>
     <ErrorMessage v-if="error" :message="error" />
-    <div v-if="result" ref="chat" class="flow-trial-chat" role="log" aria-label="Test chat">
+    <div v-if="result" class="flow-trial-chat" role="log" aria-label="Test chat">
       <div v-for="(line, index) in result.lines" :key="index" class="flow-line" :class="'flow-line--' + line.from">
         <small v-if="index && line.after !== result.lines[index - 1].after" class="flow-line-time">{{ duration(line.after) }} after the start</small>
         <div class="flow-line-text">
@@ -39,12 +39,12 @@ watch(() => JSON.stringify(props.values), () => { result.value = null; moves.val
       </div>
     </div>
     <template v-if="result">
-      <div v-if="waiting" class="flow-trial-moves">
+      <div v-if="waiting" ref="moved" class="flow-trial-moves">
         <div v-if="options.length" class="flow-trial-options" role="group" aria-label="Tap a button"><Button v-for="label in options" :key="label" :label="label" variant="outline" :disabled="busy" @click="answer(label)" /></div>
         <form class="flow-trial-write" @submit.prevent.stop="answer(text)"><FormControl v-model="text" aria-label="Write an answer" placeholder="Write something else" :disabled="busy" @keydown.enter.prevent.stop="answer(text)" /><Button label="Send" :disabled="busy || !text.trim()" @click="answer(text)" /></form>
         <Button v-if="result.next_in !== null" :label="`Nobody answers for ${duration(result.next_in)}`" icon-left="clock" :disabled="busy" @click="play([...moves, { silence: true }])" />
       </div>
-      <p v-else class="flow-trial-end" role="status"><strong>The flow has ended.</strong> <template v-if="result.outcome">Report: <Badge :label="result.outcome" theme="green" /></template><template v-else-if="result.reason">{{ result.reason }}.</template><template v-else>It has no outcome for the report.</template></p>
+      <p v-else ref="moved" class="flow-trial-end" role="status"><strong>The flow has ended.</strong> <template v-if="result.outcome">Report: <Badge :label="result.outcome" :theme="resultTheme(result.outcome, values.settings?.colors)" /></template><template v-else-if="result.reason">{{ result.reason }}.</template><template v-else>It has no outcome for the report.</template></p>
     </template>
   </section>
 </template>
@@ -55,7 +55,7 @@ watch(() => JSON.stringify(props.values), () => { result.value = null; moves.val
 .flow-trial-heading > :last-child { flex: none; }
 .flow-trial-heading h3 { font-size: 15px; font-weight: 600; }
 .flow-trial-heading p { font-size: 12px; color: var(--ink-gray-6); }
-.flow-trial-chat { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; padding: 12px; border-radius: 8px; background: var(--surface-gray-1); }
+.flow-trial-chat { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 8px; background: var(--surface-gray-1); }
 .flow-line { display: grid; gap: 4px; justify-items: start; }
 .flow-line--person { justify-items: end; }
 .flow-line--time, .flow-line--note { justify-items: center; }
