@@ -430,8 +430,8 @@ def validate_ticket(doc, check_assignment=True):
     if not previous and not doc.get('assigned_to'):
         doc.assigned_to = team_assignee(doc) or fallback_assignee(doc)
     if (doc.get('assigned_to') or '') != ((previous.get('assigned_to') or '') if previous else ''):
-        # The creator picks the first owner; reassignment needs team management.
-        if previous:
+        # The creator picks the first owner; anyone who works a ticket without an owner may take it; the rest needs team management.
+        if previous and not takes_ownerless(doc, previous):
             require_access(manage=True)
         if doc.assigned_to:
             if not frappe.db.get_value('User', doc.assigned_to, 'enabled'):
@@ -723,7 +723,7 @@ def read(name):
             'can_resume': bool(doc.get('active_scope_key') and doc.get('ai_disabled')
                 and not ticket_settings.is_closed(doc) and doc.has_permission('write')),
             'can_take_over': bool(not _legacy_ticket(doc) and doc.has_permission('write')),
-            'can_assign': frappe.has_permission('Relay Conversation Assignment', 'write'),
+            'can_assign': frappe.has_permission('Relay Conversation Assignment', 'write'), 'can_take': can_take(doc),
             'mentions': [row.user for row in doc.get('watchers') or []]}
 
 
@@ -943,13 +943,42 @@ def _linked_page(linked, after, limit):
 
 @frappe.whitelist(methods=['POST'])
 def assign(name, user=''):
+    from relay_core.permissions import can_manage
+    if user and user == frappe.session.user and not can_manage():
+        return take(name)
     require_access(manage=True)
     validate_reference(name, 'TKT')
-    doc = frappe.get_doc('Relay Ticket', name)
+    doc = frappe.get_doc('Relay Ticket', name, for_update=True)
     doc.check_permission('write')
     doc.assigned_to = user or None
     doc.save()
     return read(name)
+
+
+@frappe.whitelist(methods=['POST'])
+def take(name):
+    """Make the user the owner of a ticket that has none. The row lock lets one of two people win; the other reads who did."""
+    require_access()
+    validate_reference(name, 'TKT')
+    doc = frappe.get_doc('Relay Ticket', name, for_update=True)
+    doc.check_permission('write')
+    user = frappe.session.user
+    if doc.assigned_to and doc.assigned_to != user:
+        frappe.throw(f'{frappe.utils.get_fullname(doc.assigned_to)} already has this ticket. Only a manager can move it.')
+    if not doc.assigned_to:
+        doc.assigned_to = user
+        doc.save()
+    return read(name)
+
+
+def takes_ownerless(doc, previous):
+    return bool(not previous.get('assigned_to') and doc.get('assigned_to') == frappe.session.user and ticket_settings.agents_take())
+
+
+def can_take(doc):
+    """Whether the user may take the ticket now."""
+    from relay_core.permissions import can_manage
+    return bool(not doc.get('assigned_to') and doc.has_permission('write') and (can_manage() or ticket_settings.agents_take()))
 
 
 def permission(doc, user=None, ptype=None):

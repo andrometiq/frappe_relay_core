@@ -993,11 +993,11 @@ Read one ticket: its linked messages, a page of its transcript, and what happene
 
 ### `tickets_update` (W)
 
-Change a ticket: set status or type, assign to a user, claim it from AI, close or reopen it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the emails of colleagues to notify as mentions. The customer never sees a comment.
+Change a ticket: set status or type, take it for the user, assign it to someone, claim it from AI, close or reopen it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the emails of colleagues to notify as mentions. The customer never sees a comment.
 
-- **Use when:** the user asks to move, hand over, take, close or reopen a ticket, or to leave a note on it.
+- **Use when:** the user asks to move, hand over, take, close or reopen a ticket, or to leave a note on it. take makes the user the owner of a ticket without one; claim only stops the AI in its chat.
 - **Do not use when:** you want to message the customer; use chat_send_text.
 - **Returns:** the updated ticket fields; for comment, all comments of the ticket.
-- **Common errors:** value is required for status (a status name), type (a ticket type name; an unknown one fails with the valid names), assign (a user email) and comment (text); mentions go with comment only; "Not permitted" when assigning without the manager role, or when a mentioned colleague cannot read the ticket.
+- **Common errors:** take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. value is required for status (a status name), type (a ticket type name; an unknown one fails with the valid names), assign (a user email) and comment (text); mentions go with comment only; "Not permitted" when assigning without the manager role (without it, take works on a ticket that has no owner, unless the managers switched that off), or when a mentioned colleague cannot read the ticket.
 - **Arguments:** `name`, `action`, `value`?, `mentions`?
 

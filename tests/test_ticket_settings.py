@@ -44,6 +44,23 @@ class TicketSettingsTests(unittest.TestCase):
         self.module.seed_defaults()
         self.assertEqual({call.args[0]['doctype'] for call in self.f.get_doc.call_args_list}, {'Relay Ticket Status'})
 
+    def test_everyone_takes_tickets_until_a_manager_switches_it_off(self):
+        self.f.db.get_single_value = Mock(return_value=None)
+        self.assertTrue(self.module.agents_take())
+        self.f.db.get_single_value.return_value = 1
+        self.assertFalse(self.module.agents_take())
+        self.f.db.set_single_value = Mock()
+        with self.assertRaises(PermissionError):
+            self.module.save_agents_take(1)
+        self.f.has_permission.return_value = True
+        self.module.read = Mock()
+        with self.assertRaises(ValueError):
+            self.module.save_agents_take('maybe')
+        self.f.db.set_single_value.assert_not_called()
+        for allowed, stored in ((0, 1), ('1', 0)):
+            self.module.save_agents_take(allowed)
+            self.f.db.set_single_value.assert_called_with('Relay Settings', 'ticket_owner_by_managers', stored)
+
     def test_reopen_days_default_to_three_and_only_a_manager_changes_them(self):
         self.f.db.get_single_value = Mock(return_value=None)
         self.assertEqual(self.module.reopen_days(), 3)

@@ -4,7 +4,7 @@ from relay_core.mcp_tools.send import EMAIL
 from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, ToolError, obj, tool
 
 TICKET = {'type': 'string', 'pattern': '^TKT-[0-9]+$', 'description': 'Ticket id, TKT-#####.'}
-ACTIONS = ('status', 'type', 'assign', 'claim', 'close', 'comment', 'reopen')
+ACTIONS = ('status', 'type', 'assign', 'claim', 'close', 'comment', 'reopen', 'take')
 RECENT = 30
 
 
@@ -81,15 +81,18 @@ def tickets_create(subject, messages, brief='', ticket_type=None, assigned_to=''
 @tool('tickets_update', WRITE, obj({'name': TICKET, 'action': {'type': 'string', 'enum': list(ACTIONS)}, 'value': CURSOR | {'maxLength': 4000},
                                     'mentions': {'type': 'array', 'items': EMAIL, 'maxItems': 10}},
                                    ('name', 'action')), {
-    'summary': 'Change a ticket: set status or type, assign to a user, claim it from AI, close or reopen it, or add an '
+    'summary': 'Change a ticket: set status or type, take it for the user, assign it to someone, claim it from AI, close or reopen it, or add an '
                'internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the '
                'emails of colleagues to notify as mentions. The customer never sees a comment.',
-    'use_when': 'the user asks to move, hand over, take, close or reopen a ticket, or to leave a note on it.',
+    'use_when': 'the user asks to move, hand over, take, close or reopen a ticket, or to leave a note on it. take makes the user the '
+                'owner of a ticket without one; claim only stops the AI in its chat.',
     'avoid_when': 'you want to message the customer; use chat_send_text.',
     'returns': 'the updated ticket fields; for comment, all comments of the ticket.',
-    'errors': 'value is required for status (a status name), type (a ticket type name; an unknown one fails with '
+    'errors': 'take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. '
+              'value is required for status (a status name), type (a ticket type name; an unknown one fails with '
               'the valid names), assign (a user email) and comment (text); '
-              'mentions go with comment only; "Not permitted" when assigning without the manager role, or when a mentioned '
+              'mentions go with comment only; "Not permitted" when assigning without the manager role (without it, take works on a ticket that has no owner, unless the '
+              'managers switched that off), or when a mentioned '
               'colleague cannot read the ticket.'})
 def tickets_update(name, action, value=None, mentions=None):
     from relay_core import ticket_tags, tickets
@@ -100,7 +103,7 @@ def tickets_update(name, action, value=None, mentions=None):
         raise ToolError('mentions go with the comment action')
     handlers = {'status': lambda: tickets.update_status(name, value), 'type': lambda: tickets.update_type(name, value),
                 'assign': lambda: tickets.assign(name, value or ''),
-                'claim': lambda: tickets.claim(name), 'close': lambda: tickets.close_and_release(name),
+                'take': lambda: tickets.take(name), 'claim': lambda: tickets.claim(name), 'close': lambda: tickets.close_and_release(name),
                 'reopen': lambda: tickets.update_status(name, status_of('Open')),
                 'comment': lambda: ticket_tags.add_comment(name, value, **({'mentions': mentions} if mentions else {}))}
     return handlers[action]()

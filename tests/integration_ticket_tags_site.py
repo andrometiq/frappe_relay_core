@@ -89,7 +89,7 @@ assert ticket in listed('tagged')
 print('PASS mention in a comment tags the user, notifies them and shows under tagged me')
 
 frappe.set_user(author)
-denied(lambda: tickets.assign(ticket, author))
+denied(lambda: tickets.assign(ticket, helper))
 frappe.set_user(manager)
 tickets.assign(ticket, author)
 frappe.db.commit()

@@ -63,6 +63,11 @@ def reopen_days():
     return int(frappe.db.get_single_value('Relay Settings', 'ticket_reopen_days') or DEFAULT_REOPEN_DAYS)
 
 
+def agents_take():
+    """Whether a person who is no manager may take a ticket without an owner. The setting is the exception, so it starts as yes."""
+    return not frappe.db.get_single_value('Relay Settings', 'ticket_owner_by_managers')
+
+
 def _rows(kind, manager):
     doctype = DOCTYPES[kind]
     fields = ['name', 'label', 'colour', 'sort_order'] + (['state'] if kind == 'status' else [])
@@ -83,6 +88,7 @@ def read():
     require_access('Relay Ticket', 'read')
     manager = bool(frappe.has_permission(DOCTYPES['status'], 'write'))
     return {'can_manage': manager, 'status_types': list(STATUS_TYPES), 'reopen_days': reopen_days(),
+            'agents_take': agents_take(),
             'statuses': _rows('status', manager), 'types': _rows('type', manager)}
 
 
@@ -125,6 +131,16 @@ def save_reopen_days(days):
     if str(days) not in REOPEN_DAYS:
         frappe.throw('Choose one of the offered numbers of days')
     frappe.db.set_single_value('Relay Settings', 'ticket_reopen_days', str(days))
+    return read()
+
+
+@frappe.whitelist(methods=['POST'])
+def save_agents_take(allowed):
+    """Let everyone take tickets without an owner, or managers only."""
+    _require_manager('status')
+    if str(allowed) not in ('0', '1'):
+        frappe.throw('Choose yes or no')
+    frappe.db.set_single_value('Relay Settings', 'ticket_owner_by_managers', 1 - int(allowed))
     return read()
 
 

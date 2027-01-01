@@ -36,6 +36,7 @@ class TicketTests(unittest.TestCase):
         self.module.readable_contact = Mock()
         self.contact_titles, self.module.contact_titles = self.module.contact_titles, Mock()
         self.group_tickets = self.module.group_tickets
+        self.can_take, self.module.can_take = self.module.can_take, Mock(return_value=False)
         self.module.ticket_settings = Mock()
         self.module.ticket_chat = Mock()
         self.module.ticket_chat.open_chats.return_value = {}
@@ -706,6 +707,67 @@ class StandaloneTicketTests(unittest.TestCase):
         self.assertEqual(self.doc.assigned_to, 'fallback@example.invalid')
         self.f.db.get_value = Mock(side_effect=lambda doctype, name, field: 0 if doctype == 'User' else 'North')
         self.assertIsNone(self.module.fallback_assignee(self.doc), 'A disabled handoff owner gets nothing')
+
+    def saved_ticket(self, owner=''):
+        """One stored ticket; each locked read gives a copy of what the last save wrote."""
+        self.f.set_user = Mock()
+        self.f.utils.get_fullname = lambda user: {'bala@example.invalid': 'Bala Kumaran'}.get(user, user)
+        stored = {**self.doc, 'name': 'TKT-00005', 'assigned_to': owner}
+
+        def get_doc(doctype, name, for_update=False):
+            self.assertTrue(for_update, 'The ticket is read under its row lock')
+            doc = Record(stored, check_permission=Mock(), has_permission=lambda ptype: True)
+            doc['get_doc_before_save'] = lambda: Record(stored)
+            doc['save'] = lambda: (self.module.validate_ticket(doc), stored.update(assigned_to=doc.assigned_to))
+            return doc
+        self.f.get_doc.side_effect = get_doc
+        self.module.read = lambda name: Record(stored)
+
+        def require_access(*args, manage=False, **kwargs):
+            if manage and not self.manager: raise PermissionError('Only communication managers')
+        self.manager = False
+        self.module.require_access = require_access
+        sys.modules['relay_core.permissions'].can_manage = lambda: self.manager
+        self.module.ticket_settings.agents_take.return_value = True
+        return stored
+
+    def test_of_two_people_who_take_a_ticket_the_first_gets_it_and_the_second_reads_who(self):
+        stored = self.saved_ticket()
+        self.f.session.user = 'bala@example.invalid'
+        self.assertEqual(self.module.take('TKT-00005').assigned_to, 'bala@example.invalid')
+        self.assertEqual(self.module.take('TKT-00005').assigned_to, 'bala@example.invalid', 'A repeated click changes nothing')
+        for user, manager in (('asha@example.invalid', False), ('boss@example.invalid', True)):
+            self.f.session.user, self.manager = user, manager
+            with self.subTest(user=user), self.assertRaisesRegex(ValueError, 'Bala Kumaran already has this ticket'):
+                self.module.take('TKT-00005')
+        self.assertEqual(stored['assigned_to'], 'bala@example.invalid')
+
+    def test_only_a_manager_moves_a_ticket_and_the_setting_keeps_taking_for_managers(self):
+        stored = self.saved_ticket(owner='bala@example.invalid')
+        self.f.session.user = 'asha@example.invalid'
+        with self.assertRaises(PermissionError): self.module.assign('TKT-00005', 'chitra@example.invalid')
+        with self.assertRaises(PermissionError): self.module.assign('TKT-00005', '')
+        with self.assertRaisesRegex(ValueError, 'already has this ticket'): self.module.assign('TKT-00005', 'asha@example.invalid')
+        stored['assigned_to'] = ''
+        with self.assertRaises(PermissionError): self.module.assign('TKT-00005', 'chitra@example.invalid')
+        self.module.ticket_settings.agents_take.return_value = False
+        with self.assertRaises(PermissionError): self.module.take('TKT-00005')
+        with self.assertRaises(PermissionError): self.module.assign('TKT-00005', 'asha@example.invalid')
+        self.assertEqual(stored['assigned_to'], '')
+        self.manager = True
+        self.assertEqual(self.module.take('TKT-00005').assigned_to, 'asha@example.invalid')
+        self.assertEqual(self.module.assign('TKT-00005', 'chitra@example.invalid').assigned_to, 'chitra@example.invalid')
+
+    def test_a_ticket_says_whether_the_user_may_take_it(self):
+        self.saved_ticket()
+        ticket = lambda owner='', write=True: Record(assigned_to=owner, has_permission=lambda ptype: write)
+        self.assertTrue(self.can_take(ticket()))
+        self.assertFalse(self.can_take(ticket('bala@example.invalid')))
+        self.assertFalse(self.can_take(ticket(write=False)), 'A reader takes no ticket')
+        self.module.ticket_settings.agents_take.return_value = False
+        self.assertFalse(self.can_take(ticket()))
+        self.manager = True
+        self.assertTrue(self.can_take(ticket()))
 
     def test_assignee_and_mentioned_people_read_it_outside_their_teams(self):
         self.doc.update(name='TKT-00003', assigned_to='owner@example.invalid', watchers=[Record(user='mentioned@example.invalid')])

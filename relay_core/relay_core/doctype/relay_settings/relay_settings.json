@@ -43,6 +43,7 @@
     "opt_in_keywords",
     "ticket_section",
     "ticket_reopen_days",
+    "ticket_owner_by_managers",
     "onboarding_section",
     "hub_origin",
     "enrolled_at",
@@ -303,6 +304,13 @@
       "fieldtype": "Select",
       "options": "\n0\n1\n3\n7\n14\n30",
       "description": "A customer who writes again within these days opens the closed ticket. Empty is 3 days; 0 never opens it."
+    },
+    {
+      "fieldname": "ticket_owner_by_managers",
+      "label": "Only managers give a ticket its owner",
+      "fieldtype": "Check",
+      "default": "0",
+      "description": "Off: everyone who works a ticket without an owner may take it. Moving a ticket that has an owner is always for managers."
     },
     {
       "fieldname": "onboarding_section",
