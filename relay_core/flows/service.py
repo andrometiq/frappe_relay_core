@@ -456,7 +456,8 @@ def create_event(doc):
     event=frappe.get_doc({'doctype':'Relay Flow Event','message':doc.name,'message_hash':message_hash(doc),
                           'conversation_key':route(doc),'status':'Pending'})
     internal_save(event,new=True)
-    frappe.enqueue('relay_core.flows.service.process',name=event.name,queue=QUEUE,enqueue_after_commit=True)
+    # Ahead of the answers to a campaign; process keeps the order of one person's messages.
+    frappe.enqueue('relay_core.flows.service.process',name=event.name,queue=QUEUE,enqueue_after_commit=True,at_front=True)
 
 
 @frappe.whitelist(methods=['POST'])

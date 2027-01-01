@@ -44,7 +44,8 @@ def after_message_commit(handler):
             return
         if not doc.flags.get('relay_deferred_message_hooks'):
             doc.flags.relay_deferred_message_hooks = True
-            frappe.db.after_commit.add(wake)
+            # Ahead of the answers to a campaign that wait on this queue.
+            frappe.db.after_commit.add(lambda: wake(at_front=True))
     return on_message
 
 
@@ -72,7 +73,7 @@ class Drain:
             return 0
         """, 1, self.signal_key, token)
 
-    def wake(self):
+    def wake(self, at_front=False):
         """Publish the reservation and RQ job in one Redis transaction."""
         try:
             queue = get_queue(self.queue)
@@ -98,7 +99,7 @@ class Drain:
                             kwargs=dict(site=frappe.local.site, user=frappe.session.user,
                                 method=self.method, event=None, job_name=self.method, is_async=True,
                                 kwargs=dict(self.kwargs, token=token)),
-                            timeout=120, job_id=create_job_id(f'{self.job}:{token}'),
+                            timeout=120, job_id=create_job_id(f'{self.job}:{token}'), at_front=at_front,
                             failure_ttl=frappe.conf.get('rq_job_failure_ttl') or RQ_JOB_FAILURE_TTL,
                             result_ttl=frappe.conf.get('rq_results_ttl') or RQ_RESULTS_TTL,
                             on_failure=Callback(truncate_failed_registry), pipeline=pipe)
@@ -141,8 +142,8 @@ AUTOMATION = Drain(QUEUE, 'relay_core.automation.queue.drain', signal='relay-mes
                    job='relay-message-automation-drain', lock='relay-hooks')
 
 
-def wake():
-    return AUTOMATION.wake()
+def wake(at_front=False):
+    return AUTOMATION.wake(at_front)
 
 
 def recover():

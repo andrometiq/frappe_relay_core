@@ -26,9 +26,9 @@ class AutomationQueueTests(unittest.TestCase):
             for handler in (translation, flow, automation, email):
                 handler(doc, 'after_insert')
             wake.assert_not_called()
-            self.assertEqual(callbacks, [wake])
+            self.assertEqual(len(callbacks), 1)
             callbacks[0]()
-            wake.assert_called_once_with()
+            wake.assert_called_once_with(at_front=True)  # Ahead of the answers to a campaign.
 
     def test_rollback_and_outgoing_or_imported_messages_do_no_automation_work(self):
         handler = Mock(__module__='local', __name__='handler')
@@ -69,6 +69,23 @@ class AutomationQueueTests(unittest.TestCase):
         self.assertIs(rq.enqueue_call.call_args.kwargs['pipeline'], pipe)
         pipe.execute.assert_called_once()
         self.assertEqual(pipe.set.call_args.kwargs, {'ex': queue.WAKE_TTL})
+        self.assertFalse(rq.enqueue_call.call_args.kwargs['at_front'])
+
+    def test_a_new_message_and_its_chat_flow_go_ahead_of_answers_to_a_campaign(self):
+        from relay_core.flows import service
+        rq = MagicMock()
+        pipe = rq.connection.pipeline.return_value.__enter__.return_value
+        pipe.get.return_value = None
+        with patch.object(queue, 'frappe', Mock(conf={})), patch.object(queue, 'get_queue', return_value=rq), \
+                patch.object(queue, 'create_job_id', side_effect=lambda value: value):
+            queue.wake(at_front=True)
+        self.assertTrue(rq.enqueue_call.call_args.kwargs['at_front'])
+        fake = Mock(); fake.db.exists.return_value = None; fake.get_doc.return_value = _dict(name='event')
+        with patch.object(service, 'frappe', fake), patch.object(service, 'internal_save'), \
+                patch.object(service, 'message_hash', return_value='hash'), patch.object(service, 'route', return_value='chat'):
+            service.create_event(_dict(name='message'))
+        self.assertTrue(fake.enqueue.call_args.kwargs['at_front'])
+        self.assertTrue(fake.enqueue.call_args.kwargs['enqueue_after_commit'])
 
     def test_stale_signal_replaced_when_job_is_missing_or_not_live(self):
         for status in (None, 'finished', 'failed', 'stopped', 'canceled'):
@@ -202,7 +219,7 @@ class AutomationQueueTests(unittest.TestCase):
         with patch.object(queue, 'frappe', fake), patch.object(queue, 'wake') as wake:
             self.assertEqual(queue.drain(), 0)
         self.assertEqual(fake.db.sql.call_count, 1)
-        wake.assert_called_once()
+        wake.assert_called_once_with()  # At the end: in front, this worker would only spin until the owner is done.
         fake.get_all.assert_not_called()
 
     def test_concurrent_drain_cannot_run_hooks(self):
