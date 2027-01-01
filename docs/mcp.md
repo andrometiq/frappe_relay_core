@@ -747,7 +747,7 @@ Play a flow with a made-up customer. Nothing is sent, saved or called.
 
 - **Use when:** you want to see every message, reminder and result before publishing; try each button, silence and a wrong answer.
 - **Do not use when:** you only want the rules checked; use flows_validate. Pass template, the campaign template you plan to send, to see its text as the first message.
-- **Returns:** {lines: [{from: flow|person|time|note, text, after: seconds from the start, buttons?, template?, reminder?}], status, outcome, step, next_in: seconds until the next reminder or limit, answers, times: for each waiting step when each reminder goes out and when it ends, counted from sending or from its question}.
+- **Returns:** {lines: [{from: flow|person|time|note, text, after: seconds from the start, buttons?, template?, reminder?}], status, outcome, step, next_in: seconds until the next reminder or limit, answers, times: for each waiting step when each reminder goes out and when it ends, counted from sending or from its question, hint?: why a template text is missing}.
 - **Common errors:** the step that does not fit, in plain words; "Pass the name of a saved flow or its nodes".
 - **Arguments:** `name`?, `nodes`?, `settings`?, `moves`?, `row`?, `channel`?, `template`?
 
