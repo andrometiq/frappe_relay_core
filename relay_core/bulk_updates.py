@@ -179,7 +179,11 @@ def refresh(name):
     frappe.db.commit()  # A fresh snapshot: count what committed during the wait.
     progress = recount(name)
     from relay_core.flows.campaign_runs import sync
-    sync(name)
+    try:
+        sync(name)
+    except frappe.QueryDeadlockError:  # It met an answer being written: the next refresh does it again.
+        frappe.db.rollback()
+        mark(name)
     publish(name, progress)
     frappe.cache.set_value(PUBLISHED + name, time.time(), expires_in_sec=60)
 

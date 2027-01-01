@@ -290,6 +290,17 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((publish.call_count, recount.call_count), (2, 2))
         self.assertTrue(db.commit.called)  # The count after the wait reads a fresh snapshot.
 
+    def test_a_refresh_that_meets_an_answer_still_publishes_and_runs_again(self):
+        fake = SimpleNamespace(cache=FakeCache(), db=Mock(), utils=frappe.utils, enqueue=Mock(), QueryDeadlockError=frappe.QueryDeadlockError)
+        with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'recount', return_value={'status': 'Running'}), \
+                patch.object(bulk_updates, 'publish') as publish, patch.object(bulk_updates.time, 'sleep'), \
+                patch('relay_core.flows.campaign_runs.sync', side_effect=[frappe.QueryDeadlockError('1020'), None]):
+            bulk_updates.refresh('Winter launch')
+            fake.db.rollback.assert_called_once_with()
+            self.assertEqual((publish.call_count, fake.enqueue.call_count), (1, 1))
+            bulk_updates.refresh('Winter launch')
+            self.assertEqual((publish.call_count, fake.enqueue.call_count), (2, 1))
+
     def test_recount_locks_the_campaign_row_in_a_new_transaction_before_it_counts(self):
         """A manager's save between the count and the write made recount fail with MariaDB error 1020."""
         order = []
