@@ -25,6 +25,7 @@ import { dayDividers, groupStarts, isMine, quoteIndex, timeOf } from "./threadIn
 import { groupSends } from "../../services/sendGroups";
 import { notesInThread } from "../../services/threadNotes";
 import NoteFiles from "./NoteFiles.vue";
+import TicketText from "../tickets/TicketText.vue";
 import { selectMessages, selectableMessage } from '../../services/messageSelection'
 const selecting = ref(false), selectedMessages = ref([]), selectionAnchor = ref('')
 const selection = computed(() => selectedMessages.value.map(message => message.name))
@@ -367,7 +368,7 @@ function actions(message) {
       <article v-if="message.note" class="note-bubble" aria-label="Internal note">
         <header><FeatherIcon name="lock" :size="13" /><span>{{ message.note.ai_instruction ? 'Reply with AI' : 'Internal note' }}</span><strong>{{ message.note.author_name }}</strong>
           <time :title="timeTitle(message)" :datetime="timeOf(message)?.toISOString()">{{ timeLabel(message) }}</time></header>
-        <p>{{ message.note.body }}</p>
+        <p><TicketText :text="message.note.body" /></p>
         <NoteFiles :files="message.note.files" />
         <small>Only your team sees this</small>
       </article>

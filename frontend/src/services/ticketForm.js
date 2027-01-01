@@ -29,11 +29,13 @@ export function businessTypeOptions(rows) {
 }
 
 // Where the mention list opens: below the text area, or above it when the space below is too small.
-export function mentionListPlacement(rect, viewportHeight, listHeight = 220) {
+export function mentionListPlacement(rect, viewportHeight, listHeight = 220, viewportWidth = 0) {
   const below = viewportHeight - rect.bottom - 12, above = rect.top - 12
   const up = below < Math.min(listHeight, 160) && above > below
   const space = Math.max(up ? above : below, 120)
-  return { left: rect.left + 'px', width: rect.width + 'px', maxHeight: Math.min(listHeight, space) + 'px',
+  // A narrow field, as beside a button on a phone, still gets a list that shows a title.
+  const width = Math.max(rect.width, Math.min(340, viewportWidth - rect.left - 12))
+  return { left: rect.left + 'px', width: width + 'px', maxHeight: Math.min(listHeight, space) + 'px',
     ...(up ? { bottom: viewportHeight - rect.top + 4 + 'px' } : { top: rect.bottom + 4 + 'px' }) }
 }
 
@@ -62,6 +64,17 @@ export function mentionQuery(text, caret) {
 // Replace the typed "@name" with the picked colleague's "@Label ".
 export function insertMention(text, start, caret, label) {
   return text.slice(0, start) + '@' + label + ' ' + text.slice(caret)
+}
+
+// The "#ticket" being typed just before the caret, or null: a part of the number or one word of the title.
+export function ticketQuery(text, caret) {
+  const match = /(^|[\s(])#([^\s#@]{0,40})$/.exec(text.slice(0, caret))
+  return match ? { start: caret - match[2].length - 1, query: match[2] } : null
+}
+
+// Replace the typed "#ticket" with the picked ticket's number, which every note shows as a link.
+export function insertTicket(text, start, caret, name) {
+  return text.slice(0, start) + name + ' ' + text.slice(caret)
 }
 
 // The picked colleagues whose "@Label" is still in the text.

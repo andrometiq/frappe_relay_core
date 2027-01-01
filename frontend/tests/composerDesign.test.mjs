@@ -27,7 +27,7 @@ function fixture(t, { provider = 'WhatsApp', window = {open:true,remaining_secon
   if (legacyDraft) storage.set('relay-draft-' + sha256Hex(compositionScope(source.value, 'local-composer-test')), JSON.stringify(legacyDraft))
   const sends = [], events = [], props = reactive({mode:'reply',offText:off})
   let response = window, focused = 0
-  const base = { computed, reactive, ref, watch, nextTick, onBeforeUnmount:fn=>cleanups.push(fn), onMounted:()=>{}, useStoredDraft, defineAsyncComponent:()=>({}),
+  const base = { computed, reactive, ref, watch, nextTick, onBeforeUnmount:fn=>cleanups.push(fn), onMounted:()=>{}, useStoredDraft, useNoteTickets:()=>async()=>[], defineAsyncComponent:()=>({}),
     defineProps:()=>props, defineEmits:()=>(...args)=>events.push(args), useMobileLayout:()=>ref(false), useRealtimeRefresh:()=>{},
     coreApi:async method => { if(method==='messaging.reply_window') {if(response instanceof Error) throw response; return response} return {} },
     useWhatsAppIdentity:()=>({identity:ref(null),load:()=>{}}), channelCan, channelOffText:provider=>`${provider} is switched off`,

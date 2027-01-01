@@ -2,6 +2,8 @@
 import { computed, ref, nextTick, onMounted, watch } from "vue";
 import { Button } from "@relay/ui";
 import RemoteLinkField from "../fields/RemoteLinkField.vue";
+import MentionText from "../tickets/MentionText.vue";
+import { useNoteTickets } from "../../composables/useNoteTickets";
 import { businessScope } from "../../services/businessScope.js";
 import { coreApi } from "../../services/coreApi";
 import { stableSubmission } from "../../services/submission";
@@ -19,6 +21,7 @@ const emit = defineEmits(["added", "clear-messages", "clear-reply", "busy"]);
 const body = ref(""), busy = ref(false), error = ref(""), optionsOpen = ref(false);
 const assignedTo = ref(""), mentions = ref([]), input = ref(null);
 watch(busy, value => emit("busy", value));
+const searchTickets = useNoteTickets(() => ({ contact: props.contact }));
 const colleagueField = computed(() => ({ method: "collaboration.colleagues", params: { contact: props.contact }, readOnly: busy.value }));
 const optionCount = computed(() => mentions.value.length + (assignedTo.value ? 1 : 0));
 useStoredDraft(() => props.contact ? JSON.stringify(["note", document.getElementById("app")?.dataset.user, props.contact]) : "",
@@ -26,7 +29,7 @@ useStoredDraft(() => props.contact ? JSON.stringify(["note", document.getElement
     body.value = typeof saved === 'string' ? saved : saved.body || '';
     mentions.value = saved.mentions || []; assignedTo.value = saved.assignedTo || '';
   });
-onMounted(() => nextTick(() => { resize(); input.value?.focus(); }));
+onMounted(() => nextTick(() => { resize(); input.value?.area?.focus(); }));
 watch(body, () => nextTick(resize));
 
 function selectMentions(values) {
@@ -64,12 +67,12 @@ async function submit() {
   }
 }
 function keydown(event) {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
   event.preventDefault();
   if (!event.repeat) submit();
 }
 function resize() {
-  const node = input.value;
+  const node = input.value?.area;
   if (!node) return;
   node.style.height = "auto";
   node.style.height = Math.min(node.scrollHeight, 130) + "px";
@@ -92,8 +95,8 @@ function resize() {
     <p v-if="busy" role="status">Adding note…</p>
     <div class="note-input">
       <Button icon="at-sign" variant="ghost" aria-label="Mention or assign a colleague" title="Mention or assign a colleague" :aria-expanded="optionsOpen" :disabled="busy" @click="optionsOpen = !optionsOpen" />
-      <textarea ref="input" v-model="body" aria-label="Internal note" placeholder="Write an internal note…"
-        rows="1" maxlength="4000" :readonly="busy" @keydown="keydown" @input="resize" />
+      <MentionText id="chat-note" ref="input" v-model="body" label="Internal note" placeholder="Write an internal note… # names a ticket" :rows="1" :mentions="false" :tickets="searchTickets"
+        :readonly="busy" @keydown="keydown" />
       <Button class="note-add" icon-left="lock" label="Add note" variant="solid" :loading="busy" :disabled="!body.trim() || body.length > 4000"
         :title="body.trim() ? 'Add note · Enter' : 'Type a note first'" @click="submit" />
     </div>
@@ -106,15 +109,16 @@ function resize() {
 .note-context span { flex:1; }
 .note-options { flex-direction:column; align-items:stretch; }
 .note-input { display:flex; align-items:flex-end; gap:8px; padding:6px; border:1px solid var(--relay-note-ink); border-radius:10px; background:var(--relay-layer); color:var(--relay-note-ink); }
-.note-input textarea { flex:1; min-width:0; min-height:44px; max-height:130px; padding:10px 4px; border:0; border-radius:6px; background:none; color:var(--relay-ink); font:inherit; font-size:14px; line-height:24px; resize:none; }
-.note-input textarea::placeholder { color:var(--relay-ink-3); opacity:1; }
+.note-input > :deep(.mention-text) { flex:1; min-width:0; }
+.note-input :deep(textarea) { display:block; width:100%; min-height:44px; max-height:130px; padding:10px 4px; border:0; border-radius:6px; background:none; color:var(--relay-ink); font:inherit; font-size:14px; line-height:24px; resize:none; }
+.note-input :deep(textarea::placeholder) { color:var(--relay-ink-3); opacity:1; }
 .note-error { font-size:13px; color:var(--relay-red); }
 .note-summary { font-size:12px; overflow-wrap:anywhere; }
 .note-add.relay-button, .note-add.relay-button:hover:not(:disabled) { flex:none; background:var(--relay-note-ink); border-color:var(--relay-note-ink); color:var(--relay-note-on-solid); }
 .note-add.relay-button:disabled { opacity:.55; }
 @media (max-width:768px) {
   .note-input { padding:5px; }
-  .note-input textarea { font-size:16px; }
+  .note-input :deep(textarea) { font-size:16px; }
   .note-add :deep(svg) { display:none; }
   .note-add.relay-button { padding:0 10px; font-size:12px; }
 }

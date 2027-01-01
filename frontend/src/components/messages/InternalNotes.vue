@@ -6,6 +6,7 @@ import { useRealtimeRefresh } from "../../composables/useRealtimeRefresh";
 import ChatPanel from "./ChatPanel.vue";
 import UserAvatar from "../UserAvatar.vue";
 import NoteFiles from "./NoteFiles.vue";
+import TicketText from "../tickets/TicketText.vue";
 import { coreApi } from "../../services/coreApi";
 import { dateTime } from "../relativeTime";
 // The list of notes for one chat. New notes and replies are written in the composer's Internal note mode.
@@ -131,7 +132,7 @@ const moreSentinel = useLoadMore({ loading: busy, hasMore: more, root: notesView
             <Button type="submit" label="Save note" variant="solid" :loading="busy" :disabled="!draft.trim()" :title="draft.trim() ? undefined : 'Type a note first'" />
           </div>
         </form>
-        <p v-else>{{ row.deleted ? "Note removed" : row.body }}</p>
+        <p v-else><template v-if="row.deleted">Note removed</template><TicketText v-else :text="row.body" /></p>
         <NoteFiles v-if="editing !== row.name" :files="row.files" />
         <div v-if="!row.deleted && editing !== row.name" class="note-controls">
           <Button

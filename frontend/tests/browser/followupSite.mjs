@@ -32,7 +32,7 @@ try {
     await page.getByRole('button',{name:'Conversation actions',exact:true}).waitFor()
     assert.equal(await page.locator('script').filter({hasText:'alert(1)'}).count(),0)
     await action('Internal notes')
-    await page.getByRole('textbox',{name:'Internal note',exact:true}).fill('Sim UI quantity 30 total 1500')
+    await page.getByRole('combobox',{name:'Internal note',exact:true}).fill('Sim UI quantity 30 total 1500')
     let sent=waitWrite('collaboration.add')
     await page.getByRole('button',{name:'Add internal note',exact:true}).click()
     await checkWrite(sent)
