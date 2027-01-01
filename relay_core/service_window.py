@@ -28,6 +28,16 @@ def status(contact, channel, endpoint=None):
             'remaining_seconds':remaining}
 
 
+def accepts_text(source, channel) -> bool:
+    """Whether the channel takes a free text to this person now: they wrote, and its reply window, if it has one, is open."""
+    from relay_core.channels import channel as channel_type
+    if not source:
+        return False
+    if not channel_type(channel.channel).features['reply_window_hours']:
+        return True
+    return status(source.relay_contact,channel.name,source.sender_endpoint)['open']
+
+
 def open_numbers(channel, numbers):
     """Numbers among these with an open reply window on the channel, by the same rule as status."""
     if not numbers:

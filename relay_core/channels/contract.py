@@ -6,6 +6,7 @@ FEATURES = (
     'read_receipts', 'group_receipts',
     'templates', 'reply_window_hours', 'bulk_campaigns', 'forms', 'voice_calls',
     'groups', 'topics', 'email_threading', 'ai_automation', 'saved_replies', 'polls',
+    'choice_buttons', 'campaign_flows',
 )
 ANY_FILE = '*/*'
 MEGABYTE = 1024 * 1024
