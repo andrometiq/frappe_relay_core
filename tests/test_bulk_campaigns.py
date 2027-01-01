@@ -270,6 +270,7 @@ class ApplyTests(unittest.TestCase):
         fake = SimpleNamespace(cache=cache, db=db, utils=frappe.utils, enqueue=Mock())
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'recount', return_value={}) as recount, \
                 patch.object(bulk_updates, 'publish') as publish, patch.object(bulk_updates.time, 'sleep') as sleep, \
+                patch('relay_core.flows.campaign_runs.sync'), \
                 patch.object(bulk_updates.time, 'time', return_value=100.0):
             bulk_updates.changed('Winter launch')
             fake.enqueue.assert_not_called()  # Nothing before commit: a rollback leaves no mark.

@@ -37,7 +37,11 @@
     "delivered_count",
     "read_count",
     "failed_count",
-    "replied_count"
+    "replied_count",
+    "flow",
+    "flow_version",
+    "flow_state",
+    "flow_paused_at"
   ],
   "fields": [
     {
@@ -249,6 +253,29 @@
       "fieldtype": "Int",
       "read_only": 1,
       "default": "0"
+    },
+    {
+      "fieldname": "flow",
+      "fieldtype": "Link",
+      "label": "Message flow",
+      "options": "Relay Flow"
+    },
+    {
+      "fieldname": "flow_version",
+      "fieldtype": "Link",
+      "label": "Flow version",
+      "options": "Relay Flow Version"
+    },
+    {
+      "fieldname": "flow_state",
+      "fieldtype": "Select",
+      "label": "Flow state",
+      "options": "\nOpen\nPaused\nClosed\nFinished"
+    },
+    {
+      "fieldname": "flow_paused_at",
+      "fieldtype": "Datetime",
+      "label": "Flow paused at"
     }
   ],
   "permissions": [
@@ -278,5 +305,5 @@
   ],
   "track_changes": 1,
   "title_field": "title",
-  "modified": "2026-11-25 12:00:00.000000"
+  "modified": "2027-01-02 12:00:00.000000"
 }

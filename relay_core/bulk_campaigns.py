@@ -12,7 +12,7 @@ import frappe
 from relay_core.business_access import document_name
 from frappe.exceptions import DoesNotExistError, PermissionError, ValidationError
 from redis.exceptions import LockError
-from relay_core import bulk_sheet, campaign_polls, service_window, whatsapp, locks
+from relay_core import bulk_sheet, campaign_flow_report, campaign_flows, campaign_polls, service_window, whatsapp, locks
 from relay_core.automation.contracts import canonical
 from relay_core.automation.service import internal_save
 from relay_core.hub_channels import hub_arguments
@@ -222,9 +222,10 @@ def template_snapshot(template):
 
 
 @frappe.whitelist(methods=['POST'])
-def create(title, template_name=None, language=None, channel=None, reply_window_hours=72, message=None, poll=0):
+def create(title, template_name=None, language=None, channel=None, reply_window_hours=72, message=None, poll=0, flow=0):
     """A Draft campaign that sends an approved template, or with message a text or media message. A poll campaign
-    sends a template with quick reply buttons and asks its poll when a person taps the opt-in button."""
+    sends a template with quick reply buttons and asks its poll when a person taps the opt-in button. A flow campaign
+    continues with the steps of a message flow."""
     require_access('Relay Campaign', 'write')
     title = (title or '').strip() if isinstance(title, str) else ''
     if not 3 <= len(title) <= 100 or any(c in title for c in '/\\%#?<>'):
@@ -250,6 +251,12 @@ def create(title, template_name=None, language=None, channel=None, reply_window_
         if message or not campaign_polls.template_buttons(snapshot):
             frappe.throw('A poll campaign needs a template with a quick reply button')
         snapshot['poll'] = {}
+    if frappe.utils.cint(flow):
+        from relay_core import features
+        features.require('flows')
+        if 'poll' in snapshot or message or not campaign_polls.template_buttons(snapshot):
+            frappe.throw('A message flow campaign needs a template with a quick reply button')
+        snapshot['flow'] = {}
     doc = frappe.get_doc(dict(doctype='Relay Campaign', title=title, channel=target, operation=operation,
         template_name=template_name, language=language, arguments=canonical(snapshot),
         status='Draft', account=connection_value('relay_hub_account'), country=channel_region(target),
@@ -410,12 +417,14 @@ def parsed(value):
 
 @frappe.whitelist(methods=['POST'])
 def create_with_rows(title, rows, message=None, template_name=None, language=None, mapping=None, start=0,
-                     channel=None, reply_window_hours=72):
+                     channel=None, reply_window_hours=72, flow=None, buttons=None):
     """A campaign whose recipients are JSON objects of column -> value; start=1 starts sending at once.
-    Without a mapping, columns are matched by name as for a sheet."""
+    Without a mapping, columns are matched by name as for a sheet. flow and buttons make it a message flow campaign."""
     require_access('Relay Campaign', 'write')
     numbered = given_rows(rows)
-    name = create(title, template_name, language, channel, reply_window_hours, message)['name']
+    name = create(title, template_name, language, channel, reply_window_hours, message, flow=int(bool(flow)))['name']
+    if flow:
+        campaign_flows.configure(name, flow, parsed(buttons) or {})
     doc = frappe.get_doc('Relay Campaign', name)
     header = list(dict.fromkeys(column for _, row in numbered for column in row))
     fields = json.loads(doc.arguments)['fields']
@@ -707,6 +716,7 @@ def read(name, after=None, status=None):
             'validated': snapshot.get('validated', bool(doc.column_map) and not doc.last_error),
             'phases': snapshot.get('phases', []), 'file_issues': snapshot.get('file_issues', []),
             'poll': campaign_polls.summary(name, snapshot) if 'poll' in snapshot else None,
+            'flow': campaign_flow_report.summary(doc, snapshot) if campaign_flows.is_flow(snapshot) else None,
             'contact_counts': contact_counts(name) if doc.source_file else None,
             'recipients': rows[:50], 'next': rows[49].sheet_row if len(rows) > 50 else None}
 
@@ -757,6 +767,7 @@ def control(name, action, scheduled_at=None):
         if target in ('Scheduled', 'Draft'):
             doc.scheduled_at = scheduled_at if target == 'Scheduled' else None
         doc.status, doc.last_error = target, ''
+        campaign_flows.on_control(doc, action)
         phase(doc, target)
         internal_save(doc)
     if target in ('Running', 'Cancelling'):
@@ -812,6 +823,7 @@ def check_ready(doc):
         if doc.operation == 'templates.send':
             step = 'template'
             approved_template(hub, doc.template_name, doc.language, doc.channel)
+            campaign_flows.check_start(doc)
         step = 'media upload'
         return media_upload(hub, doc)
     except ValidationError as exc:
@@ -840,6 +852,8 @@ def check_validation(doc):
         frappe.throw('Validate recipients before sending')
     if not campaign_polls.is_ready(snapshot):
         frappe.throw('Set up the poll question and buttons before sending')
+    if not campaign_flows.is_ready(snapshot):
+        frappe.throw('Choose the message flow and what each button does before sending')
     if doc.status == 'Draft' and doc.last_error:
         frappe.throw('The last import failed. Fix the file and import the recipients again')
     if doc.status == 'Draft' and not frappe.db.exists(RECIPIENT, {'campaign': doc.name, 'status': 'Pending'}):

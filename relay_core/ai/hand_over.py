@@ -65,8 +65,9 @@ def agent_skill(doc):
     from relay_core.automation.provenance import context_of
     from relay_core.email_preferences import automatic_allowed
     from relay_core.opt_out import is_keyword
+    from relay_core.campaign_flows import claims as flow_campaign_claims
     from relay_core.campaign_polls import claims as poll_claims
-    if is_keyword(doc) or is_group(doc) or poll_claims(doc) or not automatic_allowed(context_of(doc)):
+    if is_keyword(doc) or is_group(doc) or poll_claims(doc) or flow_campaign_claims(doc) or not automatic_allowed(context_of(doc)):
         return None
     skill = live_agent_skill(doc)
     if not skill or is_taken_over(doc.relay_contact, doc):

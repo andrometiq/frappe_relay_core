@@ -231,9 +231,10 @@ def held_without_episode(contact, message):
 def create_run(doc):
     """The sole admission transaction for automatic inbound handlers and APIs."""
     from relay_core.opt_out import is_keyword
+    from relay_core.campaign_flows import claims as flow_campaign_claims
     from relay_core.campaign_polls import claims as poll_claims
-    if doc.get('legacy_source') or doc.direction != 'Incoming' or is_keyword(doc) or poll_claims(doc):
-        return {'status': 'Ignored'}  # A consent keyword gets no automatic reply; a poll tap gets only the poll's.
+    if doc.get('legacy_source') or doc.direction != 'Incoming' or is_keyword(doc) or poll_claims(doc) or flow_campaign_claims(doc):
+        return {'status': 'Ignored'}  # A consent keyword gets no automatic reply; a campaign's answer gets only the campaign's.
     from relay_core import features
     if not features.is_automation_allowed(doc.relay_contact):
         return {'status': 'Disabled'}

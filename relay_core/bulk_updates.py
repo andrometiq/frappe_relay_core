@@ -176,7 +176,10 @@ def refresh(name):
         time.sleep(delay)
     frappe.cache.srem(DIRTY, name)  # Before the snapshot: a later change marks again and gets its own refresh.
     frappe.db.commit()  # A fresh snapshot: count what committed during the wait.
-    publish(name, recount(name))
+    progress = recount(name)
+    from relay_core.flows.campaign_runs import sync
+    sync(name)
+    publish(name, progress)
     frappe.cache.set_value(PUBLISHED + name, time.time(), expires_in_sec=60)
 
 
