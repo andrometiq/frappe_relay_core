@@ -14,7 +14,7 @@ from relay_core.realtime import one_incoming_change
 DRAINS = {queue: Drain(queue, 'relay_core.automation.projection.drain', signal=f'relay-projection-wake:{queue}',
                        job=f'relay-projection-drain-{queue}', lock=f'relay-projection-{queue}', kwargs={'queue': queue})
           for queue in ('short', 'long')}
-STATUS_EVENT_KEYS = ('statuses:%', 'channel-statuses:%', 'bulk-updates:%', '%:updates')  # Set by relay_core.inbound.
+STATUS_EVENT_KEYS = ('statuses:%', 'channel-statuses:%', '%:updates')  # Set by relay_core.inbound.
 CURSOR = 'relay-projection-cursor:'  # Last event a drain tried; only recover() rescans older failures.
 
 
@@ -377,8 +377,10 @@ def recover():
 
 
 def projection_queue(payload):
+    """short for messages, and for the few campaign batches in their order with them: a batch names the sent message that
+    the next tap answers. Behind thousands of single status rows the tap would find no message."""
     try:
         payload = json.loads(payload) if isinstance(payload, str) else payload
-        return 'short' if extract_messages(payload) else 'long'
+        return 'short' if 'bulk_updates' in payload or extract_messages(payload) else 'long'
     except (ValueError, TypeError, AttributeError):
         return 'long'

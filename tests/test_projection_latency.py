@@ -152,6 +152,18 @@ class ProjectionLatencyTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in project.call_args_list], ['old', 'newer'])
         self.assertEqual(fake.get_all.call_args.kwargs['filters'], {'projection_status': 'Uncategorized'})
 
+    def test_a_campaign_batch_keeps_its_order_with_the_taps_that_answer_it(self):
+        batch = json.dumps({'bulk_updates': [{'key': 'a', 'message_id': 'wamid.one'}]})
+        status = json.dumps({'entry': [{'changes': [{'field': 'messages', 'value': {'statuses': [{'id': 'wamid.one'}]}}]}]})
+        self.assertEqual([projection.projection_queue(payload) for payload in (batch, json.dumps(text_payload()), status)],
+                         ['short', 'short', 'long'])
+        rows = [_dict(name='1', payload=batch), _dict(name='2', payload=json.dumps(text_payload()))]
+        with patch.object(projection, 'frappe', Mock(get_all=Mock(return_value=rows))) as fake:
+            self.assertEqual(projection.pending('short', ''), (['1', '2'], '2'))
+        skipped = [row[2] for row in fake.get_all.call_args.kwargs['filters'] if row[1] == 'not like']
+        self.assertIn('statuses:%', skipped)
+        self.assertNotIn('bulk-updates:%', skipped)
+
     def test_burst_of_callbacks_wakes_one_drain_per_queue_after_commit(self):
         callbacks = []
         fake = SimpleNamespace(db=SimpleNamespace(after_commit=SimpleNamespace(add=callbacks.append)))
