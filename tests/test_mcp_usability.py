@@ -30,6 +30,14 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(self.accepted('inbox_list', after={'after': CON}), {'after': CON})
         self.assertEqual(self.accepted('tickets_create', subject='Late', messages=f'["{message(1)}"]')['messages'], [message(1)])
 
+    def test_a_phone_number_may_be_written_with_spaces(self):
+        value = self.accepted('chat_send_template', channel='CH-1', number='+91 98000-00001', template='hello', language='en', request_key=KEY)
+        self.assertEqual(value['number'], '+919800000001')
+
+    def test_a_wrong_format_says_which_one_is_right(self):
+        schema = registry.TOOLS['chat_send_template'].schema
+        self.assertIn('country code', check(schema, {'channel': 'CH-1', 'number': 'Asha', 'template': 'hello', 'language': 'en', 'request_key': KEY}))
+
     def test_template_params_are_taken_as_an_object_or_a_list(self):
         for params in ({'1': 'Asha'}, ['Asha', '12 May']):
             self.accepted('chat_send_template', channel='CH-1', number='919800000001', template='hello', language='en', params=params,
@@ -82,16 +90,16 @@ class ChannelRuleTests(unittest.TestCase):
 
 
 class ReplyToTests(unittest.TestCase):
-    ITEMS = [{'name': message(3), 'direction': 'Incoming', 'channel': 'CH-1', 'sender_endpoint': '919800000001'},
-             {'name': message(4), 'direction': 'Outgoing', 'channel': 'CH-1'}]
+    INCOMING = {'name': message(3), 'channel': 'CH-1', 'sender_endpoint': '919800000001'}
+    ITEMS = [{'name': message(3), 'direction': 'Incoming'}, {'name': message(4), 'direction': 'Outgoing', 'channel': 'CH-1'}]
 
     def test_it_answers_the_last_customer_message_after_the_newest_one(self):
-        reply = inbox.reply_to(self.ITEMS, message(3), 'WhatsApp', {'open': True}, False)
+        reply = inbox.reply_to(self.ITEMS, self.INCOMING, 'WhatsApp', {'open': True}, False)
         self.assertEqual((reply['message'], reply['after_message'], reply['channel']), (message(3), message(4), 'CH-1'))
         self.assertIn('chat_send_text', reply['send_with'])
 
     def test_a_chat_taken_over_by_staff_offers_no_send(self):
-        self.assertEqual(inbox.reply_to(self.ITEMS, message(3), 'WhatsApp', {'open': True}, True)['send_with'], [])
+        self.assertEqual(inbox.reply_to(self.ITEMS, self.INCOMING, 'WhatsApp', {'open': True}, True)['send_with'], [])
         self.assertIsNone(inbox.reply_to([], None, None, {}, False))
 
     def test_a_long_text_is_cut_and_marked_in_a_list(self):

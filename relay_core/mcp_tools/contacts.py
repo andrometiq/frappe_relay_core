@@ -43,7 +43,7 @@ def with_chats(rows):
     'use_when': 'you need who a chat belongs to, or on which channels you can reach the person.',
     'avoid_when': 'you only have a Frappe Contact name; use contacts_search.',
     'returns': '{name, display_name, contact (Frappe Contact), primary, link_count, phone, email, endpoints: '
-               '[{channel (RELAY-CH id), type, address, verified}]}. Only verified endpoints can be messaged.',
+               '[{channel: its name, type, address, verified}]}. Only verified endpoints can be messaged.',
     'errors': '"Not found" or "Not permitted" for a contact outside the user\'s scope.'})
 def contacts_read(contact):
     from relay_core.api import contact_profile

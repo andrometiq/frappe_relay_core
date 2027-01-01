@@ -14,7 +14,7 @@ GUIDE = """# Relay guide
 
 ## Domain model
 - **Contact** (`RELAY-CON-##########`): one person or group you talk to. It has **endpoints** (a phone number, Telegram chat or email address) and the Frappe Contact behind it.
-- **Channel** (`RELAY-CH-##########`): one WhatsApp number, Telegram bot or mailbox. `channels_list` gives them.
+- **Channel**: one WhatsApp number, Telegram bot or mailbox, named like `Sales WhatsApp-001`. Always copy the `name` from `channels_list`; never make it up.
 - **Message** (`RELAY-MSG-##########`): one incoming or outgoing message in a chat.
 - **Chat**: all messages of one Contact. `inbox_list` lists chats; `messages_list` reads one.
 - **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles.

@@ -12,7 +12,7 @@ def capabilities(channel_type) -> dict | None:
     features = CHANNELS[channel_type].features
     limits = features['max_media_bytes'] or {}
     return {'text_characters': features['max_text_length'],
-            'files_mb': {kind: min(FILE_MB, round(limits.get(kind, FILE_MB * MEGABYTE) / MEGABYTE, 1))
+            'files_mb': {'image' if kind == 'photo' else kind: min(FILE_MB, round(limits.get(kind, FILE_MB * MEGABYTE) / MEGABYTE, 1))
                          for kind in features['media'] if kind != 'sticker'},
             'tap_buttons': features['choice_buttons'],
             **{name: features[name] for name in ('templates', 'reply_window_hours', 'bulk_campaigns', 'reactions', 'location',

@@ -15,7 +15,7 @@ NO_SUMMARY_TYPES = frozenset({'Table', 'Table MultiSelect', 'Password', 'Code', 
 
 def read(contact: str, limit: int = 20) -> dict:
     """The contact, its business record, persona, active events, knowledge, the contact's summary and mood, recent
-    messages, the reply window and the staff's Reply with AI instructions."""
+    messages, the last message of the customer, the reply window and the staff's Reply with AI instructions."""
     from relay_core import api
     from relay_core.ai_reply import staff_instructions
     profile = api.contact_profile(contact)
@@ -24,11 +24,13 @@ def read(contact: str, limit: int = 20) -> dict:
     company = frappe.db.get_value('Relay Channel', newest['channel'], 'company') if newest else None
     business = business_of(newest, profile)
     summary, mood = summary_of(contact, newest)
+    incoming = last_incoming(contact, page)
     return {'contact': profile, 'company': company, 'business_record': record_summary(*business) if business else None,
             'persona': readable(PERSONA, lambda: persona_of(company, business)),
             'events': readable(EVENT, lambda: events_of(business, company)),
             'knowledge': readable(PLAYBOOK, lambda: knowledge_of(business, company)),
-            'summary': summary, 'mood': mood, 'messages': page, 'reply_window': reply_window(page['items']),
+            'summary': summary, 'mood': mood, 'messages': page, 'last_incoming': incoming,
+            'reply_window': reply_window(incoming),
             'staff_instructions': staff_instructions(contact)}
 
 
@@ -95,8 +97,17 @@ def knowledge_of(business, company) -> list:
             for row in global_rows(business or (None, None), company, frappe.get_list)]
 
 
-def reply_window(rows) -> dict:
-    """The reply window of the newest incoming message; closed when the customer never wrote."""
+def last_incoming(contact, page) -> dict | None:
+    """The customer's newest message, also when more replies than one page followed it."""
+    from relay_core.timeline import page_query
+    fields = ['name', 'channel', 'sender_endpoint']
+    row = next((row for row in reversed(page['items']) if row.get('direction') == 'Incoming'), None)
+    if not row and page.get('has_more'):
+        row = next(iter(page_query(fields, {'relay_contact': contact, 'direction': 'Incoming'}, 1).run(as_dict=True)), None)
+    return {field: row.get(field) for field in fields} if row else None
+
+
+def reply_window(incoming) -> dict:
+    """The reply window of the customer's newest message; closed when the customer never wrote."""
     from relay_core.messaging import reply_window as window
-    incoming = next((row for row in reversed(rows) if row.get('direction') == 'Incoming'), None)
     return window(incoming['name']) if incoming else {'open': False}

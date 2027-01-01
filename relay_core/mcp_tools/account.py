@@ -4,7 +4,7 @@ from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING
 
 @tool('channels_list', READ, obj({}), {
     'summary': 'List the Relay Channels (WhatsApp numbers, Telegram bots, mailboxes) of this site, with what each can send and its rules.',
-    'use_when': 'a send, template or campaign needs a channel name (RELAY-CH-...), or you need to know if a channel has templates, '
+    'use_when': 'a send, template or campaign needs a channel name, or you need to know if a channel has templates, '
                 'tap buttons, a reply window or a file type.',
     'avoid_when': 'you need contacts or chats; use contacts_search or inbox_list.',
     'returns': '{items: [{name, channel: type, enabled, label, address, is_default}], channel_rules: {type: {text_characters, '

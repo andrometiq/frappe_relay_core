@@ -102,4 +102,6 @@ class PortableSchemaTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    CONTRACT.write_text(json.dumps(contract(), indent=1, sort_keys=True) + '\n')
+    recorded = contract()
+    rows = ',\n'.join(f'  {json.dumps(name)}: {json.dumps(tool, sort_keys=True)}' for name, tool in recorded['tools'].items())
+    CONTRACT.write_text(f'{{"tools": {{\n{rows}\n}},\n"legacy": {json.dumps(recorded["legacy"])}}}\n')

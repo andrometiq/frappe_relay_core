@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from frappe.exceptions import DoesNotExistError, DuplicateEntryError, MandatoryError, ValidationError
+from frappe.exceptions import DoesNotExistError, DuplicateEntryError, MandatoryError, UniqueValidationError, ValidationError
 from frappe.exceptions import PermissionError as FrappePermissionError
 
 READ, WRITE, SEND = 'R', 'W', 'S'
@@ -49,7 +49,7 @@ DESCRIPTIONS = {
     'limit': 'Rows per page.',
     'query': 'Words to search for.',
     'name': 'The name of the record, as the list tool of the same area gives it.',
-    'channel': 'Relay Channel id (RELAY-CH-...) from channels_list.',
+    'channel': 'Name of the Relay Channel as channels_list gives it, such as Sales WhatsApp-001.',
     'request_key': SAVE_KEY['description'],
     'doctype': 'Business type (DocType), such as Customer; records_types lists them.',
     'business_type': 'Business type (DocType), such as Customer; records_types lists them.',
@@ -201,15 +201,18 @@ def normalized(schema, value):
         value = str(value)
     if isinstance(value, dict):
         fields, required = schema.get('properties', {}), schema.get('required', ())
-        return {name: cursor(name, normalized(fields.get(name, {}), item)) for name, item in value.items()
+        return {name: plain(name, normalized(fields.get(name, {}), item)) for name, item in value.items()
                 if item is not None or name in required or name not in fields}
     if isinstance(value, list):
         return [normalized(schema.get('items', {}), item) for item in value]
     return value
 
 
-def cursor(name, value):
-    return value[name] if name == 'after' and isinstance(value, dict) and set(value) == {'after'} else value
+def plain(name, value):
+    """The cursor inside a `next` object, and a phone number without the spaces people write."""
+    if name == 'after' and isinstance(value, dict) and set(value) == {'after'}:
+        return value[name]
+    return re.sub(r'[\s().-]', '', value) if name in ('number', 'phone') and isinstance(value, str) else value
 
 
 def from_text(kinds, value):
@@ -266,7 +269,7 @@ def check_text(schema, value, path):
     if len(value) > schema.get('maxLength', len(value)):
         return f'{path} must have at most {schema["maxLength"]} characters'
     if 'pattern' in schema and not re.search(schema['pattern'], value):
-        return f'{path} has an invalid format'
+        return f'{path} has an invalid format. {schema.get("description", "")}'.strip()
     return None
 
 
@@ -343,6 +346,7 @@ NEXT_STEPS = (
     (r'(number has no chat|no conversation on the chosen channel)', 'Next: contacts_read shows the channels of a chat.'),
     (r'Template not found|approved template$', 'Next: templates_list with this channel and status APPROVED.'),
     (r'(Conversation channel is disabled|channel is switched off)', 'Next: tell the user; only a manager can switch a channel on.'),
+    (r'No enabled AI skill serves', 'Next: this chat has no business data tools; use the facts of reply_context or ask a person.'),
     (r'Conversation binding is missing', 'Next: this chat cannot be answered any more; ask the user to check the contact.'),
 )
 
@@ -358,11 +362,13 @@ def failure(error) -> dict:
     if isinstance(error, ToolError):
         message = str(error)
     elif isinstance(error, FrappePermissionError):
-        message = 'Not permitted: ' + (core_message(error) or 'your Relay role cannot do this')
+        message = 'Not permitted: ' + (core_message(error).removeprefix('Not permitted') or 'your Relay role cannot do this')
     elif isinstance(error, DoesNotExistError):
         message = 'Not found: ' + (core_message(error) or 'check the name or id')
     elif isinstance(error, DuplicateEntryError):
         message = 'Already exists: ' + (core_message(error) or 'use the existing record')
+    elif isinstance(error, UniqueValidationError):  # Its text is only the DocType.
+        message = f'A {core_message(error)} with the same value exists already. {GENERIC_ERROR}'
     elif isinstance(error, MandatoryError):
         message = 'Fill in the required fields: ' + str(error).rpartition(']: ')[2]
     elif isinstance(error, (ValidationError, ValueError)) and core_message(error):

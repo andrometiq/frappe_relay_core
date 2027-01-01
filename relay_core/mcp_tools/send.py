@@ -26,7 +26,7 @@ FILE_KINDS = {'image': 'photo', 'video': 'video', 'audio': 'audio', 'document': 
 
 
 @tool('chat_send_text', SEND, obj({'message': MESSAGE, 'text': TEXT, 'request_key': REQUEST_KEY, 'quote': FLAG,
-                                   'via': {'type': 'string', 'maxLength': 140, 'description': 'auto, or a RELAY-CH id to send '
+                                   'via': {'type': 'string', 'maxLength': 140, 'description': 'auto, or a channel name to send '
                                            'from another number of the same person.'}},
                                   ('message', 'text', 'request_key')), {
     'summary': 'Reply with text in the chat of one message, on any channel (WhatsApp, Telegram or Email). Recipient and '

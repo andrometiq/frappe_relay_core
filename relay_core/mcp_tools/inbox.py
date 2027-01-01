@@ -204,7 +204,7 @@ def document_text(message, max_characters):
                'staff_instructions: [{comment, body, author_name, created, files}]: newest Reply with AI notes of staff; '
                'follow them and send their files with chat_send_staff_file or chat_send_update_template, taken_over: true '
                'when staff took the chat over (send nothing then), channel, linked_user, channel_rules: what this channel '
-               'can send and its rules, reply_to: {message, after_message, channel (RELAY-CH id), address, send_with: [tools '
+               'can send and its rules, reply_to: {message, after_message, channel, address, send_with: [tools '
                'that reach the customer now]} to copy into the send}. A section your user may not read, or that is switched '
                'off, is null; facts not in events, knowledge or the record are unknown.',
     'errors': '"Not found" or "Not permitted" for a chat outside the user\'s scope; "Too many knowledge instructions".'})
@@ -215,21 +215,20 @@ def reply_context(contact, limit=20):
     from relay_core.mcp_tools.coordination import with_actors
     result = context.read(contact, limit)
     items = result['messages']['items']
-    incoming = next((row['name'] for row in reversed(items) if row.get('direction') == 'Incoming'), None)
+    incoming = result.pop('last_incoming', None)
     taken_over = is_chat_taken_over(contact)
-    sender = with_rules(sender_user(incoming) if incoming else {'channel': None, 'linked_user': None})
+    sender = with_rules(sender_user(incoming['name']) if incoming else {'channel': None, 'linked_user': None})
     return {**result, 'messages': with_actors([listed(row) for row in items]), 'taken_over': taken_over, **sender,
             'reply_to': reply_to(items, incoming, sender['channel'], result.get('reply_window') or {}, taken_over),
-            'skills': skills_of(incoming) if incoming else None}
+            'skills': skills_of(incoming['name']) if incoming else None}
 
 
 def reply_to(items, incoming, channel_type, window, taken_over):
     """The arguments of a reply in this chat; None before the customer wrote."""
-    source = next((row for row in items if row['name'] == incoming), None)
-    if not source:
+    if not incoming:
         return None
-    return {'message': incoming, 'after_message': max(row['name'] for row in items), 'channel': source.get('channel'),
-            'address': source.get('sender_endpoint'),
+    return {'message': incoming['name'], 'after_message': max(row['name'] for row in items), 'channel': incoming['channel'],
+            'address': incoming['sender_endpoint'],
             'send_with': [] if taken_over else send_tools(channel_type, window.get('open'))}
 
 
