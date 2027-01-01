@@ -36,7 +36,7 @@ def flows_guide(example=None):
 @tool('flows_try', READ, obj({'name': NAME_FIELD, 'nodes': STEPS, 'settings': SETTINGS, 'moves': MOVES,
                               'row': {'type': 'object', 'description': 'Optional values of a campaign row, such as {"body_1": "Asha Traders"}.'},
                               'channel': {'type': 'string', 'maxLength': 140, 'description': 'With nodes: the channel whose templates the flow '
-                                          'sends, so that their texts are shown. A saved flow has its own.'},
+                                          'sends, so that their texts are shown. Needed only when several channels have templates; a saved flow has its own.'},
                               'template': obj({'name': NAME_FIELD, 'language': NAME_FIELD}, ('name', 'language'))}), {
     'summary': 'Play a flow with a made-up customer. Nothing is sent, saved or called.',
     'use_when': 'you want to see every message, reminder and result before publishing; try each button, silence and a wrong answer.',
@@ -44,7 +44,7 @@ def flows_guide(example=None):
                   'as the first message.',
     'returns': '{lines: [{from: flow|person|time|note, text, after: seconds from the start, buttons?, template?, reminder?}], status, '
                'outcome, step, next_in: seconds until the next reminder or limit, answers, times: for each waiting step when each reminder goes out '
-               'and when it ends, counted from sending or from its question}.',
+               'and when it ends, counted from sending or from its question, hint?: why a template text is missing}.',
     'errors': 'the step that does not fit, in plain words; "Pass the name of a saved flow or its nodes".'})
 def flows_try(name=None, nodes=None, settings=None, moves=(), row=None, channel=None, template=None):
     from relay_core.flows import service, trial
@@ -54,8 +54,17 @@ def flows_try(name=None, nodes=None, settings=None, moves=(), row=None, channel=
         saved = service.read(name)
         nodes, settings = nodes or saved['nodes'], saved['settings'] if settings is None else settings
         channel = channel or saved.get('channel')
-    return trial.run(nodes, settings=settings, moves=list(moves), row=row,
-                     **({'texts': trial.known_texts(channel, nodes, template)} if channel else {}))
+    if not channel and 'template' in str(nodes):
+        channel = trial.only_channel()
+    played = trial.run(nodes, settings=settings, moves=list(moves), row=row,
+                       **({'texts': trial.known_texts(channel, nodes, template)} if channel else {}))
+    unknown = sorted({line['template'] for line in played.get('lines', []) if line.get('template') and not line['text']})
+    if not unknown:
+        return played
+    own = 'Pass template, the campaign template you plan to send, to see the first message. ' if 'campaign' in unknown and not template else ''
+    return {**played, 'hint': 'Some template texts are not shown: ' + ', '.join(unknown) + '. ' + own + (
+        'Pass channel, the channel that sends these templates.' if not channel else
+        f'Look for these templates on channel {channel} with templates_list; only approved ones have a text.' if set(unknown) - {'campaign'} or template else '')}
 
 
 @tool('flows_list', READ, obj({'query': {'type': 'string', 'maxLength': 140}, 'after': CURSOR, 'limit': PAGE_LIMIT}), {

@@ -65,8 +65,18 @@ class TryTests(unittest.TestCase):
     def test_moves_are_played_by_the_real_rules(self):
         nodes, moves = EXAMPLES['balance_confirmation']['nodes'], [{'answer': 'No'}, {'answer': 'Bill not received'}]
         self.assertIsNone(registry.check(tool('flows_try').schema, {'nodes': nodes, 'moves': moves}))
-        with patch('relay_core.flows.trial.run', side_effect=lambda nodes, settings, moves, row: simulate(nodes, settings, moves, row)):
-            self.assertEqual(tool('flows_try').handler(nodes=nodes, moves=moves)['outcome'], 'Not confirmed')
+        with patch('relay_core.flows.trial.run', side_effect=lambda nodes, settings, moves, row, texts=None: simulate(nodes, settings, moves, row, texts=texts)), \
+                patch('relay_core.flows.trial.only_channel', return_value=None) as only, patch('relay_core.flows.trial.known_texts') as known:
+            played = tool('flows_try').handler(nodes=nodes, moves=moves, template={'name': 'statement', 'language': 'en'})
+            self.assertEqual(played['outcome'], 'Not confirmed')
+            self.assertIn('Pass channel, the channel that sends these templates.', played['hint'])
+            known.assert_not_called()
+            only.return_value, known.return_value = 'Main-001', {'campaign': {'text': 'Is {{1}} correct?'}}
+            played = tool('flows_try').handler(nodes=nodes, moves=moves, template={'name': 'statement', 'language': 'en'})
+            self.assertEqual((played['lines'][0]['text'], known.call_args.args[0]), ('Is [body_1] correct?', 'Main-001'))
+            self.assertNotIn('hint', played)
+            known.return_value = {}
+            self.assertIn('Pass template, the campaign template', tool('flows_try').handler(nodes=nodes)['hint'])
 
     def test_a_saved_flow_is_read_and_something_must_be_given(self):
         with self.assertRaisesRegex(registry.ToolError, 'name of a saved flow or its nodes'):
