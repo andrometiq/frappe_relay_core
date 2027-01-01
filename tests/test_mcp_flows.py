@@ -113,5 +113,46 @@ class CampaignTests(unittest.TestCase):
         self.assertIn('must be true', registry.check(entry.schema, {'name': 'Balance', 'action': 'close', 'confirm': False}))
 
 
+class CheckTests(unittest.TestCase):
+    """campaigns_validate tells a check that still runs from a finished one with nobody to send to."""
+
+    def check(self, live=(0, 0), **campaign):
+        row = {'name': 'Promo', 'status': 'Draft', 'operation': 'templates.send', 'validated': True, 'last_error': '', 'issues': [],
+               'error_rows': [], 'counts': {'total': 9, 'skipped': 9}, **campaign}
+        with patch('relay_core.bulk_campaigns.read', return_value=row), \
+                patch('relay_core.bulk_updates.live_counts', return_value={'total': live[0], 'skipped': live[1]}):
+            result = tool('campaigns_validate').handler(name='Promo')
+            if result['state'] not in ('ready', 'started'):
+                with self.assertRaises(registry.ToolError) as refused, patch('relay_core.bulk_campaigns.control') as control:
+                    tool('campaigns_control').handler(name='Promo', action='start', confirm=True, expected_recipients=1)
+                self.assertEqual(str(refused.exception), result['message'])
+                control.assert_not_called()
+        return result
+
+    def test_a_running_check_says_so_and_asks_to_call_again(self):
+        result = self.check(live=(40, 2), status='Importing', validated=False)
+        self.assertEqual((result['state'], result['recipients'], result['ready']), ('checking', 0, False))
+        self.assertIn('still checking', result['message'])
+        self.assertIn('again in a few seconds', result['message'])
+
+    def test_a_finished_check_with_nobody_is_something_else(self):
+        result = self.check(live=(0, 3))
+        self.assertEqual((result['state'], result['skipped'], result['ready']), ('nobody', 3, False))
+        self.assertIn('finished', result['message'])
+
+    def test_skipped_rows_are_not_taken_off_twice_and_the_rows_are_counted_not_the_late_counters(self):
+        result = self.check(live=(2, 1))
+        self.assertEqual((result['state'], result['recipients'], result['skipped'], result['ready']), ('ready', 2, 1, True))
+
+    def test_the_other_states(self):
+        self.assertEqual(self.check(validated=False)['state'], 'not_checked')
+        failed = self.check(validated=False, last_error='Row 1 has no number')
+        self.assertEqual((failed['state'], failed['message']), ('failed', 'The check failed: Row 1 has no number'))
+        flow = self.check(live=(2, 0), flow={'mapping': {}})
+        self.assertEqual((flow['state'], flow['ready']), ('needs_flow', False))
+        self.assertEqual(self.check(live=(2, 0), flow={'mapping': {'Yes': 'done'}})['state'], 'ready')
+        self.assertEqual(self.check(status='Running')['state'], 'started')
+
+
 if __name__ == '__main__':
     unittest.main()

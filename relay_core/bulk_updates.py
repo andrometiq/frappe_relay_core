@@ -203,14 +203,19 @@ def tally(rows):
             'read': count('Read'), 'failed': count('Failed', 'Rejected'), 'replied': sum(row[2] for row in rows)}
 
 
-def recount(name):
-    from relay_core.bulk_campaigns import lock_campaign
-    status = lock_campaign(name)  # Before the count: the counts and the status written below are current.
+def live_counts(name) -> dict:
+    """The counters from the rows themselves; the campaign's own fields follow a moment later. total leaves out skipped rows."""
     # A reply counts once Hub reports the provider ID of a send that did not fail.
     rows = frappe.db.sql(f'''SELECT status, COUNT(*), CAST(SUM(replied_at IS NOT NULL AND IFNULL(provider_id, '')!=''
         AND status NOT IN ('Failed', 'Rejected')) AS SIGNED)
         FROM `tab{RECIPIENT}` WHERE campaign=%s GROUP BY status''', name)
-    counts = tally([(status, int(total), int(replied or 0)) for status, total, replied in rows])
+    return tally([(status, int(total), int(replied or 0)) for status, total, replied in rows])
+
+
+def recount(name):
+    from relay_core.bulk_campaigns import lock_campaign
+    status = lock_campaign(name)  # Before the count: the counts and the status written below are current.
+    counts = live_counts(name)
     values = {key + '_count': value for key, value in counts.items()}
     if status == 'Running' and counts['queued'] == 0:
         values.update(status='Completed', finished_at=frappe.utils.now_datetime())

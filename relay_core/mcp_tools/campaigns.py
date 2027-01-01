@@ -133,22 +133,57 @@ def campaigns_append(name, rows):
     return append_rows(name, rows)
 
 
+CHECK_STATES = {
+    'checking': 'Relay is still checking the rows. Call campaigns_validate again in a few seconds; do not start yet.',
+    'not_checked': 'No rows were checked yet. Add rows, or start the check on the campaign page, then call campaigns_validate again.',
+    'failed': 'The check failed: {error}',
+    'nobody': 'The check is finished and no row can be sent. issues and error_rows say why.',
+    'needs_flow': 'Choose what each button does with campaigns_set_flow, then call campaigns_validate again.',
+    'ready': 'The check is finished. Show the user recipients, skipped and issues before you start.',
+    'started': 'This campaign is {status}. Use campaigns_read to follow it.'}
+
+
+def check_state(campaign, recipients) -> str:
+    """Where the check of the rows stands; only ready may be started."""
+    if campaign['status'] == 'Importing':
+        return 'checking'
+    if campaign['status'] not in ('Draft', 'Scheduled'):
+        return 'started'
+    if campaign['last_error']:
+        return 'failed'
+    if not campaign['validated']:
+        return 'not_checked'
+    if not recipients:
+        return 'nobody'
+    return 'needs_flow' if campaign.get('flow') and not campaign['flow']['mapping'] else 'ready'
+
+
 @tool('campaigns_validate', READ, obj({'name': NAME_FIELD}, ('name',)), {
     'summary': 'Check a campaign before sending: how many recipients will be sent, skipped rows and their reasons, and '
-               'for text or media how many numbers are inside the 24-hour window.',
+               'for text or media how many numbers are inside the reply window. Large lists are checked in the background: '
+               'state checking means call again in a few seconds.',
     'use_when': 'always right before campaigns_control start; show the result to the user.',
     'avoid_when': 'the campaign is already running; use campaigns_read.',
-    'returns': '{name, status, ready, recipients (pass as expected_recipients), skipped, issues, error_rows, window}.',
+    'returns': '{name, status, state: checking|not_checked|failed|nobody|needs_flow|ready|started, message: what it means, ready, '
+               'recipients: rows that will be sent (pass as expected_recipients), skipped, issues, error_rows, window}.',
     'errors': '"Not found"; "Not permitted" for non-managers.'})
 def campaigns_validate(name):
     from relay_core.bulk_campaigns import read, window
+    from relay_core.bulk_updates import live_counts
     campaign = read(name)
-    counts = campaign['counts']
-    recipients = counts['total'] - counts['skipped']
+    # The stored counters follow a moment after the check; a draft is counted from its rows.
+    counts = live_counts(name) if campaign['status'] in ('Draft', 'Scheduled') else campaign['counts']
+    if campaign['status'] == 'Importing':
+        counts = {'total': 0, 'skipped': 0}  # Rows of a running check are not a result.
+    recipients = counts['total']
+    state = check_state(campaign, recipients)
     open_window = window(name) if campaign['operation'] != 'templates.send' else None
-    return {'name': campaign['name'], 'status': campaign['status'], 'recipients': recipients, 'skipped': counts['skipped'],
-            'ready': bool(campaign['validated'] and recipients and not campaign['last_error']), 'issues': campaign['issues'],
-            'error_rows': campaign['error_rows'], 'window': open_window, 'last_error': campaign['last_error']}
+    return {'name': campaign['name'], 'status': campaign['status'], 'state': state,
+            'message': CHECK_STATES[state].format(error=campaign['last_error'], status=campaign['status']),
+            'recipients': recipients, 'skipped': counts['skipped'],
+            'ready': bool(campaign['validated'] and recipients and not campaign['last_error'] and state != 'needs_flow'),
+            'issues': campaign['issues'], 'error_rows': campaign['error_rows'], 'window': open_window,
+            'last_error': campaign['last_error']}
 
 
 @tool('campaigns_control', SEND, obj({'name': NAME_FIELD, 'action': {'type': 'string', 'enum': list(ACTIONS)},
@@ -162,13 +197,16 @@ def campaigns_validate(name):
     'avoid_when': 'you have not run campaigns_validate just before.',
     'returns': 'the campaign as campaigns_read returns it.',
     'errors': '"Recipient count changed" when expected_recipients differs; "Campaign is <status>" for a wrong transition; '
-              '"Validate recipients before sending".'})
+              '"Relay is still checking the rows"; "Validate recipients before sending".'})
 def campaigns_control(name, action, scheduled_at=None, confirm=None, expected_recipients=None):
     from relay_core.bulk_campaigns import control
     if action in CONFIRMED and confirm is not True:
         raise ToolError(f'{action} sends to real people: pass confirm: true after the user agreed')
     if action in COUNTED:
-        recipients = campaigns_validate(name)['recipients']
+        checked = campaigns_validate(name)
+        if checked['state'] not in ('ready', 'started'):
+            raise ToolError(checked['message'])
+        recipients = checked['recipients']
         if expected_recipients != recipients:
             raise ToolError(f'Recipient count changed: the campaign now has {recipients} recipients, not '
                             f'{expected_recipients}. Run campaigns_validate and confirm again.')

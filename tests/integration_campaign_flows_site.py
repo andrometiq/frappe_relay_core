@@ -336,11 +336,20 @@ def by_mcp(channel):
     for action in ('publish', 'enable'):
         call('flows_publish', name=name, action=action, confirm=True)
     title, rows = 'By MCP ' + key, [{'phone': number, 'Shop': 'Shop ' + number[-3:], 'Balance': '1,000'} for number in people]
+    rows.append({'phone': '12', 'Shop': 'No number', 'Balance': '0'})
     draft = {'title': title, 'channel': channel, 'rows': rows, 'template_name': 'plain_question', 'language': 'en', 'flow': name}
     call('campaigns_create', 'Yes, No, Stop messages', **draft)
     assert not frappe.db.exists('Relay Campaign', title)
     buttons = {'Yes': 'confirmed', 'No': 'reason', 'Stop messages': 'STOP'}
     assert call('campaigns_create', **draft, buttons=buttons)['status'] == 'Draft'
+    checked = call('campaigns_validate', name=title)  # Before any background job ran.
+    assert (checked['state'], checked['recipients'], checked['skipped']) == ('ready', 2, 1), checked
+    frappe.db.set_value('Relay Campaign', title, 'status', 'Importing')
+    frappe.db.commit()
+    assert call('campaigns_validate', name=title)['state'] == 'checking'
+    call('campaigns_control', 'still checking', name=title, action='start', confirm=True, expected_recipients=2)
+    frappe.db.set_value('Relay Campaign', title, 'status', 'Draft')
+    frappe.db.commit()
     call('campaigns_set_flow', name=title, flow=name, buttons={**buttons, 'Stop messages': 'thanks'})
     settle()
     call('campaigns_control', 'confirm: true', name=title, action='start', expected_recipients=2)
@@ -354,7 +363,8 @@ def by_mcp(channel):
     choose(no, 'Amount is wrong')
     found = call('campaigns_answers', name=title, variable='reason', answer='Amount is wrong')['items']
     assert [(row['destination'], row['outcome']) for row in found] == [(no, 'Not confirmed')]
-    assert {row['outcome']: row['count'] for row in call('campaigns_read', name=title)['flow']['outcomes']} == {'Confirmed': 1, 'Not confirmed': 1}
+    assert {row['outcome']: row['count'] for row in call('campaigns_read', name=title)['flow']['outcomes']} == {
+        'Confirmed': 1, 'Not confirmed': 1, 'Not sent': 1}
     call('campaigns_flow_control', 'confirm', name=title, action='close')
     call('campaigns_flow_control', name=title, action='close', confirm=True)
     call('campaigns_answers', 'no message flow', name=campaign_without_flow(channel))

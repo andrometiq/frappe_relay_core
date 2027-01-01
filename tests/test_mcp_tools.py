@@ -599,6 +599,7 @@ class CampaignGuardTests(unittest.TestCase):
                  'counts': {'total': 12, 'skipped': 2}, 'issues': [], 'error_rows': []}
         self.control = Mock(return_value={'status': 'Running'})
         self.patches = [patch.object(bulk, 'read', Mock(return_value=draft)), patch.object(bulk, 'window', Mock()),
+                        patch('relay_core.bulk_updates.live_counts', return_value={'total': 10, 'skipped': 2}),
                         patch.object(bulk, 'control', self.control)]
         for item in self.patches:
             item.start()
