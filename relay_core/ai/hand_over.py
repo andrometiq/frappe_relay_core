@@ -161,14 +161,25 @@ def job_id(message: str) -> str:
 
 
 def on_message(doc, method=None):
-    """after_insert queues the hand-over job right after the message commits, with no read during the insert. In the
+    """after_insert queues the hand-over job right after the message commits; only a tap is read during the insert. In the
     inbound drain it queues the job again only when no job took the message, such as when Redis failed at commit."""
     if method == 'after_insert':
-        if is_customer_turn(doc):
+        if is_customer_turn(doc) and not is_campaign_tap(doc):
             frappe.db.after_commit.add(partial(enqueue, doc.name))
         return
-    if not frappe.cache.exists(CLAIM + doc.name):
+    if not frappe.cache.exists(CLAIM + doc.name) and not is_campaign_tap(doc):
         enqueue(doc.name)
+
+
+def is_campaign_tap(doc) -> bool:
+    """A tap that a campaign's poll or flow answers. It gets no job: thousands of people tap at once after a campaign, and
+    a job each would hold back the answers. The job asks the same again, so an error here only costs a job."""
+    from relay_core import campaign_flows, campaign_polls
+    try:
+        return bool(selection(message_data(doc))) and (campaign_polls.claims(doc) or campaign_flows.claims(doc))
+    except Exception:
+        frappe.log_error(title='Relay AI hand-over check failed', message=f'Message {doc.name} gets a hand-over job.')
+        return False
 
 
 def enqueue(message: str) -> None:
