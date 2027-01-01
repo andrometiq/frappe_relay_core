@@ -257,7 +257,7 @@ Read who answered what in a message flow campaign: a page of 50 people with resu
 
 - **Use when:** the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).
 - **Do not use when:** you only need the numbers; campaigns_read gives the count per result and per answer in flow.
-- **Returns:** {name, questions: [{variable, label}], items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders, ended_at, late_answer}], next}. Call again with after = next until it is null.
+- **Returns:** {name, questions: [{variable, label}], items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, delivery: status of the message, document: name of its file}], next}. Call again with after = next until it is null.
 - **Common errors:** "Not found"; "This campaign has no message flow".
 - **Arguments:** `name`, `after`?, `outcome`?, `variable`?, `answer`?, `query`?, `late`?
 
