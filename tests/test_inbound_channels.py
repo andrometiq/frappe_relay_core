@@ -41,7 +41,7 @@ class ReceiveTests(unittest.TestCase):
         fake = SimpleNamespace(get_roles=lambda user: ['Relay Hub Service'], session=_dict(user='service'),
                                request=Mock(get_data=Mock(return_value=raw), headers={
                                    'X-Relay-Timestamp': stamp, 'X-Relay-Signature': signature}),
-                               db=Mock(), publish_realtime=Mock(), throw=Mock(side_effect=ValueError),
+                               db=Mock(), publish_realtime=Mock(), throw=Mock(side_effect=ValueError), get_all=Mock(return_value=[]),
                                PermissionError=PermissionError, QueryDeadlockError=RuntimeError)
         fake.db.get_value.return_value = None
         fake.db.exists.return_value = False

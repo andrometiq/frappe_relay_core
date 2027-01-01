@@ -131,7 +131,7 @@ def receive(**_ignored):
                     frappe.throw('Conflicting Hub event')
                 continue
             doc = insert_event({'event_key':part_key,'account':account,'hub_channel':hub_channel,'hub_event_id':str(event['id']),'payload':encoded},
-                inline=len(payload['events']) == 1 and single_text(part))
+                inline=len(payload['events']) == 1 and single_text(part) and not waits_behind(part))
             projection_ms += doc.flags.get('relay_projection_ms', 0)
     # Frappe commits successful POST methods before returning the acknowledgement.
     # Per-user notifications avoid broadcasting event contents to all site users.
@@ -167,6 +167,15 @@ def single_text(payload):
                 and isinstance(messages[0]['text']['body'], str))
     except (KeyError, TypeError, AttributeError, ValueError):
         return False
+
+
+def waits_behind(payload):
+    """An earlier message of the same person still waits for the projection worker, such as a tapped button while the
+    workers are busy. The text then goes the same way: taken at once it would be read before the tap it follows."""
+    from relay_core.automation.projection import STATUS_EVENT_KEYS, whatsapp_sender
+    sender = payload.get('sender') or whatsapp_sender(payload['entry'][0]['changes'][0]['value']['messages'][0])
+    return bool(sender and frappe.get_all('Relay Hub Event', filters=[['projection_status', '=', 'Pending'], ['payload', 'like', f'%{json.dumps(sender)}%'],
+        *(['event_key', 'not like', pattern] for pattern in STATUS_EVENT_KEYS)], order_by='name asc', limit_page_length=1))
 
 
 ROUTING = {'channel_key', 'to'}  # Optional on every Hub row since multi-channel.
