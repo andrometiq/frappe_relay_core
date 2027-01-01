@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from redis.exceptions import LockError
 
-from campaign_flow_site import HUB, JOBS, SITE, advance, bulk, campaign, campaign_flows, choose, delivered, due, fixtures, flow, flows, \
+from campaign_flow_site import ACCOUNT, HUB, JOBS, SITE, advance, bulk, campaign, campaign_flows, choose, delivered, due, fixtures, flow, flows, \
     frappe, minute, numbers, outcome, patches, pass_time, plain, run_of, settle, tap, webhook, write
 
 from relay_core import campaign_flow_report as reports
@@ -306,12 +306,142 @@ def changed_flow(channel):
     print('PASS a running campaign keeps the flow version it started with')
 
 
+def by_mcp(channel):
+    """An AI client does the whole job with the MCP tools; sending needs the user's yes and the count."""
+    import relay_core.mcp_tools  # noqa: F401
+    from relay_core.mcp_tools import registry
+
+    def call(tool, refused=None, **arguments):
+        result = registry.call(tool, arguments)
+        text = result['content'][0]['text']
+        if result['isError']:
+            frappe.db.rollback()  # As the endpoint does.
+        else:
+            frappe.db.commit()
+        assert result['isError'] == bool(refused) and (not refused or refused in text), (tool, text)
+        return result['structuredContent']
+    yes, no = people = numbers(2)
+    assert 'reminders' in call('flows_guide', example='balance_confirmation')['guide']
+    key, nodes = frappe.generate_hash(length=12), plain()
+    values = {'title': 'By MCP ' + key, 'channel': channel, 'execution_user': 'flow-runner@example.invalid', 'nodes': nodes}
+    late = [{'after': 30, 'unit': 'minutes', 'text': 'Please answer'}]
+    assert 'has not written yet' in call('flows_validate', values={**values, 'nodes': [{**nodes[0], 'reminders': late}, *nodes[1:]]})['problems'][0]
+    assert call('flows_validate', values=values)['problems'] == []
+    assert call('flows_try', nodes=nodes, moves=[{'silence': True}] * 3)['outcome'] == 'Accepted by silence'
+    name = call('flows_save', values=values, request_key=key)['name']
+    assert call('flows_save', values=values, request_key=key)['name'] == name and frappe.db.count('Relay Flow', {'title': values['title']}) == 1
+    call('flows_save', name=name, values={'settings': {'late_text': 'This is closed.'}})
+    assert call('flows_try', name=name, moves=[{'answer': 'Yes'}, {'answer': 'hm'}])['lines'][-1]['text'] == 'This is closed.'
+    call('flows_publish', 'confirm', name=name, action='publish')
+    for action in ('publish', 'enable'):
+        call('flows_publish', name=name, action=action, confirm=True)
+    title, rows = 'By MCP ' + key, [{'phone': number, 'Shop': 'Shop ' + number[-3:], 'Balance': '1,000'} for number in people]
+    draft = {'title': title, 'channel': channel, 'rows': rows, 'template_name': 'plain_question', 'language': 'en', 'flow': name}
+    call('campaigns_create', 'Yes, No, Stop messages', **draft)
+    assert not frappe.db.exists('Relay Campaign', title)
+    buttons = {'Yes': 'confirmed', 'No': 'reason', 'Stop messages': 'STOP'}
+    assert call('campaigns_create', **draft, buttons=buttons)['status'] == 'Draft'
+    call('campaigns_set_flow', name=title, flow=name, buttons={**buttons, 'Stop messages': 'thanks'})
+    settle()
+    call('campaigns_control', 'confirm: true', name=title, action='start', expected_recipients=2)
+    call('campaigns_control', 'now has 2 recipients', name=title, action='start', confirm=True, expected_recipients=3)
+    assert not any(HUB.templates(number) for number in people)
+    call('campaigns_control', name=title, action='start', confirm=True, expected_recipients=call('campaigns_validate', name=title)['recipients'])
+    settle()
+    delivered(only=people)
+    tap(yes, 'Yes')
+    tap(no, 'No')
+    choose(no, 'Amount is wrong')
+    found = call('campaigns_answers', name=title, variable='reason', answer='Amount is wrong')['items']
+    assert [(row['destination'], row['outcome']) for row in found] == [(no, 'Not confirmed')]
+    assert {row['outcome']: row['count'] for row in call('campaigns_read', name=title)['flow']['outcomes']} == {'Confirmed': 1, 'Not confirmed': 1}
+    call('campaigns_flow_control', 'confirm', name=title, action='close')
+    call('campaigns_flow_control', name=title, action='close', confirm=True)
+    call('campaigns_answers', 'no message flow', name=campaign_without_flow(channel))
+    print('PASS the whole job by MCP: guide, check, try, save once, publish, campaign, start with a yes, answers, close')
+
+
+def campaign_without_flow(channel):
+    return bulk.create('Plain ' + frappe.generate_hash(length=8), 'plain_question', 'en', channel)['name']
+
+
+SHOP = 'Relay Flow Shop'
+
+
+def customer(kind, channel, address):
+    """A person with a business record and one chat on the channel."""
+    from frappe.permissions import add_permission
+    add_permission('Contact', 'Relay Communication Manager', 0)
+    if not frappe.db.exists('DocType', SHOP):
+        frappe.get_doc({'doctype': 'DocType', 'name': SHOP, 'module': 'Custom', 'custom': 1, 'autoname': 'hash',
+                        'fields': [{'fieldname': 'title', 'label': 'Title', 'fieldtype': 'Data'}],
+                        'permissions': [{'role': 'Relay Communication Manager', 'read': 1}, {'role': 'System Manager', 'read': 1, 'write': 1, 'create': 1}]}).insert()
+        frappe.get_doc({'doctype': 'Relay Contact Type', 'business_doctype': SHOP, 'enabled': 1, 'label': SHOP}).insert(ignore_permissions=True)
+    shop = frappe.get_doc({'doctype': SHOP, 'title': 'Shop ' + address}).insert()
+    person = frappe.get_doc({'doctype': 'Contact', 'first_name': kind + ' ' + address, 'links': [{'link_doctype': SHOP, 'link_name': shop.name}]}).insert()
+    contact = frappe.get_doc({'doctype': 'Relay Contact', 'contact': person.name, 'display_name': person.first_name}).insert(ignore_permissions=True).name
+    frappe.get_doc({'doctype': 'Relay Contact Endpoint', 'channel': channel, 'relay_contact': contact, 'endpoint': address, 'verified': 1}).insert(ignore_permissions=True)
+
+    def say(text):
+        mark = str(next(MARK))
+        context = {'provider': kind, 'message_id': int(mark) if kind == 'Telegram' else f'<{mark}@example.test>',
+                   **({'chat_id': int(address), 'chat_type': 'private'} if kind == 'Telegram' else {'subject': 'Size', 'email_thread_id': f'<{address}>'} if kind == 'Email' else {})}
+        doc = frappe.get_doc({'doctype': 'Relay Message', 'relay_contact': contact, 'channel': channel, 'direction': 'Incoming', 'content': text,
+                        'message_type': 'text', 'status': 'Sent', 'sender_endpoint': address, 'provider_context': frappe.as_json(context),
+                        'sent_at': frappe.utils.now_datetime(), 'business_doctype': SHOP, 'business_name': shop.name}).insert(ignore_permissions=True)
+        flows.create_event(doc)  # Admission needs an ERP company, which this site has not; the engine starts here.
+        settle()
+    return contact, say
+
+
+MARK = iter(range(int(frappe.generate_hash(length=6), 16), 10 ** 12))
+
+
+def chat_flows(whatsapp_channel):
+    """A flow a person starts in a chat uses the same reminders, limits and results on every channel; an old flow waits as before."""
+    sent = []
+    for kind in ('WhatsApp', 'Telegram', 'Email'):
+        channel = whatsapp_channel if kind == 'WhatsApp' else frappe.get_doc(
+            {'doctype': 'Relay Channel', 'channel': kind, 'account': ACCOUNT, 'enabled': 1}).insert().name
+        command, saved = '/size' + str(next(MARK)), []
+        ask = {'id': 'ask', 'kind': 'input', 'text': 'Which size?', 'variable': 'size', 'input_type': 'choice', 'choices': ['Small', 'Large']}
+        new = {**ask, 'error_text': WRONG, 'reminders': [{'after': 10, 'unit': 'minutes', 'text': 'Still there?'}],
+               'timeout': {'after': 20, 'unit': 'minutes', 'outcome': 'No size'}}
+        people = [customer(kind, channel, str(next(MARK)) + ('@example.test' if kind == 'Email' else '')) for _ in range(3)]
+        for trigger, steps in ((command, [new, {'id': 'end', 'kind': 'end', 'text': 'Size {{size}} it is.', 'outcome': 'Size given'}]),
+                               (command + '_old', [ask, {'id': 'end', 'kind': 'end', 'text': 'Thanks.'}])):
+            saved.append(flows.save({'title': trigger, 'channel': channel, 'execution_user': 'flow-runner@example.invalid', 'command': trigger,
+                                     'business_doctype': SHOP, 'nodes': steps})['name'])
+            flows.publish(saved[-1])
+            flows.set_enabled(saved[-1], 1)
+
+        def keep(run, event, source, channel, text, key, choices=None, late=False):
+            sent.append((run.relay_contact, text))
+        with patch.object(flows, 'send', side_effect=keep):
+            (answers, first), (silent, second), (old, third) = people
+            texts = lambda contact: [text for who, text in sent if who == contact]  # noqa: E731
+            first(command)
+            second(command)
+            third(command + '_old')
+            first('huge')
+            assert texts(answers)[-1] == WRONG, (kind, sent)
+            pass_time(11)
+            assert texts(answers)[-1] == texts(silent)[-1] == 'Still there?' and len(texts(old)) == 1, (kind, sent)
+            first('Large')
+            assert texts(answers)[-1] == 'Size Large it is.', (kind, sent)
+            pass_time(21)
+        runs = frappe.get_all('Relay Flow Run', filters={'flow': ['in', saved]}, fields=['relay_contact', 'status', 'outcome'])
+        assert {row.relay_contact: (row.status, row.outcome or '') for row in runs} == {
+            answers: ('Completed', 'Size given'), silent: ('Completed', 'No size'), old: ('Waiting', '')}, (kind, runs)
+    print('PASS chat flows on WhatsApp, Telegram and Email with a reminder and a limit, and an old flow beside them that waits as before')
+
+
 if __name__ == '__main__':
     with patches():
         try:
             number = fixtures()
             for check in (whole_example, own_document, repeated_and_crossing, choice_to_opt_out, limits, pause_and_close, failures,
-                          changed_flow, races):
+                          changed_flow, by_mcp, chat_flows, races):
                 if len(sys.argv) < 2 or check.__name__ in sys.argv[1:]:
                     check(number)
             print('ALL PASS')

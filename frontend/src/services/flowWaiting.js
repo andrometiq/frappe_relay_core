@@ -57,11 +57,14 @@ export function cleanSettings(settings) {
 }
 
 export function duration(seconds) {
-  for (const [name, size] of [['day', 86400], ['hour', 3600], ['minute', 60]]) {
-    if (seconds >= size && seconds % size === 0) return `${seconds / size} ${name}${seconds === size ? '' : 's'}`
+  let left = Math.round(seconds / 60)
+  const parts = []
+  for (const [name, minutes] of [['day', 1440], ['hour', 60], ['minute', 1]]) {
+    const count = Math.floor(left / minutes)
+    left -= count * minutes
+    if (count) parts.push(`${count} ${name}${count === 1 ? '' : 's'}`)
   }
-  const hours = Math.floor(seconds / 3600), minutes = Math.round((seconds % 3600) / 60)
-  return [hours && `${hours} h`, minutes && `${minutes} min`].filter(Boolean).join(' ') || 'a moment'
+  return parts.join(' ') || 'a moment'
 }
 
 const size = { minutes: 60, hours: 3600, days: 86400 }

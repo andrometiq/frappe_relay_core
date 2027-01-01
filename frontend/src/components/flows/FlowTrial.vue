@@ -52,6 +52,7 @@ watch(() => JSON.stringify(props.values), () => { result.value = null; moves.val
 <style scoped>
 .flow-trial { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--outline-gray-2); border-radius: 10px; background: var(--surface-white); min-width: 0; }
 .flow-trial-heading { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.flow-trial-heading > :last-child { flex: none; }
 .flow-trial-heading h3 { font-size: 15px; font-weight: 600; }
 .flow-trial-heading p { font-size: 12px; color: var(--ink-gray-6); }
 .flow-trial-chat { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; padding: 12px; border-radius: 8px; background: var(--surface-gray-1); }

@@ -39,7 +39,7 @@ watch(() => JSON.stringify([flow.value.outcomes, flow.value.questions, flow.valu
 const sentinel = useLoadMore({ loading: busy, hasMore: next, error, load: () => load(next.value) });
 const downloadLink = computed(() => '/api/method/relay_core.campaign_flow_report.download?' + new URLSearchParams(
   Object.entries({ name: props.campaign.name, ...filters.value }).filter(([, value]) => value !== undefined)));
-const theme = (value) => ({ Waiting: 'blue', 'Not delivered': 'red', 'Not sent': 'gray', 'Opted out': 'orange', Stopped: 'gray' })[value] || 'green';
+const theme = (value) => ({ Waiting: 'blue', 'Not delivered': 'red', 'Opted out': 'orange' })[value] || 'gray';
 const given = (row) => questions.value.map((question) => ({ ...question, ...row.answers[question.variable] })).filter((question) => question.text);
 </script>
 
@@ -66,7 +66,7 @@ const given = (row) => questions.value.map((question) => ({ ...question, ...row.
         <div class="flow-report-person"><strong>{{ row.person || '+' + row.destination }}</strong><small v-if="row.person">+{{ row.destination }}</small></div>
         <Badge :label="row.outcome" :theme="theme(row.outcome)" />
         <p v-if="given(row).length" class="flow-report-given"><span v-for="item in given(row)" :key="item.variable">{{ item.text }} <small>{{ dateTime(item.at) }}</small></span></p>
-        <p v-if="row.late_answer" class="flow-report-given">Late answer: {{ row.late_answer }} <small>{{ dateTime(row.late_at) }}</small></p>
+        <p v-if="row.late_answer" class="flow-report-given"><span>Late answer: {{ row.late_answer }} <small>{{ dateTime(row.late_at) }}</small></span></p>
         <p v-if="row.reminders || row.ended_at" class="flow-report-hint"><template v-if="row.reminders">{{ row.reminders }} {{ row.reminders === 1 ? 'reminder' : 'reminders' }}</template><template v-if="row.reminders && row.ended_at"> · </template><template v-if="row.ended_at">ended {{ dateTime(row.ended_at) }}</template></p>
       </li>
     </ul>
