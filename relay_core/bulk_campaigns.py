@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import mimetypes
+import random
 import re
 import time
 import zipfile
@@ -31,6 +32,7 @@ SLICE_SECONDS = 45
 JOB_TIMEOUT = 1800  # A 100,000-row import; a send slice ends long before.
 RETRY_SECONDS = 60
 LOCK_WAIT = 10  # A slice notices a pause or cancel within one Hub call or one second of waiting.
+TRIES = 8  # Of a new contact that meets another one in the database.
 WAIT = 'relay-bulk-wait:'
 RETRIES = 'relay-bulk-retries:'
 CANCEL_AFTER = 'relay-bulk-cancel-after:'
@@ -595,12 +597,20 @@ def sheet_contact(channel, number, person=''):
                                        ['relay_contact', 'verified'], as_dict=True, for_update=True)
         if existing:
             return 'existing', None if existing.verified else 'Endpoint verification revoked'
-        try:
-            relay = sibling_contact(channel, number) or whatsapp_contact(channel, number, sheet_name(person), locked=True)
-            frappe.db.commit()  # Enrollment must be visible before the Redis lock is released.
-        except Exception:
-            frappe.db.rollback()
-            raise
+        name = sheet_name(person)
+        for attempt in range(TRIES):
+            try:
+                relay = sibling_contact(channel, number) or whatsapp_contact(channel, number, name, locked=True)
+                frappe.db.commit()  # Enrollment must be visible before the Redis lock is released.
+                break
+            except Exception as error:
+                frappe.db.rollback()
+                if isinstance(error, frappe.QueryDeadlockError) and attempt < TRIES - 1:
+                    time.sleep(random.uniform(.01, .05) * (attempt + 1))  # Another import made a contact at the same moment.
+                elif name:
+                    name = ''  # A name the contacts refuse must not stop the whole sheet: the number stands in for it.
+                else:
+                    raise
         return ('created', None) if relay else ('existing', 'Contact binding needs review')
 
 

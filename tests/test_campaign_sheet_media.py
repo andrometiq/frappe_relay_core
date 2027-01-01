@@ -27,7 +27,7 @@ def setUpModule():
 
 class SheetContactTests(unittest.TestCase):
     def setUp(self):
-        self.fake = SimpleNamespace(db=Mock(get_value=Mock(return_value=None)), cache=SimpleNamespace(lock=MagicMock(), make_key=str))
+        self.fake = SimpleNamespace(QueryDeadlockError=frappe.QueryDeadlockError, db=Mock(get_value=Mock(return_value=None)), cache=SimpleNamespace(lock=MagicMock(), make_key=str))
         self.enterContext(patch.object(bulk, 'frappe', self.fake))
         self.enterContext(patch.object(locks, 'frappe', self.fake))
         self.sibling = self.enterContext(patch.object(contact_lifecycle, 'sibling_contact', return_value=None))
@@ -92,6 +92,18 @@ class SheetContactTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'failed'):
             bulk.sheet_contact('WA', NUMBER)
         self.fake.db.rollback.assert_called_once()
+
+    def test_a_name_the_contacts_refuse_leaves_the_number_as_the_name(self):
+        self.create.side_effect = [frappe.NameError('There were some errors setting the name'), 'RELAY-C1']
+        self.assertEqual(bulk.sheet_contact('WA', NUMBER, 'New Contact'), ('created', None))
+        self.assertEqual([call.args[2] for call in self.create.call_args_list], ['New Contact', ''])
+        self.fake.db.rollback.assert_called_once()
+
+    def test_two_imports_that_meet_keep_the_name(self):
+        self.create.side_effect = [frappe.QueryDeadlockError('1020'), frappe.QueryDeadlockError('1020'), 'RELAY-C1']
+        with patch.object(bulk.time, 'sleep'):
+            self.assertEqual(bulk.sheet_contact('WA', NUMBER, 'Asha'), ('created', None))
+        self.assertEqual([call.args[2] for call in self.create.call_args_list], ['Asha'] * 3)
 
     def test_concurrent_imports_share_one_creation_path(self):
         lock, existing = threading.Lock(), []
