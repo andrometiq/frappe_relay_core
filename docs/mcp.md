@@ -307,7 +307,7 @@ List campaigns with status and counts. Communication managers only. limit sets t
 
 - **Use when:** finding a campaign by title or status.
 - **Do not use when:** you know the campaign name; use campaigns_read.
-- **Returns:** {items: [{name, title, status, template_name, total_count, sent_count, replied_count}], next, total: campaigns that match on all pages}.
+- **Returns:** {items: [{name, title, status, template_name, total_count, sent_count, replied_count, flow_state: Open or Paused while its message flow waits for answers, also when Completed}], next, total: campaigns that match on all pages}.
 - **Common errors:** "Not permitted" for users without the manager role.
 - **Arguments:** `query`?, `after`?, `status`?, `limit`?
 

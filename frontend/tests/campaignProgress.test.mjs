@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyProgress, approvedTemplates, campaignActions, shownCounters, campaignMessage, mergeCampaign, messageLabel, messageTypes, missingMapping, percent, placeholders, pollOptions, quickReplies, windowNotice } from "../src/services/campaignProgress.js";
+import { applyProgress, approvedTemplates, campaignActions, shownCounters, campaignMessage, mergeCampaign, messageLabel, messageTypes, missingMapping, percent, placeholders, pollOptions, quickReplies, shownStatus, statusTheme, windowNotice } from "../src/services/campaignProgress.js";
 
 test("progress events merge counters only for the open campaign", () => {
   const campaign = { name: "Winter launch Oct 2026", status: "Running", counts: { total: 5000, sent: 10 } };
@@ -19,6 +19,13 @@ test("actions follow campaign status and mapping reports missing values", () => 
   assert.deepEqual(missingMapping(fields, {}), ["Phone number"]);
   assert.deepEqual(missingMapping(fields, { phone: "Mobile", fields: { "body:name": "Name" }, fixed: { header_media: " " } }), ["Header image URL"]);
   assert.deepEqual(missingMapping(fields, { phone: "Mobile", fields: { "body:name": "Name" }, fixed: { header_media: "https://cdn.example/a.jpg" } }), []);
+});
+
+test("a sent campaign whose flow still runs says that it waits for answers", () => {
+  for (const state of ["Open", "Paused"]) assert.equal(shownStatus("Completed", state), "Waiting for answers");
+  for (const state of ["Finished", "Closed", "", undefined]) assert.equal(shownStatus("Completed", state), "Completed");
+  for (const status of ["Draft", "Scheduled", "Running", "Paused", "Cancelled"]) assert.equal(shownStatus(status, "Open"), status);
+  assert.equal(statusTheme("Waiting for answers"), "blue");
 });
 
 test("a progress re-read refreshes errors and issues but keeps rows paged past the first page", () => {

@@ -25,7 +25,8 @@ COUNTED = ('start', 'schedule')
     'summary': 'List campaigns with status and counts. Communication managers only. ' + PAGING,
     'use_when': 'finding a campaign by title or status.',
     'avoid_when': 'you know the campaign name; use campaigns_read.',
-    'returns': '{items: [{name, title, status, template_name, total_count, sent_count, replied_count}], next, '
+    'returns': '{items: [{name, title, status, template_name, total_count, sent_count, replied_count, '
+               'flow_state: Open or Paused while its message flow waits for answers, also when Completed}], next, '
                'total: campaigns that match on all pages}.',
     'errors': '"Not permitted" for users without the manager role.'})
 def campaigns_list(query='', after=None, status=None, limit=30):

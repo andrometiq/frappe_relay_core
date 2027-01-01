@@ -56,7 +56,7 @@ def directory(after=None,query='',status=None,limit=30,with_total=0):
     page={'total':readable_count(filters,or_filters)} if frappe.utils.cint(with_total) else {}
     if after:filters['name']=['>',after]
     rows=frappe.get_list('Relay Campaign',filters=filters,or_filters=or_filters,
-        fields=['name','title','status','creation','operation','template_name','total_count','sent_count','replied_count'],order_by='name asc',page_length=limit+1)
+        fields=['name','title','status','creation','operation','template_name','total_count','sent_count','replied_count','flow_state'],order_by='name asc',page_length=limit+1)
     items=[]
     for row in rows[:limit]:
         try:campaign(row.name)

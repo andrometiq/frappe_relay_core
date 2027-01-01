@@ -39,8 +39,13 @@ export function campaignActions(status) {
   }[status] || [];
 }
 
+// A campaign is Completed when every message went out; its flow may still wait for answers and remind people.
+export function shownStatus(status, flowState) {
+  return status === "Completed" && ["Open", "Paused"].includes(flowState) ? "Waiting for answers" : status;
+}
+
 export function statusTheme(status) {
-  return { Scheduled: "blue", Running: "blue", Completed: "green", Paused: "orange", Cancelled: "gray", Cancelling: "gray", Importing: "blue" }[status] || "gray";
+  return { Scheduled: "blue", Running: "blue", "Waiting for answers": "blue", Completed: "green", Paused: "orange", Cancelled: "gray", Cancelling: "gray", Importing: "blue" }[status] || "gray";
 }
 
 export function missingMapping(fields, mapping) {

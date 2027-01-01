@@ -95,6 +95,8 @@ The report names a person as in the contacts. A number without a name there gets
 
 A number without a chat gets one with its first answer or its first reminder. Relay then adds the campaign message with its file to that chat, at the time it was sent. Nothing is sent again, and a person who gets no reminder and never answers gets no chat. A campaign from a sheet creates the contacts at the upload, as before. A contact made in either way gets the name from the sheet; a contact that exists keeps its name.
 
+A campaign is `Completed` when every message went out. While its flow is Open or Paused the app shows it as `Waiting for answers`.
+
 `reply_window_hours` only counts replies. With a flow it grows to the longest time the flow can wait.
 
 Measured on a laptop with a simulated Hub and 3,000 people: runs opened in 2.6 s, first reminders queued in 104 s (new numbers need a contact first), one page of the report in 0.01 s, Excel in 0.5 s.

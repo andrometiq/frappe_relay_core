@@ -21,7 +21,7 @@ import { channelFeature } from "../services/enabledChannels";
 import { attachmentMaxBytes, sizeLabel } from "./messages/attachmentFormats";
 import { hasManyNumbers, numberName, whatsappNumbers } from "../services/whatsappNumbers";
 import { campaignActions, campaignMessage, headerFilesNotice, messageLabel, messageTypes, missingMapping, percent, placeholders,
-  quickReplies, shownCounters, statusTheme, windowNotice, invalidNumberLabel } from "../services/campaignProgress";
+  quickReplies, shownCounters, shownStatus, statusTheme, windowNotice, invalidNumberLabel } from "../services/campaignProgress";
 import { inputTime, recipientLabel, scheduleNotice, siteTime } from "../services/campaignAudience";
 
 const capabilities = inject("relayCapabilities");
@@ -37,9 +37,10 @@ const manyNumbers = computed(() => hasManyNumbers(capabilities.value));
 const number = ref("");
 const numberOptions = computed(() => whatsappNumbers(capabilities.value).map((row) => ({ value: row.name, label: [row.label, row.address].filter(Boolean).join(" · ") })));
 const mediaFile = ref("");
+const status = computed(() => shownStatus(campaign.value?.status, campaign.value?.flow?.state));
 const columns = [
   { key: "title", label: "Campaign", width: "minmax(200px,1.4fr)" },
-  { key: "status", label: "Status", width: "120px" },
+  { key: "status", label: "Status", width: "150px" },
   { key: "template_name", label: "Message", width: "minmax(140px,1fr)" },
   { key: "progress", label: "Sent / replied", width: "140px" },
 ];
@@ -217,7 +218,7 @@ const campaignSentinel = useLoadMore({ loading: busy, hasMore: () => workspace.n
     </FrappeFormView>
 
     <FrappeFormView v-else-if="campaign" :title="campaign.title" :breadcrumbs="['Campaigns', campaign.title]"
-      :status="campaign.status" :status-theme="statusTheme(campaign.status)" @back="back">
+      :status="status" :status-theme="statusTheme(status)" @back="back">
       <template #actions>
         <Button v-for="action in headerActions" :key="action"
           :label="actionLabel(action)" :variant="action === 'start' || action === 'resume' ? 'solid' : 'outline'" :theme="action === 'cancel' ? 'red' : 'gray'"
@@ -322,7 +323,7 @@ const campaignSentinel = useLoadMore({ loading: busy, hasMore: () => workspace.n
       empty-description="Create a campaign, pick contacts or upload a sheet, then send now or schedule it." @open="openCampaign($event.name)">
       <template #actions><Button label="New campaign" icon-left="plus" variant="solid" @click="startCreate" /></template>
       <template #cell-title="{ item }"><strong>{{ item.title }}</strong></template>
-      <template #cell-status="{ item }"><Badge :label="item.status" :theme="statusTheme(item.status)" /></template>
+      <template #cell-status="{ item }"><Badge :label="shownStatus(item.status, item.flow_state)" :theme="statusTheme(shownStatus(item.status, item.flow_state))" /></template>
       <template #cell-template_name="{ item }">{{ messageLabel(item) }}</template>
       <template #cell-progress="{ item }">{{ item.sent_count || 0 }} / {{ item.replied_count || 0 }}</template>
       <template #footer><div v-if="workspace.next?.value" ref="campaignSentinel" class="h-px" aria-hidden="true" /></template>
