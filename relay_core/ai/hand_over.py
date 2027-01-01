@@ -12,6 +12,7 @@ from functools import partial
 from zoneinfo import ZoneInfo
 
 import frappe
+from frappe.exceptions import QueueOverloaded
 from frappe.utils import add_to_date, get_datetime, get_system_timezone, now_datetime
 
 from relay_core import ai_features, features
@@ -168,7 +169,7 @@ def on_message(doc, method=None):
             frappe.db.after_commit.add(partial(enqueue, doc.name))
         return
     if not frappe.cache.exists(CLAIM + doc.name) and not is_campaign_tap(doc):
-        enqueue(doc.name)
+        enqueue(doc.name, retry=True)
 
 
 def is_campaign_tap(doc) -> bool:
@@ -182,11 +183,15 @@ def is_campaign_tap(doc) -> bool:
         return False
 
 
-def enqueue(message: str) -> None:
-    """Queue the message's one hand-over job. A hand-over problem must never stop the other inbound work."""
+def enqueue(message: str, retry: bool = False) -> None:
+    """Queue the message's one hand-over job. A hand-over problem must never stop the other inbound work; only a full queue
+    does in the inbound drain (retry), which keeps the message for later."""
     try:
         frappe.enqueue('relay_core.ai.hand_over.deliver', message=message, queue=QUEUE, timeout=TIMEOUT + 20,
                        job_id=job_id(message), deduplicate=True)
+    except QueueOverloaded:
+        if retry:
+            raise
     except Exception:
         frappe.log_error(title='Relay AI hand-over enqueue failed', message=f'Message {message} was not handed over.')
 

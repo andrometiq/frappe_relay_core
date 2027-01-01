@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import frappe  # noqa: E402
 from frappe import _dict  # noqa: E402
 
 from relay_core import campaign_flows, campaign_flow_report as reports  # noqa: E402
@@ -107,6 +108,22 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(fake.enqueue.call_count, service.RECOVER)
         self.assertEqual(fake.enqueue.call_args.kwargs['job_id'], f'relay-flow-{names[service.RECOVER - 1]}')  # Never two jobs of one answer.
         self.assertTrue(fake.enqueue.call_args.kwargs['deduplicate'])
+
+
+class FullQueueTests(unittest.TestCase):
+    def test_an_answer_waits_for_room_and_its_run_goes_on(self):
+        from relay_core.flows import service
+        event = _dict(name='EVENT', status='Pending', conversation_key='key', run='RUN', reload=Mock())
+        fake = SimpleNamespace(session=_dict(user='Administrator'), set_user=Mock(), db=Mock(), get_doc=lambda *args: event,
+                               get_all=lambda *args, **kwargs: [_dict(name='EVENT', run=None)], utils=Mock(),
+                               PermissionError=frappe.PermissionError, ValidationError=frappe.ValidationError)
+        fake.utils.add_to_date.return_value = 'in a minute'
+        with patch.object(service, 'frappe', fake), patch.object(service.locks, 'lock'), patch.object(service, 'reject') as reject, \
+                patch.object(service.features, 'is_enabled', return_value=True), patch.object(service, 'internal_save'), \
+                patch.object(service, '_persist', side_effect=service.QueueOverloaded('Too many queued background jobs')):
+            service.process('EVENT')
+        reject.assert_not_called()
+        self.assertEqual((event.status, event.next_attempt), ('Pending', 'in a minute'))
 
 
 class ErrorTests(unittest.TestCase):

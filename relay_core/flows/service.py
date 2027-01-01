@@ -5,6 +5,7 @@ import random
 import re
 import time
 import frappe
+from frappe.exceptions import QueueOverloaded
 from relay_core.business_access import document_name
 from relay_core.automation.queue import QUEUE, after_message_commit
 from relay_core.permissions import require_access, readable_contact, can_manage
@@ -830,6 +831,11 @@ def process(name):
             if event.status == 'Complete': return
             if is_old(event):reject(event,f'{error} for more than {WAIT_DAYS} days');return
             event.reason=str(error);event.next_attempt=frappe.utils.add_to_date(frappe.utils.now_datetime(),minutes=10)
+            internal_save(event);frappe.db.commit()
+        except QueueOverloaded:
+            frappe.db.rollback();event.reload()
+            if event.status == 'Complete': return
+            event.next_attempt=frappe.utils.add_to_date(frappe.utils.now_datetime(),minutes=1)
             internal_save(event);frappe.db.commit()
         except (frappe.PermissionError,frappe.ValidationError,ValueError) as error:
             frappe.db.rollback();event.reload()

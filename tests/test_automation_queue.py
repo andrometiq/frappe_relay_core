@@ -162,6 +162,20 @@ class AutomationQueueTests(unittest.TestCase):
         self.assertEqual(fake.get_all.call_args.kwargs['order_by'], 'creation asc, name asc')
         recover.assert_called_once()
 
+    def test_a_full_queue_keeps_the_message_and_its_order_for_the_scheduler(self):
+        fake = Mock(local=SimpleNamespace(site='test'))
+        fake.db.db_type = 'mariadb'
+        fake.db.sql.return_value = [(1,)]
+        fake.get_all.side_effect = [['first', 'second', 'third'], []]
+        with patch.object(queue, 'frappe', fake), patch.object(queue, 'recover') as recover, patch.object(queue, 'wake') as wake, \
+                patch.object(queue, '_process', side_effect=[None, queue.QueueOverloaded('Too many queued background jobs')]) as process:
+            self.assertEqual(queue.drain(), 1)
+        self.assertEqual([call.args[0] for call in process.call_args_list], ['first', 'second'])
+        fake.db.rollback.assert_called_once_with()
+        fake.db.set_value.assert_not_called()  # Not marked Complete: an answer marked so is never read again.
+        recover.assert_not_called()
+        wake.assert_not_called()
+
     def test_postgres_session_lock_survives_commits_and_releases_on_failure(self):
         for fail in (False, True):
             fake = Mock(local=SimpleNamespace(site='test'))

@@ -7,6 +7,7 @@ from datetime import timedelta
 from functools import partial
 
 import frappe
+from frappe.exceptions import QueueOverloaded
 from redis.exceptions import LockError
 
 from relay_core import features, locks
@@ -131,6 +132,10 @@ def settle(rows) -> bool:
             except campaign_runs.ChannelOff:
                 frappe.db.rollback()
                 hold(row)
+                item = None
+            except QueueOverloaded:
+                frappe.db.rollback()
+                postpone(row, 60)
                 item = None
             except (frappe.PermissionError, frappe.ValidationError, ValueError) as error:
                 frappe.db.rollback()

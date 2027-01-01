@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import frappe
 from frappe import ValidationError
+from frappe.exceptions import QueueOverloaded
 from frappe.utils.background_jobs import (
     RQ_JOB_FAILURE_TTL, RQ_RESULTS_TTL, create_job_id, get_queue, truncate_failed_registry,
 )
@@ -189,6 +190,11 @@ def drain(token=None):
                 for message in messages:
                     try:
                         _process(message)
+                    except QueueOverloaded:
+                        # Too many jobs wait, as after a campaign that thousands answer. The message stays Pending, in
+                        # its order; no wake, or the drain would spin until there is room. The scheduler goes on.
+                        frappe.db.rollback()
+                        return count
                     except (ValueError, ValidationError) as error:
                         # Configuration failures belong to this message, not the site.
                         # Roll back partial hook intents before recording triage.

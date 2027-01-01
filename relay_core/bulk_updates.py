@@ -1,6 +1,7 @@
 """Coalesced Hub outcomes, reply links and throttled progress for bulk campaigns."""
 import time
 import frappe
+from frappe.exceptions import QueueOverloaded
 from relay_core.settings import value as connection_value
 
 RECIPIENT = 'Relay Campaign Recipient'
@@ -166,7 +167,10 @@ def changed(name):
 
 def mark(name):
     if frappe.cache.execute_command('SADD', frappe.cache.make_key(DIRTY), name):
-        frappe.enqueue('relay_core.bulk_updates.refresh', name=name, queue=QUEUE, timeout=120)
+        try:
+            frappe.enqueue('relay_core.bulk_updates.refresh', name=name, queue=QUEUE, timeout=120)
+        except QueueOverloaded:
+            pass  # The work that changed the campaign is committed; recover() refreshes what is still marked.
 
 
 def refresh(name):

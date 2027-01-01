@@ -290,6 +290,12 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((publish.call_count, recount.call_count), (2, 2))
         self.assertTrue(db.commit.called)  # The count after the wait reads a fresh snapshot.
 
+    def test_a_full_queue_leaves_the_campaign_marked_for_recovery(self):
+        fake = SimpleNamespace(cache=FakeCache(), enqueue=Mock(side_effect=bulk_updates.QueueOverloaded))
+        with patch.object(bulk_updates, 'frappe', fake):
+            bulk_updates.mark('Winter launch')  # Runs after a commit: an error here would end the run that answered.
+            self.assertTrue(fake.cache.sismember(bulk_updates.DIRTY, 'Winter launch'))
+
     def test_a_refresh_that_meets_an_answer_still_publishes_and_runs_again(self):
         fake = SimpleNamespace(cache=FakeCache(), db=Mock(), utils=frappe.utils, enqueue=Mock(), QueryDeadlockError=frappe.QueryDeadlockError)
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'recount', return_value={'status': 'Running'}), \

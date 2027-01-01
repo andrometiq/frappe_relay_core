@@ -215,6 +215,13 @@ class HandOverTests(unittest.TestCase):
         hand_over.on_message(message())
         self.assertEqual(self.frappe.log_error.call_args.kwargs['title'], 'Relay AI hand-over enqueue failed')
 
+    def test_a_full_queue_stops_only_the_drain_which_keeps_the_message(self):
+        self.frappe.enqueue.side_effect = hand_over.QueueOverloaded
+        hand_over.enqueue('RELAY-MSG-0000000001')  # After the commit of the message: the drain reaches it later.
+        with self.assertRaises(hand_over.QueueOverloaded):
+            hand_over.on_message(message())
+        self.frappe.log_error.assert_not_called()
+
     def test_a_chat_staff_took_over_is_not_handed_over(self):
         contact = {'paused': 1, 'generation': 4}
         self.frappe.db.get_value.side_effect = lambda doctype, name, field=None, **kwargs: (contact['paused'], contact['generation'])
