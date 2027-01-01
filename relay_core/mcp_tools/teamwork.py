@@ -5,7 +5,8 @@ from relay_core.mcp_tools.inbox import CONTACT
 from relay_core.mcp_tools.registry import CURSOR, FLAG, READ, WRITE, ToolError, obj, tool
 
 DATE = {'type': 'string', 'pattern': '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}
-MAX_DAYS = 92
+MAX_DAYS = 31
+REPORT, REPORT_SECONDS = 'relay_mcp_report:', 60
 ASSIGNMENT = 'Relay Conversation Assignment'
 
 
@@ -95,16 +96,27 @@ def sends_pending(contact, before=None):
 @tool('reports_activity', READ, obj({'since': DATE | {'description': 'First day, as YYYY-MM-DD.'},
                                      'until': DATE | {'description': 'Last day, included. Default: today.'},
                                      'channel': CURSOR | {'description': 'Only this Relay Channel id.'}}, ('since',)), {
-    'summary': 'Count the messages of up to 92 days exactly: incoming, outgoing and failed, per channel and per day, and how many '
+    'summary': 'Count the messages of up to 31 days exactly: incoming, outgoing and failed, per channel and per day, and how many '
                'chats had messages. Counts only what the user may see.',
     'use_when': 'the user asks how many messages, chats or failures there were in a period, or compares channels or days.',
     'avoid_when': 'you need unread or open counts now (account_overview), or the result of one campaign (campaigns_read).',
     'returns': '{since, until, incoming, outgoing, failed, chats, chats_with_incoming, channels: [{channel, type, label, incoming, '
                'outgoing, failed}], days: [{date, incoming, outgoing, failed}]}. failed is part of outgoing. Days without '
-               'messages are left out.',
-    'errors': '"Choose a period of 1 to 92 days"; "Not permitted" without a Relay role.'})
+               'messages are left out. The same question within a minute returns the same counts.',
+    'errors': '"Choose a period of 1 to 31 days", so read a longer one month by month; "Not permitted" without a Relay role.'})
 def reports_activity(since, until=None, channel=None):
+    from relay_core.permissions import require_access
+    require_access()
     first, last = period(since, until)
+    key = f'{REPORT}{frappe.session.user}:{first}:{last}:{channel or ""}'
+    saved = frappe.cache.get_value(key)
+    if saved is None:
+        saved = activity(first, last, channel)
+        frappe.cache.set_value(key, saved, expires_in_sec=REPORT_SECONDS)
+    return saved
+
+
+def activity(first, last, channel):
     rows = grouped(first, last, channel)
     names = {row['name']: row for row in frappe.get_list('Relay Channel', fields=['name', 'channel', 'label'], limit_page_length=0)}
     return {'since': str(first), 'until': str(last), **totals(rows), **chats(first, last, channel),
@@ -126,9 +138,7 @@ def period(since, until):
 
 def scoped(first, last, channel, fields):
     """The messages of the period that the user may list."""
-    from relay_core.permissions import require_access
     from relay_core.timeline import timeline_time
-    require_access()
     query = frappe.qb.get_query('Relay Message', fields=fields, filters={'channel': channel} if channel else {},
                                 ignore_permissions=False, order_by='', limit=0)
     return query.where((timeline_time() >= str(first)) & (timeline_time() < str(frappe.utils.add_days(last, 1))))
@@ -143,11 +153,12 @@ def grouped(first, last, channel):
 
 
 def chats(first, last, channel):
+    from pypika import Case
     from pypika.functions import Count
     rows = scoped(first, last, channel, ['relay_contact', 'direction']).as_('scoped')
-    counted = dict(frappe.qb.from_(rows).select(rows.direction, Count(rows.relay_contact).distinct()).groupby(rows.direction).run())
-    return {'chats': frappe.qb.from_(rows).select(Count(rows.relay_contact).distinct()).run()[0][0],
-            'chats_with_incoming': counted.get('Incoming', 0)}
+    incoming = Case().when(rows.direction == 'Incoming', rows.relay_contact)
+    total, wrote = frappe.qb.from_(rows).select(Count(rows.relay_contact).distinct(), Count(incoming).distinct()).run()[0]
+    return {'chats': total, 'chats_with_incoming': wrote}
 
 
 def totals(rows):

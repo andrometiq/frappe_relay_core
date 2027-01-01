@@ -44,9 +44,20 @@ class FakeSite:
             return self.messages.get(name)
         if doctype == 'Relay Contact':
             return {CHAT: PERSON, OTHER_CHAT: 'Someone Else'}.get(name)
+        if doctype == 'Relay Message Action':
+            return ACTIONS.get(name)
         if doctype == 'Relay Contact Endpoint':
             return self.endpoints.get(name['endpoint_key'])
         raise AssertionError(f'unexpected read {doctype} {name}')
+
+
+def action(number):
+    return f'RELAY-MA-{number:010}'
+
+
+ACTIONS = {action(1): Row(owner='agent@x.test', source_message=OWN), action(2): Row(owner='agent@x.test', start_contact=CHAT),
+           action(3): Row(owner='agent@x.test', source_message=FOREIGN), action(4): Row(owner='other@x.test', source_message=OWN),
+           action(5): Row(owner='agent@x.test', start_contact=OTHER_CHAT), action(6): Row(owner='agent@x.test')}
 
 
 def signed(message, secret=SECRET):
@@ -157,6 +168,14 @@ class ScopedAgentTests(unittest.TestCase):
         handler = Mock(return_value={'ok': 1})
         with patch.object(registry.TOOLS[name], 'handler', handler):
             return registry.call(name, arguments_of(arguments)), handler
+
+    def test_next_step_send_status_works_for_an_own_send_of_this_chat_only(self):
+        for number in (1, 2):
+            self.assertFalse(self.call('send_status', {'action': action(number)})[0]['isError'], number)
+        for number in (3, 4, 5, 6, 7):
+            self.assert_refused('send_status', {'action': action(number)})
+        self.assert_refused('send_status', {'action': action(1), 'batch': 'BATCH-1'})
+        self.assert_refused('send_status', {})
 
     def assert_refused(self, name, arguments):
         result, handler = self.call(name, arguments)

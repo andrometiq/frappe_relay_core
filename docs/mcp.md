@@ -163,7 +163,7 @@ Tools with a scope target:
 - `messages_read_one`: `message` is a message of the scope chat.
 - `reply_context`: `contact` is the scope chat.
 - `send_retry`: `message` is a message of the scope chat.
-- `send_status`: `message` is a message of the scope chat.
+- `send_status`: `message` is a message of the scope chat, or `action` is a send of the agent itself in that chat; no `batch`.
 - `tickets_create`: every one of `messages` is a message of the scope chat.
 - `tickets_list`: `contact` is the scope chat.
 - `tickets_read`: `name` is a ticket of the scope chat (its first message is from that chat).
@@ -473,12 +473,12 @@ Send an email from a Relay mailbox; give message to reply in that email thread.
 
 ### `chat_send_file` (S)
 
-Send a file you hold as bytes (base64, at most 5 MB) as an image, video, audio or document into one chat, on any channel: the chat of message, or of a WhatsApp number on channel. On Email it is an attachment in the same thread and caption is the mail text.
+Send a file you hold as bytes (base64, at most 5 MB) as an image, video, audio or document into one chat, on any channel: the chat of message, or of a WhatsApp number on channel. On Email it is an attachment in the same thread and caption, which it needs, is the mail text.
 
 - **Use when:** the user asks to send a file, and the reply window is open or the channel has none.
 - **Do not use when:** the file has an HTTPS link and the chat is on WhatsApp (use chat_send_media), or the window is closed (use chat_send_template).
 - **Returns:** {action, status, message: id of the sent message or null, next_step: only when it is not sent yet or failed}. Status Submitted is sent; Rejected is NOT sent; Uncertain or Queued: follow next_step. A send that did not go out is not an error result, so read status before you tell the user. The same request_key returns the first result.
-- **Common errors:** "reply window is closed" or "Outside the ... reply window" on a channel with a reply window: send chat_send_template; give message or number with channel; "This number has no chat on this channel"; "Choose a supported WhatsApp attachment format"; "A WhatsApp photo must be at most 5 MB"; "WhatsApp audio does not support captions"; "mime_type does not match the filename".
+- **Common errors:** "reply window is closed" or "Outside the ... reply window" on a channel with a reply window: send chat_send_template; give message or number with channel; "Give caption" on Email; "This number has no chat on this channel"; "Choose a supported WhatsApp attachment format"; "A WhatsApp photo must be at most 5 MB"; "WhatsApp audio does not support captions"; "mime_type does not match the filename".
 - **Arguments:** `message`?, `number`?, `channel`?, `filename`, `content_base64`, `media_type`, `mime_type`?, `caption`?, `request_key`, `quote`?, `after_message`?
 
 ### `chat_send_media` (S)
@@ -963,12 +963,12 @@ Everything you need before you reply in one chat: the persona to reply as, the c
 
 ### `reports_activity` (R)
 
-Count the messages of up to 92 days exactly: incoming, outgoing and failed, per channel and per day, and how many chats had messages. Counts only what the user may see.
+Count the messages of up to 31 days exactly: incoming, outgoing and failed, per channel and per day, and how many chats had messages. Counts only what the user may see.
 
 - **Use when:** the user asks how many messages, chats or failures there were in a period, or compares channels or days.
 - **Do not use when:** you need unread or open counts now (account_overview), or the result of one campaign (campaigns_read).
-- **Returns:** {since, until, incoming, outgoing, failed, chats, chats_with_incoming, channels: [{channel, type, label, incoming, outgoing, failed}], days: [{date, incoming, outgoing, failed}]}. failed is part of outgoing. Days without messages are left out.
-- **Common errors:** "Choose a period of 1 to 92 days"; "Not permitted" without a Relay role.
+- **Returns:** {since, until, incoming, outgoing, failed, chats, chats_with_incoming, channels: [{channel, type, label, incoming, outgoing, failed}], days: [{date, incoming, outgoing, failed}]}. failed is part of outgoing. Days without messages are left out. The same question within a minute returns the same counts.
+- **Common errors:** "Choose a period of 1 to 31 days", so read a longer one month by month; "Not permitted" without a Relay role.
 - **Arguments:** `since`, `until`?, `channel`?
 
 ### `saved_replies_list` (R)

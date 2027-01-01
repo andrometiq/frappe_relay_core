@@ -27,7 +27,8 @@ def rules(channel_type) -> list[str]:
     return [*window_rules(can),
             'Tap buttons and lists: chat_send_choices.' if can['tap_buttons'] else
             'No tap buttons: ask with chat_send_text and number the options.',
-            *(['chat_send_text and chat_send_file answer in the same email thread; chat_send_email sets the subject and cc.']
+            *(['chat_send_text and chat_send_file answer in the same email thread; chat_send_email sets the subject and cc. '
+               'A file needs a caption: it is the text of the mail.']
               if can['email_threading'] else []),
             *([] if can['bulk_campaigns'] else ['No bulk campaigns.'])]
 

@@ -174,6 +174,13 @@ class EmailReplyTests(unittest.TestCase):
         self.assertEqual(mail.call_args.args, (['asha@example.test'], 'Re: Bill', 'Your bill'))
         self.assertEqual(mail.call_args.kwargs, {'request_key': KEY, 'message': message(1), 'attachment_ids': ['FILE-1']})
 
+    def test_a_file_without_a_caption_is_refused_before_the_upload(self):
+        with patch.object(send, 'email_source', return_value=(self.SOURCE, 'mailbox')), patch('relay_core.attachments.upload') as upload, \
+                self.assertRaisesRegex(ToolError, 'Give caption'):
+            registry.TOOLS['chat_send_file'].handler(filename='bill.pdf', content_base64='JVBERg==', media_type='document', request_key=KEY,
+                                                     message=message(1))
+        upload.assert_not_called()
+
 
 class TeamworkTests(unittest.TestCase):
     def test_assigning_a_person_keeps_the_team_and_an_empty_value_clears_it(self):
@@ -185,11 +192,21 @@ class TeamworkTests(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, 'Give assigned_to or team'):
             teamwork.chat_assign(CON)
 
-    def test_a_report_takes_1_to_92_days(self):
+    def test_a_report_takes_1_to_31_days(self):
         self.assertEqual([str(day) for day in teamwork.period('2026-12-01', '2026-12-31')], ['2026-12-01', '2026-12-31'])
-        for since, until in (('2026-12-02', '2026-12-01'), ('2026-01-01', '2026-12-01')):
-            with self.assertRaisesRegex(ToolError, '1 to 92 days'):
+        for since, until in (('2026-12-02', '2026-12-01'), ('2026-12-01', '2027-01-01')):
+            with self.assertRaisesRegex(ToolError, '1 to 31 days'):
                 teamwork.period(since, until)
+
+    def test_the_same_report_within_a_minute_is_counted_once_per_user(self):
+        cache = {}
+        store = Mock(get_value=cache.get, set_value=Mock(side_effect=lambda key, value, expires_in_sec: cache.update({key: value})))
+        with patch('frappe.cache', store), patch('relay_core.permissions.require_access') as access, \
+                patch.object(teamwork, 'activity', return_value={'incoming': 1}) as count:
+            for user in ('a@example.test', 'a@example.test', 'b@example.test'):
+                with patch('frappe.session', Mock(user=user)):
+                    self.assertEqual(teamwork.reports_activity('2026-12-01', '2026-12-02'), {'incoming': 1})
+        self.assertEqual((count.call_count, access.call_count), (2, 3))
 
     def test_failed_sends_are_part_of_outgoing(self):
         rows = [{'direction': 'Outgoing', 'status': 'Failed', 'messages': 2}, {'direction': 'Outgoing', 'status': 'Sent', 'messages': 5},

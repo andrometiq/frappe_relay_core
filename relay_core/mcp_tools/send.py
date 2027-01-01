@@ -97,12 +97,12 @@ def chat_send_choices(message, body, choices, request_key, button=None, quote=1)
                                   ('filename', 'content_base64', 'media_type', 'request_key')), {
     'summary': 'Send a file you hold as bytes (base64, at most 5 MB) as an image, video, audio or document into one chat, on '
                'any channel: the chat of message, or of a WhatsApp number on channel. On Email it is an attachment in the '
-               'same thread and caption is the mail text.',
+               'same thread and caption, which it needs, is the mail text.',
     'use_when': 'the user asks to send a file, and the reply window is open or the channel has none.',
     'avoid_when': 'the file has an HTTPS link and the chat is on WhatsApp (use chat_send_media), or the window is closed (use '
                   'chat_send_template).',
     'returns': SENT,
-    'errors': WINDOW_ERROR + '; give message or number with channel; "This number has no chat on this channel"; "Choose a '
+    'errors': WINDOW_ERROR + '; give message or number with channel; "Give caption" on Email; "This number has no chat on this channel"; "Choose a '
               'supported WhatsApp attachment format"; "A WhatsApp photo must be at most 5 MB"; "WhatsApp audio does not support '
               'captions"; "mime_type does not match the filename".'}, chat=True, large=True)
 def chat_send_file(filename, content_base64, media_type, request_key, message=None, number=None, channel=None, mime_type=None,
@@ -118,12 +118,14 @@ def chat_send_file(filename, content_base64, media_type, request_key, message=No
     if not message:
         message, quote = chat_message(number, channel), 0
     email = email_source(message)
+    if email and not caption:
+        raise ToolError('Give caption: on Email it is the text of the mail')
     file = upload(message, filename, content_base64)
     if email:
         from relay_core.email import send as send_email
         from relay_core.ticket_responses import reply_subject
         source, _ = email
-        return send_email([source.sender_endpoint], reply_subject(source), caption or f'Please see the attached file: {filename}',
+        return send_email([source.sender_endpoint], reply_subject(source), caption,
                           request_key=request_key, message=message, attachment_ids=[file['name']])
     data = {'attachment': file['name'], **({'caption': caption} if caption else {})}
     return send(message, FILE_KINDS[media_type], data, request_key, quote=quote)
