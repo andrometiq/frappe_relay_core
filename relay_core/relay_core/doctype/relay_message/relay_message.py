@@ -30,3 +30,5 @@ class RelayMessage(Document):
 def on_doctype_update():
     # Unread counts seek to each contact's read position and read only this index.
     frappe.db.add_index('Relay Message', ['direction', 'relay_contact', 'name', 'legacy_source', 'channel'], 'relay_unread_messages')
+    # The minute job that looks for lost transcripts reads only this index, not every message.
+    frappe.db.add_index('Relay Message', ['transcript_status', 'modified'], 'relay_transcript_pending')

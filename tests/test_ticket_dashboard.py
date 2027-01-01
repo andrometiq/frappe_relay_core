@@ -211,6 +211,12 @@ class FirstResponseQueryTests(unittest.TestCase):
             self.assertEqual(query.count(f'{join} `tabRelay Message Action` a'), 2)
             self.assertEqual('STRAIGHT_JOIN' in query, db_type == 'mariadb')
 
+    def test_the_minute_job_of_lost_transcripts_has_its_index(self):
+        from relay_core.relay_core.doctype.relay_message import relay_message
+        with patch.object(relay_message, 'frappe') as frappe:
+            relay_message.on_doctype_update()
+        frappe.db.add_index.assert_any_call('Relay Message', ['transcript_status', 'modified'], 'relay_transcript_pending')
+
 
 if __name__ == '__main__':
     unittest.main()
