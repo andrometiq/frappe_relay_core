@@ -10,6 +10,7 @@ from frappe import _dict
 from channel_fakes import FakeSite
 from relay_core import bulk_campaigns, campaign_polls, messaging
 from relay_core.automation import queue, service
+from relay_core.contact_lifecycle import endpoint_key
 
 CHANNEL, NUMBER, OTHER = 'Acme-WA', '910000000001', '910000000002'
 ROW = 'bulk-0a1b2c3d4e5f6a7b-1'
@@ -105,13 +106,13 @@ class PollSiteTests(unittest.TestCase):
 
     def tap(self, text, quoted='wamid.sent', sender=NUMBER, channel=CHANNEL, name='MSG-1'):
         return _dict(name=name, direction='Incoming', message_type='text', channel=channel, sender_endpoint=sender,
-                     sent_at='2026-11-26 10:00:00', message_data=json.dumps(
+                     sent_at='2026-11-26 10:00:00', creation='2026-11-26 10:00:00', message_data=json.dumps(
                          {'kind': 'text', 'text': text, 'selection_id': text, 'selection_type': 'template_button'}),
                      provider_context=json.dumps({'provider': 'WhatsApp', 'reply_to_message_id': quoted}))
 
     def pick(self, value, sender=NUMBER, name='MSG-2'):
         return _dict(name=name, direction='Incoming', message_type='text', channel=CHANNEL, sender_endpoint=sender,
-                     sent_at='2026-11-26 10:01:00', message_data=json.dumps({'kind': 'text', 'text': 'x', 'selection_id': value}),
+                     sent_at='2026-11-26 10:01:00', creation='2026-11-26 10:01:00', message_data=json.dumps({'kind': 'text', 'text': 'x', 'selection_id': value}),
                      provider_context=json.dumps({'provider': 'WhatsApp', 'reply_to_message_id': 'wamid.prompt'}))
 
     def state(self):
@@ -208,6 +209,13 @@ class PollSiteTests(unittest.TestCase):
         campaign_polls.on_message(self.tap('Opt out', name='MSG-4'))
         self.assertFalse(campaign_polls.may_repeat(self.pick(f'cpoll:{ROW}:0')))
 
+    def test_a_person_who_wrote_stop_after_the_tap_gets_no_reply_again(self):
+        campaign_polls.on_message(self.tap('Interested'))
+        for opted_out, changed, repeat in ((1, '2026-11-26 10:05:00', False), (1, '2026-11-26 09:00:00', True), (0, '2026-11-26 10:05:00', True), (0, None, True)):
+            with self.subTest(opted_out=opted_out, changed=changed):
+                self.site.tables['Relay Contact Endpoint'] = [_dict(endpoint_key=endpoint_key(CHANNEL, NUMBER), marketing_opt_out=opted_out, opt_out_changed_at=changed)]
+                self.assertEqual(campaign_polls.may_repeat(self.tap('Interested')), repeat)
+
     def test_a_closed_poll_repeats_nothing(self):
         campaign_polls.on_message(self.tap('Interested'))
         row = self.site.rows('Relay Campaign', {'name': 'Poll launch'})[0]
@@ -226,6 +234,15 @@ class PollSiteTests(unittest.TestCase):
 
 
 class PollSendTests(unittest.TestCase):
+    def setUp(self):
+        self.stopped = self.enterContext(patch.object(campaign_polls, 'has_stopped_since', return_value=False))
+
+    def test_a_reply_that_waited_while_the_person_wrote_stop_is_not_sent(self):
+        self.stopped.return_value = True
+        with patch.object(campaign_polls, 'frappe', Mock()), patch.object(messaging, 'send_one') as send_one:
+            self.assertIsNone(campaign_polls.send_reply('MSG-1', 'choices', {}, 'manager@example.com'))
+        send_one.assert_not_called()
+
     def test_send_reply_marks_the_send_as_a_poll_step_with_a_stable_key(self):
         seen = []
 

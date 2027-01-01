@@ -7,6 +7,7 @@ import time
 
 import frappe
 from frappe import _dict
+from frappe.utils import get_datetime
 from frappe.utils import cint
 
 from relay_core import polls
@@ -204,11 +205,20 @@ def on_message(doc, method=None):
                        user=step.user, queue='short', enqueue_after_commit=True)
 
 
+def has_stopped_since(message) -> bool:
+    """The person opted out after this tap, by a button or by a word such as STOP."""
+    from relay_core.contact_lifecycle import endpoint_key
+    row = frappe.db.get_value('Relay Contact Endpoint', {'endpoint_key': endpoint_key(message.channel, message.sender_endpoint)},
+                              ['marketing_opt_out', 'opt_out_changed_at'], as_dict=True)
+    return bool(row and row.marketing_opt_out and row.opt_out_changed_at
+                and get_datetime(row.opt_out_changed_at) >= get_datetime(message.creation))
+
+
 def may_repeat(message) -> bool:
     """Whether the reply to this tap, which Hub never took, may still go out: the poll takes answers, the person did not
     opt out, and no later tap got its own reply."""
     step = claim(message)
-    if not step:
+    if not step or has_stopped_since(message):
         return False
     state = json.loads(frappe.db.get_value(RECIPIENT, step.recipient, 'arguments') or '{}').get('poll') or {}
     return state.get('message') == message.name and state.get('state') != OPTED_OUT
@@ -218,6 +228,8 @@ def send_reply(message, kind, data, user):
     """Send one poll step as the user who started the campaign. Many taps at once can meet in the database; the step
     starts again with the message's request key, so nothing is sent twice."""
     from relay_core.messaging import outgoing_poll, send_one
+    if has_stopped_since(frappe.get_doc('Relay Message', message)):
+        return None  # The job waited in the queue while the person wrote STOP.
     previous = frappe.session.user
     token = outgoing_poll.set(message)
     try:
