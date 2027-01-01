@@ -3534,6 +3534,12 @@
       "array"
      ]
     },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
     "subject": {
      "enum": null,
      "types": [
@@ -3599,6 +3605,39 @@
      ]
     },
     "ticket_status": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "tickets_overview": {
+   "enum": null,
+   "fields": {
+    "end": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "period": {
+     "enum": [
+      "today",
+      "7d",
+      "30d",
+      "custom"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "start": {
      "enum": null,
      "types": [
       "string"

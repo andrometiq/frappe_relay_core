@@ -40,6 +40,11 @@ def type_names():
     return frappe.get_all(DOCTYPES['type'], pluck='name', order_by='sort_order asc, name asc', limit_page_length=0)
 
 
+def status_names():
+    """The configured statuses as {name, state}, in their sort order."""
+    return frappe.get_all(DOCTYPES['status'], fields=['name', 'state'], order_by='sort_order asc, name asc', limit_page_length=0)
+
+
 def check_type(name):
     """An unknown ticket type fails with the valid names, so a caller can pick one."""
     names = type_names()

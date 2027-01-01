@@ -1,11 +1,16 @@
 """Support tickets."""
 from relay_core.mcp_tools.inbox import CONTACT, MESSAGE
 from relay_core.mcp_tools.send import EMAIL
-from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, ToolError, obj, tool
+from relay_core.mcp_tools.registry import NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, ToolError, obj, tool
 
+DATE = {'type': 'string', 'pattern': '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}
 TICKET = {'type': 'string', 'pattern': '^TKT-[0-9]+$', 'description': 'Ticket id, TKT-#####.'}
 ACTIONS = ('status', 'type', 'assign', 'claim', 'close', 'comment', 'reopen', 'take')
 RECENT = 30
+VALUE = {'type': 'string', 'maxLength': 4000, 'description':
+         'What the action needs. status: a status name from ticket_statuses of tickets_read. type: a name from ticket_types '
+         'of tickets_read. assign: the email of a colleague from chat_options; "" removes the owner. comment: the text. '
+         'The other actions take no value.'}
 
 
 @tool('tickets_list', READ, obj({'query': {'type': 'string', 'maxLength': 80}, 'ticket_status': NAME_FIELD, 'mine': {'type': 'integer', 'enum': [0, 1]},
@@ -30,7 +35,8 @@ def tickets_list(query='', ticket_status=None, mine=None, contact=None, after=No
     'summary': 'Read one ticket: its linked messages, a page of its transcript, and what happened on it since.',
     'use_when': 'you work on a ticket or need its history.',
     'avoid_when': 'you only need the list; use tickets_list.',
-    'returns': '{ticket: the ticket, transcript: {items, next}, ticket_types: the valid ticket type names, conversation: '
+    'returns': '{ticket: the ticket, transcript: {items, next}, ticket_types: the valid ticket type names, ticket_statuses: '
+               '[{name, state: Open or Closed}], conversation: '
                '{messages: the newest messages of its chat on the chat\'s own channel with the sender, more: older ones '
                'exist (messages_list), history: status and owner changes, waiting_since: the customer\'s first unanswered '
                'message or null}, comments: the internal notes, mentioned_tickets: {name, subject, ticket_status} of the '
@@ -39,9 +45,9 @@ def tickets_list(query='', ticket_status=None, mine=None, contact=None, after=No
     'errors': '"Not found" or "Not permitted" for a ticket outside the user\'s scope.'})
 def tickets_read(name, after=None):
     from relay_core import tickets
-    from relay_core.ticket_settings import type_names
+    from relay_core.ticket_settings import status_names, type_names
     return {'ticket': tickets.read(name), 'transcript': tickets.transcript(name, after=after), 'ticket_types': type_names(),
-            **activity(name)}
+            'ticket_statuses': status_names(), **activity(name)}
 
 
 def activity(name):
@@ -72,13 +78,13 @@ def activity(name):
     'returns': '{name, ticket_status}.',
     'errors': '"Messages must be a list of 1-50 references"; messages of different business records, or of '
               'different contacts when the chat has no business record; an unknown ticket_type, with the valid '
-              'type names; "Choose an enabled agent", or "Not permitted" when assigned_to cannot reach the ticket.'})
+              'type names; "Choose an enabled agent", or "Not permitted" when assigned_to cannot reach the ticket.'}, once=True)
 def tickets_create(subject, messages, brief='', ticket_type=None, assigned_to=''):
     from relay_core.tickets import create
     return create(subject, messages, brief=brief, ticket_type=ticket_type, assigned_to=assigned_to)
 
 
-@tool('tickets_update', WRITE, obj({'name': TICKET, 'action': {'type': 'string', 'enum': list(ACTIONS)}, 'value': CURSOR | {'maxLength': 4000},
+@tool('tickets_update', WRITE, obj({'name': TICKET, 'action': {'type': 'string', 'enum': list(ACTIONS)}, 'value': VALUE,
                                     'mentions': {'type': 'array', 'items': EMAIL, 'maxItems': 10}},
                                    ('name', 'action')), {
     'summary': 'Change a ticket: set status or type, take it for the user, assign it to someone, claim it from AI, close or reopen it, or add an '
@@ -88,22 +94,38 @@ def tickets_create(subject, messages, brief='', ticket_type=None, assigned_to=''
                 'owner of a ticket without one; claim only stops the AI in its chat.',
     'avoid_when': 'you want to message the customer; use chat_send_text.',
     'returns': 'the updated ticket fields; for comment, all comments of the ticket.',
-    'errors': 'take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. '
-              'value is required for status (a status name), type (a ticket type name; an unknown one fails with '
-              'the valid names), assign (a user email) and comment (text); '
+    'errors': 'status, type and comment need value. take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. '
+              'an unknown type fails with the valid names; assign without value removes the owner; '
               'mentions go with comment only; "Not permitted" when assigning without the manager role (without it, take works on a ticket that has no owner, unless the '
               'managers switched that off), or when a mentioned '
               'colleague cannot read the ticket.'})
 def tickets_update(name, action, value=None, mentions=None):
     from relay_core import ticket_tags, tickets
+    from relay_core.mcp_tools.scope import is_scoped_agent
     from relay_core.ticket_settings import status_of
     if action in ('status', 'type', 'comment') and not value:
         raise ToolError(f'action {action} needs value')
     if mentions and action != 'comment':
         raise ToolError('mentions go with the comment action')
+    if action == 'take' and is_scoped_agent():
+        raise ToolError('A ticket belongs to a person. Leave it without an owner, or assign it to a colleague.')
     handlers = {'status': lambda: tickets.update_status(name, value), 'type': lambda: tickets.update_type(name, value),
                 'assign': lambda: tickets.assign(name, value or ''),
                 'take': lambda: tickets.take(name), 'claim': lambda: tickets.claim(name), 'close': lambda: tickets.close_and_release(name),
                 'reopen': lambda: tickets.update_status(name, status_of('Open')),
                 'comment': lambda: ticket_tags.add_comment(name, value, **({'mentions': mentions} if mentions else {}))}
     return handlers[action]()
+
+
+@tool('tickets_overview', READ, obj({'period': {'type': 'string', 'enum': ['today', '7d', '30d', 'custom'], 'description': 'The days to count; custom needs start and end.'},
+                                     'start': DATE | {'description': 'First day for custom, as YYYY-MM-DD.'},
+                                     'end': DATE | {'description': 'Last day for custom, as YYYY-MM-DD, today or earlier.'}}), {
+    'summary': 'Ticket figures: how many came in and were resolved, how fast, and the open and late work now per type and person.',
+    'use_when': 'the user asks how the ticket work goes, who has how much, or what is late.',
+    'avoid_when': 'you need the tickets themselves; use tickets_list, with reply "needed" for what to answer next.',
+    'returns': '{metrics: {range, totals: created, resolved and average times in seconds, people, groups, messages}, todo: '
+               '{types, mine, and assignees for a manager, each with open and overdue, overdue_hours}}. Only tickets the user may open count.',
+    'errors': '"Invalid dashboard range" for a wrong or too long custom range.'})
+def tickets_overview(period='7d', start=None, end=None):
+    from relay_core import ticket_dashboard
+    return {'metrics': ticket_dashboard.metrics(period, start, end), 'todo': ticket_dashboard.todo()}

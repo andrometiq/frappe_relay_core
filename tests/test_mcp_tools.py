@@ -46,7 +46,8 @@ CASES = {
                                              ('relay_core.identity', 'sender_user', {'channel': 'WhatsApp', 'linked_user': None})],
                           ((MSG,), {})),
     'reply_context': ({'contact': CON}, [('relay_core.reply_context', 'read',
-                                          {'persona': None, 'messages': {'items': [{'name': MSG, 'direction': 'Incoming'}]}}),
+                                          {'persona': None, 'messages': {'items': [{'name': MSG, 'direction': 'Incoming'}]},
+                                           'last_incoming': {'name': MSG, 'channel': CH, 'sender_endpoint': '919800000001'}}),
                                          ('relay_core.ai.hand_over', 'is_chat_taken_over', False),
                                          ('relay_core.identity', 'sender_user', {'channel': 'WhatsApp', 'linked_user': None})],
                       ((CON, 20), {})),
@@ -112,11 +113,14 @@ CASES = {
                            'with_total': 1})),
     'tickets_read': ({'name': 'TKT-00001'}, [('relay_core.tickets', 'read', {}), ('relay_core.tickets', 'transcript', {}),
                                              ('relay_core.ticket_settings', 'type_names', ['General']),
+                                             ('relay_core.ticket_settings', 'status_names', [{'name': 'Open', 'state': 'Open'}]),
                                              ('relay_core.mcp_tools.tickets', 'activity', {'comments': []})], (('TKT-00001',), {})),
     'tickets_create': ({'subject': 'Late', 'messages': [MSG]}, [('relay_core.tickets', 'create', {})],
                        (('Late', [MSG]), {'brief': '', 'ticket_type': None, 'assigned_to': ''})),
     'tickets_update': ({'name': 'TKT-00001', 'action': 'status', 'value': 'Closed'}, [('relay_core.tickets', 'update_status', {})],
                        (('TKT-00001', 'Closed'), {})),
+    'tickets_overview': ({'period': '30d'}, [('relay_core.ticket_dashboard', 'metrics', {}), ('relay_core.ticket_dashboard', 'todo', {})],
+                         (('30d', None, None), {})),
     'templates_list': ({'status': 'APPROVED'}, [('relay_core.whatsapp_templates', 'directory', {'data': [{'status': 'APPROVED'}, {'status': 'PENDING'}]})],
                        ((None,), {})),
     'templates_create': ({'channel': CH, 'name': 'order_ready', 'language': 'en', 'category': 'UTILITY',
@@ -356,6 +360,19 @@ class WrappedCallTests(unittest.TestCase):
         _, (_, target) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'reopen'},
                                   [('relay_core.ticket_settings', 'status_of', 'Open'), ('relay_core.tickets', 'update_status', {})])
         target.assert_called_once_with('TKT-00001', 'Open')
+
+    def test_an_ai_that_answers_customers_never_becomes_the_owner_of_a_ticket(self):
+        with patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=True), patch('relay_core.tickets.take') as take:
+            with self.assertRaisesRegex(registry.ToolError, 'belongs to a person'):
+                registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='take')
+            take.assert_not_called()
+
+    def test_assigning_without_a_value_removes_the_owner_and_a_new_ticket_takes_a_request_key(self):
+        _, (target,) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'assign'}, [('relay_core.tickets', 'assign', {})])
+        target.assert_called_once_with('TKT-00001', '')
+        self.assertIn('removes the owner', registry.TOOLS['tickets_update'].schema['properties']['value']['description'])
+        self.assertTrue(registry.TOOLS['tickets_create'].once)
+        self.assertIn('request_key', registry.TOOLS['tickets_create'].schema['properties'])
 
     def test_ticket_activity_names_the_mentioned_tickets_and_hides_the_teams_side_from_a_scoped_agent(self):
         from relay_core.mcp_tools import tickets
