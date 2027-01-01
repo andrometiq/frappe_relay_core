@@ -11,6 +11,8 @@ import FrappeReadField from "./frappe/FrappeReadField.vue";
 import RelaySelect from "./RelaySelect.vue";
 import CampaignValidation from './campaigns/CampaignValidation.vue';
 import CampaignPoll from './campaigns/CampaignPoll.vue';
+import CampaignFlow from './campaigns/CampaignFlow.vue';
+import CampaignFlowReport from './campaigns/CampaignFlowReport.vue';
 import { campaignError } from '../services/campaignErrors.js';
 import { useCampaigns } from "../composables/useCampaigns";
 import { coreApi } from "../services/coreApi";
@@ -41,9 +43,10 @@ const columns = [
   { key: "template_name", label: "Message", width: "minmax(140px,1fr)" },
   { key: "progress", label: "Sent / replied", width: "140px" },
 ];
-// A poll campaign lists only templates with a quick reply button.
-const templated = computed(() => type.value === "template" || type.value === "poll");
-const templateOptions = computed(() => templates.value.filter((row) => type.value !== "poll" || quickReplies(row).length)
+// A poll or message flow campaign lists only templates with a quick reply button.
+const buttoned = computed(() => type.value === "poll" || type.value === "flow");
+const templated = computed(() => type.value === "template" || buttoned.value);
+const templateOptions = computed(() => templates.value.filter((row) => !buttoned.value || quickReplies(row).length)
   .map((row) => ({ value: `${row.name}|${row.language}`, label: `${row.name} (${row.language})` })));
 const columnOptions = (field) => [{ value: "", label: field.key === "header_media" ? "Choose a column" : field.component === "media" ? "One file or link for every row" : "Fixed value" },
   ...(sheet.value?.columns || [])];
@@ -51,7 +54,7 @@ const headerField = computed(() => sheet.value?.fields.find((field) => field.key
 const missing = computed(() => sheet.value && mapping.value ? missingMapping(sheet.value.fields, mapping.value) : []);
 const counts = computed(() => campaign.value?.counts || {});
 const media = (kind) => channelFeature(capabilities.value, "WhatsApp", "media." + kind);
-const types = computed(() => messageTypes(["photo", "video", "document"].filter(media)));
+const types = computed(() => messageTypes(["photo", "video", "document"].filter(media), Boolean(capabilities.value?.flows && channelFeature(capabilities.value, "WhatsApp", "campaign_flows"))));
 const columnsUsed = computed(() => placeholders(text.value));
 const ready = computed(() => title.value.trim().length >= 3 && (!manyNumbers.value || number.value) && (templated.value ? template.value : type.value !== "text" || text.value.trim()));
 const noApprovedTemplates = computed(() => templated.value && !busy.value && !templateOptions.value.length && (!manyNumbers.value || number.value));
@@ -127,7 +130,7 @@ function chooseNumber(value) {
 }
 async function create() {
   const [template_name, language] = template.value.split("|");
-  const values = templated.value ? { template_name, language, ...(type.value === "poll" ? { poll: 1 } : {}) } : { message: campaignMessage(type.value, text.value) };
+  const values = templated.value ? { template_name, language, ...(buttoned.value ? { [type.value]: 1 } : {}) } : { message: campaignMessage(type.value, text.value) };
   if (await workspace.create({ title: title.value, ...values, ...(number.value ? { channel: number.value } : {}) })) { routeCampaign(campaign.value.name); creating.value = false; }
 }
 async function chooseFile(event) {
@@ -190,10 +193,11 @@ const campaignSentinel = useLoadMore({ loading: busy, hasMore: () => workspace.n
         </div>
         <div v-if="noApprovedTemplates" class="campaign-note campaign-empty" role="status">
           <FeatherIcon name="file-text" :size="20" />
-          <div><strong>No approved template yet</strong><p>{{ type === 'poll' ? 'A poll campaign needs an approved template with a quick reply button, such as Vote Now.' : 'A campaign needs a template that Meta has approved.' }} Create one in Templates; approval usually takes under a day.</p></div>
+          <div><strong>No approved template yet</strong><p>{{ buttoned ? `This campaign needs an approved template with quick reply buttons, such as ${type === 'poll' ? 'Vote Now' : 'Yes and No'}.` : 'A campaign needs a template that Meta has approved.' }} Create one in Templates; approval usually takes under a day.</p></div>
           <a class="relay-button relay-button--outline" href="#/whatsapp">Go to Templates</a>
         </div>
         <p v-if="type === 'poll'" class="campaign-note">The template goes to everyone. When a person taps its opt-in button, Relay asks your poll question. You set up the question and buttons on the next page.</p>
+        <p v-if="type === 'flow'" class="campaign-note">The template goes to everyone. When a person taps a button, your message flow goes on with the step for that button, sends its reminders and reports the result here. You choose the flow on the next page.</p>
         <div v-if="!templated" class="campaign-actions">
           <FormControl v-model="text" type="textarea" :rows="4" :label="type === 'text' ? 'Message' : 'Caption (optional)'"
             :placeholder="'Hi {{Name}}, your order is ready'" />
@@ -231,6 +235,12 @@ const campaignSentinel = useLoadMore({ loading: busy, hasMore: () => workspace.n
       </FrappeFormSection>
       <FrappeFormSection v-if="campaign.poll" title="Poll">
         <CampaignPoll :campaign="campaign" :busy="busy" @save="workspace.configurePoll" />
+      </FrappeFormSection>
+      <FrappeFormSection v-if="campaign.flow" title="Message flow">
+        <CampaignFlow :campaign="campaign" :busy="busy" @save="workspace.configureFlow" @control="workspace.controlFlow" />
+      </FrappeFormSection>
+      <FrappeFormSection v-if="campaign.flow?.outcomes" title="Answers">
+        <CampaignFlowReport :campaign="campaign" />
       </FrappeFormSection>
       <FrappeFormSection v-if="campaign.status === 'Draft'" title="1. Upload recipients"
         description="Upload a sheet. Uploading again replaces the people not messaged yet.">

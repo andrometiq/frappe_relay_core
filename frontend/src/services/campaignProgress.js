@@ -58,9 +58,10 @@ export function headerFilesNotice(attachment, media) {
 }
 
 // Message types a campaign can send: a template, text, or a media kind the WhatsApp channel registry offers.
-export function messageTypes(mediaKinds) {
+// Message flow needs a channel whose campaigns can go on with a flow, and the Flows switch.
+export function messageTypes(mediaKinds, flows = false) {
   const media = ["photo", "video", "document"].filter((kind) => mediaKinds.includes(kind));
-  return [{ value: "template", label: "Template" }, { value: "poll", label: "Poll" }, { value: "text", label: "Text" },
+  return [{ value: "template", label: "Template" }, { value: "poll", label: "Poll" }, ...(flows ? [{ value: "flow", label: "Message flow" }] : []), { value: "text", label: "Text" },
     ...media.map((kind) => ({ value: kind, label: kind[0].toUpperCase() + kind.slice(1) }))];
 }
 

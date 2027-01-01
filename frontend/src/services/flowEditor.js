@@ -1,5 +1,8 @@
 // Flow steps as the server stores them (relay_core/flows/contracts.py) and the plain fields the step editor shows.
+import { cleanSettings, cleanWaiting, links } from './flowWaiting.js'
+
 export const STEP_KINDS = [
+  { value: 'template', label: 'Wait for the answer to the campaign message', group: 'Campaign' },
   { value: 'input', label: 'Ask a question' },
   { value: 'reply', label: 'Send a message' },
   { value: 'condition', label: 'Branch on an answer' },
@@ -71,24 +74,25 @@ export function moveStep(steps, index, delta) {
 // Removing a step also clears links that pointed at it, so the server reports a missing branch instead of a stale one.
 export function removeStep(steps, index) {
   const [removed] = steps.splice(index, 1)
-  for (const step of steps) for (const key of ['next', 'then', 'otherwise']) if (step[key] === removed.id) step[key] = ''
+  for (const step of steps) for (const [holder, key] of links(step)) if (holder[key] === removed.id) holder[key] = ''
 }
 
 export function renameStep(steps, step, id) {
   const previous = step.id
   step.id = id
-  for (const other of steps) for (const key of ['next', 'then', 'otherwise']) if (other[key] === previous) other[key] = id
+  for (const other of steps) for (const [holder, key] of links(other)) if (holder[key] === previous) holder[key] = id
 }
 
 const OPTIONAL = ['next', 'max_visits', 'min_length', 'max_length', 'minimum', 'maximum', 'error_text', 'button', 'category', 'variable']
 
 // One step as the server accepts it: empty optional fields left out, numbers as numbers.
 export function cleanStep(step) {
-  const { _arguments, ...result } = step
+  const { _arguments, ...result } = cleanWaiting(step)
   for (const key of OPTIONAL) if (result[key] === '' || result[key] === null || result[key] === undefined) delete result[key]
   for (const key of ['max_visits', 'min_length', 'max_length', 'minimum', 'maximum', 'seconds']) if (key in result) result[key] = Number(result[key])
-  if (TERMINAL.includes(result.kind) || result.kind === 'condition' || result.kind === 'ai_skill' && result.on_reply === 'Stop') delete result.next
-  if (result.kind !== 'input') for (const key of ['input_type', 'choices', 'optional', 'integer_only', 'accept', 'min_length', 'max_length', 'error_text', 'button']) delete result[key]
+  if (TERMINAL.includes(result.kind) || ['condition', 'template'].includes(result.kind) || result.kind === 'ai_skill' && result.on_reply === 'Stop') delete result.next
+  if (!['input', 'template'].includes(result.kind)) for (const key of ['choices', 'error_text']) delete result[key]
+  if (result.kind !== 'input') for (const key of ['input_type', 'optional', 'integer_only', 'accept', 'min_length', 'max_length', 'button']) delete result[key]
   if (result.kind === 'input' && !['choice', 'multi_choice'].includes(result.input_type)) delete result.choices
   if (result.kind === 'input' && result.input_type !== 'content') delete result.accept
   if (result.kind === 'input' && result.input_type !== 'text') { delete result.min_length; delete result.max_length }
@@ -101,7 +105,7 @@ export function flowValues(draft) {
   return {
     title: draft.title, command: draft.command || '', keywords: draft.keywords || '', template_button: draft.template_button || '',
     channel: draft.channel, execution_user: draft.execution_user, business_doctype: draft.business_doctype,
-    nodes: draft.nodes.map(cleanStep),
+    nodes: draft.nodes.map(cleanStep), ...(draft.settings === undefined ? {} : { settings: cleanSettings(draft.settings) }),
   }
 }
 
@@ -120,6 +124,8 @@ export function hasUnpublished(flow) {
   const nodes = typeof flow.nodes === 'string' ? JSON.parse(flow.nodes) : flow.nodes.map(cleanStep)
   if (canonical(nodes) !== canonical(JSON.parse(flow.published_nodes))) return true
   const settings = flow.published_settings
+  const own = value => canonical(cleanSettings(typeof value === 'string' ? JSON.parse(value || '{}') : value))
+  if (settings && own(flow.settings) !== own(settings.settings)) return true
   return Boolean(settings && ['channel', 'execution_user', 'business_doctype', 'command', 'keywords', 'template_button']
     .some(key => (flow[key] || '') !== (settings[key] || '')))
 }
@@ -129,6 +135,7 @@ export function nextLabel(steps, index) {
   const step = steps[index]
   if (TERMINAL.includes(step.kind) || step.kind === 'ai_skill' && step.on_reply === 'Stop') return 'Flow ends'
   if (step.kind === 'condition') return 'Branches'
+  if (step.kind === 'template') return 'Goes on by button'
   if (step.next) return 'Then ' + step.next
   return index + 1 < steps.length ? 'Then ' + steps[index + 1].id : 'Flow ends'
 }

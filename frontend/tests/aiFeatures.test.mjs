@@ -24,7 +24,8 @@ test('conversation summary and ticket AI controls follow the AI flag', async () 
   assert.match(tickets, /<TicketPanel [^>]*:ai-enabled="aiEnabled"/)
   const panel = await read('components/tickets/TicketPanel.vue')
   assert.match(panel, /const aiShown = computed\(\(\) => Boolean\(props\.aiEnabled && props\.ticket\.conversation_key/)
-  assert.match(panel, /<div v-if="aiShown" class="ticket-panel__ai">/)
+  assert.match(panel, /<TicketDetails [^>]*:ai-shown="aiShown"/)
+  assert.match(await read('components/tickets/TicketDetails.vue'), /<section v-if="aiShown" aria-label="AI in this chat">/)
 })
 
 test('only a System Manager sees the AI switch in Settings', async () => {
@@ -66,14 +67,15 @@ test('flow picker and existing AI step controls follow live capabilities without
   const render = new Function('Vue', compile(template, { prefixIdentifiers: true }).code)(Vue)
   const capabilities = Vue.ref({ flows: true, manage: true, ai: true })
   const draft = Vue.ref({ nodes: [{ ...editor.newStep('ai_skill', []), ai_skill: 'Local support' }] })
-  const stepKind = Vue.ref('ai_skill')
-  const availableStepKinds = new Function('computed', 'STEP_KINDS', 'capabilities',
+  const stepKind = Vue.ref('ai_skill'), campaign = Vue.ref(false)
+  const availableStepKinds = new Function('computed', 'STEP_KINDS', 'capabilities', 'campaign',
     source.match(/const availableStepKinds = [^\n]+/)[0] + '; return availableStepKinds')(
-      Vue.computed, editor.STEP_KINDS, capabilities)
-  const addStep = new Function('availableStepKinds', 'draft', 'stepKind', 'newStep',
+      Vue.computed, editor.STEP_KINDS, capabilities, campaign)
+  const addStep = new Function('availableStepKinds', 'draft', 'stepKind', 'newStep', 'campaign',
     source.match(/function addStep\(\) \{[\s\S]*?\n\}/)[0] + '; return addStep')(
-      availableStepKinds, draft, stepKind, editor.newStep)
-  const view = { ...editor, capabilities, draft, stepKind, availableStepKinds, addStep,
+      availableStepKinds, draft, stepKind, editor.newStep, campaign)
+  const { isWaiting } = await import('../src/services/flowWaiting.js')
+  const view = { ...editor, campaign, isWaiting, nextText: index => editor.nextLabel(draft.value.nodes, index), otherSteps: () => [], templates: [], capabilities, draft, stepKind, availableStepKinds, addStep,
     stepGroup: 'Standard', canEdit: true, busy: false, stepOptions: [], stepReference: () => ({ label: 'AI skill' }) }
   const FormControl = { props: ['label', 'options'], setup: props => () => Vue.h('label', [props.label,
     ...(props.options || []).map(option => Vue.h('option', option.label || option))]) }
