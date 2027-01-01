@@ -396,6 +396,7 @@ def own_account(channel):
         assert 'execution_user' in str(error), error
     frappe.set_user('flow-runner@example.invalid')
     try:
+        assert flows.defaults()['execution_user'] == 'flow-runner@example.invalid' and flows.defaults()['campaign_channel'] == channel
         checked = flows_validate(values)
         assert checked['execution_user'] == 'flow-runner@example.invalid' and checked['times'][0]['end']['after'], checked
         assert flows_save(values)['execution_user'] == 'flow-runner@example.invalid'
@@ -460,6 +461,220 @@ def chat_history(channel):
     frappe.db.set_value('Relay Campaign Recipient', row, 'request_key', row + '-retry1')  # Sent again after this message.
     assert attachments.read(first.name).data == pdf(answers), 'The first message of a retried row keeps its PDF'
     print('PASS the message, its PDF and the reminders are in a chat that opened later, in order and once')
+
+
+def clocks(channel):
+    """The database's clock may be in another time zone than the site's: every wait keeps its length and every shown time is right."""
+    for zone in ('-11:00', '+00:00', '+13:00'):
+        frappe.db.sql('SET time_zone=%s', zone)
+        try:
+            quiet, lost = numbers(2)
+            title = campaign(channel, flow(channel, plain()), [quiet, lost])
+            now = frappe.utils.now_datetime()
+            delivered(only=[quiet])
+            assert abs((run_of(title, quiet).waiting_since - now).total_seconds()) < 60, (zone, run_of(title, quiet).waiting_since, now)
+            delivered('sent', only=[lost])
+            delivered('failed', only=[lost])
+            assert abs((run_of(title, lost).ended_at - now).total_seconds()) < 60, (zone, run_of(title, lost).ended_at, now)
+            bulk.retry_failed(title)
+            settle()
+            delivered(only=[lost])
+            waiting = run_of(title, lost)
+            assert waiting.status == 'Waiting' and abs((waiting.waiting_since - now).total_seconds()) < 60, (zone, waiting)
+            pass_time(28)
+            assert HUB.templates(quiet) == ['plain_question'], (zone, 'too early')
+            pass_time(3)
+            assert HUB.templates(quiet) == ['plain_question', 'text_reminder'], (zone, 'too late')
+            pass_time(61)
+            assert outcome(title, quiet) == ('Waiting', ''), zone
+            pass_time(61)
+            assert outcome(title, quiet) == ('Completed', 'Accepted by silence'), (zone, outcome(title, quiet))
+            closed, = numbers(1)
+            title = campaign(channel, flow(channel, plain()), [closed])
+            delivered(only=[closed])
+            campaign_flows.control(title, 'close')
+            settle()
+            assert abs((run_of(title, closed).ended_at - frappe.utils.now_datetime()).total_seconds()) < 60, zone
+            write(closed, 'Hello')
+            reply = frappe.db.get_value('Relay Campaign Recipient', {'campaign': title, 'destination': closed}, 'replied_at')
+            assert reply and abs((reply - frappe.utils.now_datetime()).total_seconds()) < 60, (zone, reply)
+        finally:
+            frappe.db.sql('SET time_zone=SYSTEM')
+    print('PASS a database clock 16 hours behind, 5 hours behind and 7 hours ahead of the site: same waits, right times')
+
+
+def one_bad_batch(channel):
+    """A campaign whose reminders fail does not hold the others, one bad row does not hold its campaign, and a bad run stops with a reason."""
+    from relay_core.flows import template_sends
+    bad, mixed, good = [numbers(3) for _ in range(3)]
+    titles = [campaign(channel, flow(channel, plain()), people) for people in (bad, mixed, good)]
+    delivered()
+    real, broken = template_sends.deliver_campaign, {*bad, mixed[1]}
+
+    def deliver(hub, doc, group):
+        if broken & {run.destination for run, *_ in group}:
+            raise KeyError('Synthetic bad row')
+        return real(hub, doc, group)
+    with patch.object(template_sends, 'deliver_campaign', side_effect=deliver):
+        pass_time(31)
+        assert all(len(HUB.templates(number)) == 2 for number in (*good, mixed[0], mixed[2])), 'The others go out in the same minute'
+        assert {run_of(titles[0], number).tries for number in bad} == {1} and outcome(titles[0], bad[0]) == ('Waiting', '')
+        for _ in range(due.TRIES):
+            pass_time(140)
+    assert all(outcome(titles[0], number) == ('Cancelled', 'Stopped') and len(HUB.templates(number)) == 1 for number in bad), outcome(titles[0], bad[0])
+    rows = {row['destination']: row for row in reports.report(titles[1])['items']}
+    assert 'failed 8 times' in rows[mixed[1]]['reason'] and rows[mixed[0]]['outcome'] == 'Accepted by silence', rows
+    print('PASS a bad campaign or row does not hold the others; it stops after a few tries with a reason in the report')
+
+
+def real_silence(channel):
+    """Silence counts only for a delivered message, and only when a reminder went out."""
+    fine, offline, refused, later, half, wrote = people = numbers(6)
+    title = campaign(channel, flow(channel, plain()), people)
+    delivered('sent')
+    delivered(only=[fine, refused, later, half])
+    write(wrote, 'What is this?')  # Who writes got the message, also without a receipt.
+    HUB.refuse |= {refused}
+    pass_time(31)
+    delivered('failed', only=[key for key, row in HUB.sent.items() if '-w0-1-1' in key and row['to'] in (later, half)])
+    pass_time(61)
+    delivered('failed', only=[key for key, row in HUB.sent.items() if '-w0-1-2' in key and row['to'] == later])
+    pass_time(61)
+    HUB.refuse.clear()
+    rows = {row['destination']: row for row in reports.report(title)['items']}
+    found = {number: (rows[number]['outcome'], rows[number]['reminders'], rows[number]['reminders_refused']) for number in people}
+    assert found == {fine: ('Accepted by silence', 2, 0), offline: ('Not delivered', 2, 0), refused: ('Reminder not sent', 0, 2),
+                     later: ('Reminder not sent', 0, 2), half: ('Accepted by silence', 1, 1), wrote: ('Accepted by silence', 2, 0)}, found
+    assert 'not delivered in time' in rows[offline]['reason'] and 'No reminder' in rows[refused]['reason'], rows[offline]
+    flow_report = bulk.read(title)['flow']
+    assert (flow_report['reminders'], flow_report['reminders_refused']) == (7, 5), flow_report
+    delivered('failed', only=[offline])  # The failure comes late: a retry still opens the run again.
+    bulk.retry_failed(title)
+    settle()
+    delivered(only=[offline])
+    assert outcome(title, offline) == ('Waiting', ''), outcome(title, offline)
+    print('PASS silence after an undelivered message or without any reminder is not an acceptance; refused reminders are shown, not counted')
+
+
+def channel_off(channel):
+    """A channel that is off for a moment holds the runs; after days it ends them with a reason."""
+    short, tapped, long = numbers(3)
+    first, second = [campaign(channel, flow(channel, plain()), people) for people in ([short, tapped], [long])]
+    delivered()
+    frappe.db.set_value('Relay Channel', channel, 'enabled', 0)
+    pass_time(31)
+    pass_time(31)
+    assert outcome(first, short) == ('Waiting', '') and len(HUB.templates(short)) == 1 and run_of(first, short).held_since
+    frappe.db.set_value('Relay Channel', channel, 'enabled', 1)
+    campaign_flows.control(second, 'pause')
+    pass_time(11)
+    assert len(HUB.templates(short)) == 1, 'Answers that waited in Hub come first'
+    tap(tapped, 'Yes')
+    pass_time(11)
+    assert len(HUB.templates(short)) == 2 and outcome(first, tapped) == ('Completed', 'Confirmed') and not run_of(first, short).held_since
+    campaign_flows.control(first, 'close')
+    campaign_flows.control(second, 'resume')
+    frappe.db.set_value('Relay Channel', channel, 'enabled', 0)
+    pass_time(60)
+    frappe.db.set_value('Relay Flow Run', run_of(second, long).name, 'held_since', frappe.utils.add_days(frappe.utils.now_datetime(), -4))
+    pass_time(60)
+    frappe.db.set_value('Relay Channel', channel, 'enabled', 1)
+    frappe.db.commit()
+    assert outcome(second, long) == ('Cancelled', 'Stopped') and 'off for more than 3 days' in run_of(second, long).reason, run_of(second, long)
+    print('PASS a channel that is off holds the runs, lets waiting answers in first, and ends them only after days')
+
+
+def quiet_and_pause(channel):
+    """A late limit that writes waits for the end of the quiet hours; a flow paused by hand stays paused when the campaign goes on."""
+    nodes = plain()
+    nodes[0].update(reminders=[], timeout={'after': 1, 'unit': 'hours', 'next': 'last'})
+    nodes += [{'id': 'last', 'kind': 'reply', 'template': {'name': 'text_reminder', 'language': 'en', 'values': {}}, 'next': 'silent'},
+              {'id': 'silent', 'kind': 'end', 'outcome': 'Accepted by silence'}]
+    clock = lambda minutes: frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=minutes).strftime('%H:%M')
+    number, = numbers(1)
+    title = campaign(channel, flow(channel, nodes, {'quiet_from': clock(-5), 'quiet_to': clock(120)}), [number])
+    delivered()
+    frappe.db.set_value('Relay Flow Run', run_of(title, number).name, 'due_at', frappe.utils.now_datetime())  # As after a resume.
+    minute()
+    due_at = run_of(title, number).due_at
+    assert len(HUB.templates(number)) == 1 and due_at.strftime('%H:%M') == clock(120), due_at
+    person, other = numbers(2)
+    hand, whole = [campaign(channel, flow(channel, plain()), [one]) for one in (person, other)]
+    campaign_flows.control(hand, 'pause')
+    for name in (hand, whole):
+        frappe.db.set_value('Relay Campaign', name, 'status', 'Running')
+        bulk.control(name, 'pause')
+        bulk.control(name, 'resume')
+    states = [frappe.db.get_value('Relay Campaign', name, 'flow_state') for name in (hand, whole)]
+    assert states == ['Paused', 'Open'], states
+    campaign_flows.control(hand, 'resume')
+    bulk.control(hand, 'pause')
+    bulk.control(hand, 'resume')
+    assert frappe.db.get_value('Relay Campaign', hand, 'flow_state') == 'Open'
+    settle()
+    print('PASS a limit that writes respects the quiet hours; a flow paused by hand stays paused when its campaign goes on')
+
+
+def person_needed(channel):
+    """A new number without a business record gets an ordinary ticket before the promise; without a ticket nobody is promised anything."""
+    from relay_core.flows import service
+    nodes = plain()
+    nodes[1:2] = [{'id': 'confirmed', 'kind': 'ticket', 'text': 'Call back {{row.body_1}}', 'next': 'thankyou'}]
+    nodes[-1] = {'id': 'thanks', 'kind': 'handoff', 'text': 'A colleague will write to you.'}
+    nodes.append({'id': 'thankyou', 'kind': 'end', 'text': 'Noted.', 'outcome': 'Confirmed'})
+    hand, asks, unlucky = people = numbers(3)
+    title = campaign(channel, flow(channel, nodes), people)
+    delivered()
+    order, real_send, real_ticket = [], service.send, service.flow_ticket
+    with patch.object(service, 'send', side_effect=lambda *args, **more: (order.append(args[4]), real_send(*args, **more))[1]), \
+            patch.object(service, 'flow_ticket', side_effect=lambda *args: (order.append('ticket'), real_ticket(*args))[1]):
+        tap(hand, 'No')
+        order.clear()
+        choose(hand, 'Amount is wrong')
+    assert order == ['ticket', 'A colleague will write to you.'], order
+    assert outcome(title, hand) == ('Handoff', 'Handed over') and HUB.texts(hand)[-1] == 'A colleague will write to you.'
+    tap(asks, 'Yes')
+    assert outcome(title, asks) == ('Completed', 'Confirmed') and HUB.texts(asks) == ['Noted.']
+    for number, subject in ((hand, 'A colleague will write to you.'), (asks, 'Call back Person ' + asks[-3:])):
+        contact = frappe.db.get_value('Relay Contact Endpoint', {'endpoint': number}, 'relay_contact')
+        rows = frappe.db.sql("""SELECT DISTINCT t.name, t.subject, t.assigned_to FROM `tabRelay Ticket` t JOIN `tabRelay Ticket Message` l ON l.parent=t.name
+            JOIN `tabRelay Message` m ON m.name=l.message WHERE m.relay_contact=%s""", contact, as_dict=True)
+        assert [(row.subject, row.assigned_to) for row in rows] == [(subject, 'flow-runner@example.invalid')], rows
+        assert frappe.db.exists('Notification Log', {'document_name': rows[0].name, 'for_user': 'flow-runner@example.invalid'}), 'Its owner is told'
+    tap(unlucky, 'No')
+    with patch.object(service, 'ordinary_ticket', side_effect=ValueError('Synthetic refusal')):
+        choose(unlucky, 'Amount is wrong')
+    run = run_of(title, unlucky)
+    assert (run.status, run.outcome) == ('Cancelled', 'Stopped') and 'A colleague will write to you.' not in HUB.texts(unlucky), (run, HUB.texts(unlucky))
+    row = next(row for row in reports.report(title)['items'] if row['destination'] == unlucky)
+    assert row['reason'] == 'The ticket could not be made: Synthetic refusal', row
+    assert frappe.db.exists('Notification Log', {'document_type': 'Relay Contact', 'document_name': run.relay_contact, 'for_user': 'flow-runner@example.invalid'})
+    print('PASS a person without a business record gets a ticket before the promise; without a ticket there is no promise and staff are told')
+
+
+def sheet_names(channel):
+    """The report, its search and the Excel file use the sheet's names of people and columns."""
+    from io import BytesIO
+    from openpyxl import load_workbook
+    number, plain_one = people = numbers(2)
+    title = 'Names ' + number
+    bulk.create_with_rows(title, [{'phone': number, 'Customer name': 'Āsha Traders', 'Dues': '5'}, {'phone': plain_one, 'Customer name': '', 'Dues': '6'}],
+        template_name='text_reminder', language='en', channel=channel, flow=flow(channel, plain()),
+        mapping={'phone': 'phone', 'fields': {'body:1': 'Dues'}}, buttons={'Yes': 'confirmed', 'No': 'reason'})
+    settle()
+    bulk.control(title, 'start')
+    settle()
+    delivered()
+    for answered in (False, True):  # With the answer the number becomes a contact that is named by its number.
+        rows = reports.report(title)
+        assert [(row['person'], row['destination']) for row in rows['items']] == [('Āsha Traders', number), (None, plain_one)], rows['items']
+        assert rows['columns'] == {'body_1': 'Dues'} and [row['destination'] for row in reports.report(title, query='asha tr')['items']] == [number]
+        if not answered:
+            tap(number, 'Yes')
+    reports.download(title)
+    head = [cell.value for cell in next(load_workbook(BytesIO(frappe.response.filecontent)).active.iter_rows())]
+    assert 'Dues' in head and 'body_1' not in head, head
+    print('PASS the report finds and shows the names and columns of the sheet')
 
 
 def campaign_without_flow(channel):
@@ -542,7 +757,8 @@ if __name__ == '__main__':
         try:
             number = fixtures()
             for check in (whole_example, own_document, repeated_and_crossing, choice_to_opt_out, limits, pause_and_close, failures,
-                          changed_flow, by_mcp, chat_history, own_account, chat_flows, races):
+                          changed_flow, by_mcp, chat_history, own_account, clocks, one_bad_batch, real_silence, channel_off, quiet_and_pause,
+                          person_needed, sheet_names, chat_flows, races):
                 if len(sys.argv) < 2 or check.__name__ in sys.argv[1:]:
                     check(number)
             print('ALL PASS')

@@ -4,15 +4,20 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from frappe import _dict  # noqa: E402
+
 from relay_core import campaign_flows, campaign_flow_report as reports  # noqa: E402
+from relay_core.bulk_sheet import person_name  # noqa: E402
 from relay_core.channels import channel  # noqa: E402
-from relay_core.flows import campaign_runs  # noqa: E402
+from relay_core.flows import campaign_runs, due  # noqa: E402
 from relay_core.flows.contracts import definition  # noqa: E402
 from relay_core.flows.examples import EXAMPLES  # noqa: E402
+from relay_core.hub import HubError  # noqa: E402
 
 NODES = EXAMPLES['balance_confirmation']['nodes']
 MAPPED = {'Yes': 'confirmed', 'No': 'reason'}
@@ -112,6 +117,53 @@ class LateTests(unittest.TestCase):
         self.assertTrue(campaign_runs.unanswered(NODES, silent))
         self.assertFalse(campaign_runs.unanswered(NODES, answered))
         self.assertTrue(campaign_runs.unanswered(NODES, {'_visits': {'answer': 1, 'reason': 1}, 'answer': 'No'}))
+
+
+class SilenceTests(unittest.TestCase):
+    def test_silence_needs_a_delivered_message_and_one_reminder(self):
+        node, run = NODES[0], _dict(step=0, campaign='c')
+        marks = [due.refused_mark(node, {}, number) for number in (1, 2)]
+        with patch.object(campaign_runs, 'was_delivered', return_value=False):
+            self.assertEqual(due.unasked(run, {}, node)[0], 'Not delivered')
+        with patch.object(campaign_runs, 'was_delivered', return_value=True):
+            self.assertIsNone(due.unasked(run, {}, node))
+            self.assertIsNone(due.unasked(run, {'_refused': marks[:1]}, node))
+            self.assertEqual(due.unasked(run, {'_refused': marks}, node)[0], 'Reminder not sent')
+            self.assertIsNone(due.unasked(run, {'_refused': marks}, {**node, 'reminders': []}))
+            self.assertIsNone(due.unasked(run, {'_refused': marks, '_visits': {'answer': 2}}, node), 'A new visit has its own reminders')
+
+    def test_only_a_hub_without_an_answer_is_unreachable(self):
+        def error(detail='', **values):
+            return HubError('x', {'provider': 'Hub', 'error': values} if values else None, detail)
+        for failure, expected in ((error(), True), (error(http_status=401), True), (error(http_status=400), False),
+                                  (error('Row 3 is invalid'), False), (KeyError('x'), False)):
+            self.assertEqual(due.is_unreachable(failure), expected, failure)
+
+
+class NameTests(unittest.TestCase):
+    def test_the_best_name_column_of_the_sheet_is_used(self):
+        for row, name in (({'Name': '91900', 'Customer Name': ' Asha  Traders '}, 'Asha Traders'), ({'Name': '91900', 'Balance': '5'}, ''),
+                          ({'Name': '91900', 'Shop': 'Shop 1', 'customer': 'Ravi'}, 'Ravi')):
+            self.assertEqual(person_name(row, 'Name'), name)
+
+    def test_the_report_names_values_as_the_sheet_does(self):
+        doc = _dict(column_map=json.dumps({'phone': 'Mobile', 'fields': {'body:1': 'Shop'}, 'fixed': {'body:2': '5'}}))
+        self.assertEqual(reports.columns(doc, snapshot()['fields']), {'body_1': 'Shop', 'body_2': 'Body value 2'})
+
+
+class DefaultTests(unittest.TestCase):
+    def test_a_new_flow_runs_as_its_maker_when_allowed_on_the_only_channel(self):
+        from relay_core.flows import service
+        with patch.object(service, 'require_access') as access, patch.object(service.features, 'require'), \
+                patch('relay_core.flows.trial.only_channel', side_effect=lambda feature: 'CH-1' if feature == 'campaign_flows' else None), \
+                patch.object(service, 'frappe', SimpleNamespace(session=_dict(user='me'), _dict=_dict)), patch.object(service, 'check_actor') as check:
+            self.assertEqual(service.defaults(), {'execution_user': 'me', 'channel': '', 'campaign_channel': 'CH-1'})
+            check.side_effect = ValueError('Execution identity is not permitted')
+            self.assertEqual(service.defaults()['execution_user'], '')
+            access.side_effect = PermissionError
+            with self.assertRaises(PermissionError):
+                service.defaults()
+            access.assert_called_with(manage=True)
 
 
 class ReportTests(unittest.TestCase):

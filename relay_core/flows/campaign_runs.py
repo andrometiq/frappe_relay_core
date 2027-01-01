@@ -1,4 +1,5 @@
 """Runs of a flow that starts from a campaign: one per recipient row, from the sent template to an outcome."""
+import datetime
 import json
 import re
 
@@ -13,7 +14,7 @@ from relay_core.flows.contracts import definition
 
 RUN, RECIPIENT = 'Relay Flow Run', 'Relay Campaign Recipient'
 PREFIX = 'RELAY-FR-'
-OPTED_OUT, NOT_DELIVERED, STOPPED, HANDED_OVER = 'Opted out', 'Not delivered', 'Stopped', 'Handed over'
+OPTED_OUT, NOT_DELIVERED, STOPPED, HANDED_OVER, NOT_REMINDED = 'Opted out', 'Not delivered', 'Stopped', 'Handed over', 'Reminder not sent'
 REACHED, LOST = ('Sent', 'Delivered', 'Read'), ('Failed', 'Rejected', 'Cancelled')
 OPEN = ('Waiting', 'Running')
 STOP = 'STOP'  # A button mapped to this opts the number out; step names are lower case.
@@ -21,6 +22,12 @@ STOP = 'STOP'  # A button mapped to this opts the number out; step names are low
 CHOICE = re.compile(r'cflow:([\w-]+):(\d+):(\d+):(\d+)')
 REMINDER = re.compile(r'(.+)-w(\d+)-\d+-\d+')
 CHUNK = 500
+# How long ago a row changed. Its time is the database's clock, which can be in another time zone than the site's.
+AGE = 'TIMESTAMPDIFF(MICROSECOND, r.modified, NOW(6)) AS age'
+
+
+class ChannelOff(ValueError):
+    """The channel cannot send now; the run waits for it."""
 
 
 class Repeated(Exception):
@@ -62,6 +69,11 @@ def campaign_row(name: str):
                                                         'arguments', 'execution_user'], as_dict=True)
 
 
+def changed_at(row) -> datetime.datetime:
+    """When a row read with AGE changed, on the site's clock."""
+    return frappe.utils.now_datetime() - datetime.timedelta(microseconds=max(0, int(row.age or 0)))
+
+
 def open_runs(campaign, rows) -> None:
     """Insert the run of each recipient row. The name comes from the row, so a second insert changes nothing."""
     from relay_core.automation.contracts import canonical
@@ -77,7 +89,7 @@ def open_runs(campaign, rows) -> None:
     now, user, values = frappe.utils.now_datetime(), frappe.session.user, []
     start = version.nodes[0]
     for row in rows:
-        since, contact = frappe.utils.get_datetime(row.modified), endpoints.get(row.destination)
+        since, contact = changed_at(row), endpoints.get(row.destination)
         state = {'row': row_values(fields, json.loads(row.arguments or '{}')), '_visits': {start['id']: 1}}
         values.append((run_name(row.name), now, now, user, user, 0, version.flow, version.name, digest('campaign', row.name),
                        campaign.name, row.name, row.destination, contact, generations.get(contact) or 0, 'Waiting', 0,
@@ -114,7 +126,7 @@ def sync(name: str) -> None:
 
 def open_missing(campaign) -> None:
     while True:
-        rows = frappe.db.sql(f'''SELECT r.name, r.destination, r.arguments, r.status, r.modified FROM `tab{RECIPIENT}` r
+        rows = frappe.db.sql(f'''SELECT r.name, r.destination, r.arguments, r.status, {AGE} FROM `tab{RECIPIENT}` r
             LEFT JOIN `tab{RUN}` f ON f.name=CONCAT(%s, r.name) WHERE r.campaign=%s AND r.status IN %s AND f.name IS NULL
             ORDER BY r.sheet_row LIMIT {CHUNK}''', (PREFIX, campaign.name, REACHED), as_dict=True)
         open_runs(campaign, rows)
@@ -124,7 +136,7 @@ def open_missing(campaign) -> None:
 
 
 def waiting_rows(campaign, where: str, values: tuple):
-    return frappe.db.sql(f'''SELECT f.name, f.values, r.modified, r.status FROM `tab{RUN}` f JOIN `tab{RECIPIENT}` r
+    return frappe.db.sql(f'''SELECT f.name, f.values, {AGE}, r.status FROM `tab{RUN}` f JOIN `tab{RECIPIENT}` r
         ON r.name=f.campaign_recipient WHERE f.campaign=%s AND {where} LIMIT {CHUNK}''', (campaign.name, *values), as_dict=True)
 
 
@@ -136,7 +148,7 @@ def restart_delivered(campaign) -> None:
         return
     version = version_of(campaign)
     for row in rows:
-        since = frappe.utils.get_datetime(row.modified)
+        since = changed_at(row)
         frappe.db.sql(f'''UPDATE `tab{RUN}` SET clock='Delivered', waiting_since=%s, due_at=%s
             WHERE name=%s AND status='Waiting' AND step=0 AND reminders=0''',
             (since, waiting.next_due(version.nodes[0], version.settings, since, 0), row.name))
@@ -151,20 +163,23 @@ def restart_retried(campaign) -> None:
     version = version_of(campaign)
     start = version.nodes[0]
     for row in rows:
-        since, values = frappe.utils.get_datetime(row.modified), json.loads(row['values'] or '{}')
+        since, values = changed_at(row), json.loads(row['values'] or '{}')
         visits = values.setdefault('_visits', {})
         visits[start['id']] = visits.get(start['id'], 0) + 1
-        frappe.db.set_value(RUN, row.name, {'status': 'Waiting', 'outcome': '', 'ended_at': None, 'step': 0, 'reminders': 0,
+        frappe.db.set_value(RUN, row.name, {'status': 'Waiting', 'outcome': '', 'ended_at': None, 'step': 0, 'reminders': 0, 'tries': 0, 'reason': '',
             'values': json.dumps(values), 'clock': clock(row.status), 'waiting_since': since,
             'due_at': waiting.next_due(start, version.settings, since, 0)})
     frappe.db.commit()
 
 
 def end_undelivered(campaign) -> None:
-    """A message that never arrived is not silence."""
-    for row in waiting_rows(campaign, "f.status='Waiting' AND f.step=0 AND r.status IN %s", (LOST,)):
-        frappe.db.sql(f'''UPDATE `tab{RUN}` SET status='Cancelled', outcome=%s, due_at=NULL, ended_at=NOW(6), modified=NOW(6)
-            WHERE name=%s AND status='Waiting' AND step=0''', (NOT_DELIVERED, row.name))
+    """A message that never arrived is not silence. Cancelled lets a retry of the message open the run again."""
+    now = frappe.utils.now_datetime()
+    for row in waiting_rows(campaign, "(f.status='Waiting' AND f.step=0 OR f.status='Completed' AND f.outcome=%s) AND r.status IN %s",
+                            (NOT_DELIVERED, LOST)):
+        frappe.db.sql(f'''UPDATE `tab{RUN}` SET status='Cancelled', outcome=%s, due_at=NULL, ended_at=%s, modified=%s
+            WHERE name=%s AND (status='Waiting' AND step=0 OR status='Completed' AND outcome=%s)''',
+            (NOT_DELIVERED, now, now, row.name, NOT_DELIVERED))
 
 
 def end(run, outcome: str, status='Completed') -> None:
@@ -196,14 +211,10 @@ def scope(run, message, handoff=False, late=False):
     if not late and (not frappe.db.get_value('Relay Flow', run.flow, 'enabled') or campaign.flow_state == 'Closed'
                      or campaign.status in ('Cancelling', 'Cancelled')):
         raise ValueError('The flow or the campaign was stopped')
+    channel = require_channel(version.channel)
     check_actor(version)
     frappe.set_user(version.execution_user)
     if not message:
-        from relay_core.hub_channels import is_current
-        from relay_core.settings import value as connection_value
-        channel = frappe.get_doc('Relay Channel', version.channel)
-        if not is_current(channel, connection_value('relay_hub_account')):
-            raise ValueError('Flow channel is unavailable')
         return version, None, channel
     from relay_core.messaging import readable_source
     source, channel, context = readable_source(message.name)
@@ -211,6 +222,20 @@ def scope(run, message, handoff=False, late=False):
             or source.sender_endpoint != run.destination):
         raise ValueError('Flow conversation changed')
     return version, source, channel
+
+
+def require_channel(name: str):
+    from relay_core.hub_channels import is_current
+    from relay_core.settings import value as connection_value
+    channel = frappe.get_doc('Relay Channel', name)
+    if not is_current(channel, connection_value('relay_hub_account')):
+        raise ChannelOff('The channel is switched off')
+    return channel
+
+
+def was_delivered(run) -> bool:
+    """Whether the campaign message reached the person: its receipt says so, or they wrote back."""
+    return bool(run.get('start_message')) or frappe.db.get_value(RECIPIENT, run.campaign_recipient, 'status') in ('Delivered', 'Read')
 
 
 def adopt(run, message) -> None:
@@ -351,8 +376,9 @@ def stop_number(channel: str, number: str) -> None:
 def close_runs(campaign: str) -> None:
     """End every open run of a closed or cancelled campaign, in short transactions."""
     while True:
-        frappe.db.sql(f'''UPDATE `tab{RUN}` SET status='Cancelled', outcome=%s, due_at=NULL, ended_at=NOW(6), modified=NOW(6)
-            WHERE campaign=%s AND status IN %s LIMIT {CHUNK}''', (STOPPED, campaign, OPEN))
+        now = frappe.utils.now_datetime()
+        frappe.db.sql(f'''UPDATE `tab{RUN}` SET status='Cancelled', outcome=%s, reason='The flow was ended for everyone', due_at=NULL,
+            ended_at=%s, modified=%s WHERE campaign=%s AND status IN %s LIMIT {CHUNK}''', (STOPPED, now, now, campaign, OPEN))
         changed = frappe.db._cursor.rowcount
         frappe.db.commit()
         if changed < CHUNK:

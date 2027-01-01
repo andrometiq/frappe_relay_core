@@ -41,7 +41,8 @@
     "flow",
     "flow_version",
     "flow_state",
-    "flow_paused_at"
+    "flow_paused_at",
+    "flow_hand_paused"
   ],
   "fields": [
     {
@@ -276,6 +277,14 @@
       "fieldname": "flow_paused_at",
       "fieldtype": "Datetime",
       "label": "Flow paused at"
+    },
+    {
+      "fieldname": "flow_hand_paused",
+      "fieldtype": "Check",
+      "label": "Flow paused by hand",
+      "default": "0",
+      "read_only": 1,
+      "description": "Resuming the campaign does not resume this flow"
     }
   ],
   "permissions": [

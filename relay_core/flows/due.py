@@ -17,6 +17,9 @@ RUN = 'Relay Flow Run'
 SLICE_SECONDS = 45
 BATCH = 50
 LATER = 60  # Seconds until a run that could not be settled now is looked at again.
+TRIES = 8  # Tries of one step that fail for an unknown reason, each after twice the time: about two hours in all.
+HOLD = 600  # Seconds between two looks at a channel that is off, and for the answers that wait in Hub once it is on.
+HOLD_LIMIT = timedelta(days=3)
 METHOD = 'relay_core.flows.due.work'
 
 
@@ -81,10 +84,27 @@ def postpone(row, seconds=LATER) -> None:
                                   (frappe.utils.now_datetime() + timedelta(seconds=seconds), row.name, row.due_at)))
 
 
+def failed(row) -> None:
+    """Try again later and stop after a few tries. Only when nobody else moved the run meanwhile."""
+    tries = (frappe.db.get_value(RUN, row.name, 'tries') or 0) + 1
+    if tries >= TRIES:
+        return stop(row.name, f'This step failed {TRIES} times. The error log has the details')
+    due = frappe.utils.now_datetime() + timedelta(seconds=LATER * 2 ** (tries - 1))
+    return persist(lambda: frappe.db.sql(f'UPDATE `tab{RUN}` SET due_at=%s, tries=%s WHERE name=%s AND due_at=%s',
+                                         (due, tries, row.name, row.due_at)))
+
+
+def hold(row) -> None:
+    """The channel is off: the run waits for it, for a few days at most."""
+    now, since = frappe.utils.now_datetime(), frappe.db.get_value(RUN, row.name, 'held_since')
+    if since and now - since > HOLD_LIMIT:
+        return stop(row.name, f'The channel was off for more than {HOLD_LIMIT.days} days')
+    return persist(lambda: frappe.db.sql(f'UPDATE `tab{RUN}` SET due_at=%s, held_since=%s WHERE name=%s AND due_at=%s',
+                                         (now + timedelta(seconds=HOLD), since or now, row.name, row.due_at)))
+
+
 def settle(rows) -> bool:
     """Act on due runs, each under its conversation lock, so an answer and a reminder never cross."""
-    from relay_core.flows.template_sends import deliver
-    from relay_core.hub import HubError
     actor, held, batch = frappe.session.user, [], []
     try:
         for row in rows:
@@ -96,6 +116,10 @@ def settle(rows) -> bool:
             frappe.db.commit()  # A fresh snapshot sees what the last holder committed.
             try:
                 item = act(row)
+            except campaign_runs.ChannelOff:
+                frappe.db.rollback()
+                hold(row)
+                item = None
             except (frappe.PermissionError, frappe.ValidationError, ValueError) as error:
                 frappe.db.rollback()
                 stop(row.name, error)
@@ -107,27 +131,55 @@ def settle(rows) -> bool:
             except Exception:
                 frappe.db.rollback()
                 frappe.log_error(title='Flow reminder failed')
-                postpone(row)
+                failed(row)
                 item = None
             finally:
                 frappe.set_user(actor)
             if item:
                 batch.append((row, *item))
-        if batch:
-            try:
-                taken = deliver([(run, values, spec, key) for _, run, values, _, spec, key in batch])
-            except HubError:
-                frappe.db.rollback()
-                for row, *_ in batch:
+        campaigns = {}
+        for item in batch:
+            campaigns.setdefault(item[1].campaign, []).append(item)
+        reached = True
+        for group in campaigns.values():
+            reached = reached and send_group(group)
+            if not reached:
+                for row, *_ in group:
                     postpone(row)
-                return False
-            for _, run, _, node, _, key in batch:
-                persist(partial(reminded, run, node, taken.get(key, False)))
-        return True
+        return reached
     finally:
         for lock in held:
             with suppress(LockError):
                 lock.release()
+
+
+def send_group(group) -> bool:
+    """One bulk call for the reminders of one campaign; False when Hub cannot be reached. When the call fails for
+    another reason each reminder goes alone with the same key, so one bad row does not hold the others."""
+    from relay_core.flows.template_sends import deliver
+    actor = frappe.session.user
+    try:
+        taken = deliver([(run, values, spec, key) for _, run, values, _, spec, key in group])
+    except Exception as error:
+        frappe.db.rollback()
+        frappe.set_user(actor)
+        if is_unreachable(error):
+            return False
+        if len(group) > 1:
+            return all(send_group([item]) for item in group)
+        frappe.log_error(title='Flow reminder failed')
+        failed(group[0][0])
+        return True
+    for _, run, _, node, _, key in group:
+        persist(partial(reminded, run, node, taken.get(key, False)))
+    return True
+
+
+def is_unreachable(error) -> bool:
+    """Hub gave no answer about the messages, or refused the site's own login: no run is at fault."""
+    from relay_core.hub import HubError
+    return isinstance(error, HubError) and (error.metadata.get('error', {}).get('http_status') in (401, 403)
+                                            or not (error.detail or error.metadata))
 
 
 def stop(name: str, error) -> None:
@@ -152,27 +204,61 @@ def act(row):
         campaign_runs.end(run, campaign_runs.OPTED_OUT)
         frappe.db.commit()
         return None
+    campaign_runs.require_channel(frappe.db.get_value('Relay Flow Version', run.version, 'channel'))
+    if run.get('held_since'):  # The channel is back: answers that waited in Hub come first.
+        frappe.db.set_value(RUN, run.name, {'held_since': None, 'due_at': frappe.utils.now_datetime() + timedelta(seconds=HOLD)})
+        frappe.db.commit()
+        return None
     version, source, channel = scope(run, message)
     nodes, values = run_nodes(run, version), json.loads(run.get('values') or '{}')
     settings, node = waiting.check_settings(version.get('settings')), nodes[run.step]
-    reminders = node.get('reminders', [])
-    if (run.reminders or 0) >= len(reminders):
-        limit_reached(run, nodes, values, node)
-        return None
+    reminders, number = node.get('reminders', []), (run.reminders or 0) + 1
     now = frappe.utils.now_datetime()
     allowed = waiting.quiet_end(now, settings)
-    if allowed != now:  # The job ran late, into the quiet hours.
+    if allowed != now and (number <= len(reminders) or node['timeout'].get('next')):  # It would write in the quiet hours.
         frappe.db.set_value(RUN, run.name, 'due_at', allowed)
         frappe.db.commit()
         return None
-    reminder = reminders[run.reminders or 0]
-    visit = values.get('_visits', {}).get(node['id'], 1)
+    refused_later(run, node, values)
+    if number > len(reminders):
+        limit_reached(run, nodes, values, node)
+        return None
+    reminder, key = reminders[number - 1], reminder_key(run, node, values, number)
     if reminder.get('template'):
-        key = f'{run.campaign_recipient}-w{run.step}-{visit}-{(run.reminders or 0) + 1}'
         return run, values, node, reminder['template'], key
-    sent = send_text(run, source, channel, render(reminder['text'], values), step_key(run, node, values) + f'-w{(run.reminders or 0) + 1}')
+    sent = send_text(run, source, channel, render(reminder['text'], values), key)
     persist(partial(reminded, run, node, sent))
     return None
+
+
+def reminder_key(run, node, values, number: int) -> str:
+    """Stable per reminder, so a repeated send is the same message for Hub."""
+    from relay_core.flows.service import step_key
+    if node['reminders'][number - 1].get('template'):
+        return f"{run.campaign_recipient}-w{run.step}-{values.get('_visits', {}).get(node['id'], 1)}-{number}"
+    return step_key(run, node, values) + f'-w{number}'
+
+
+def refused_mark(node, values, number: int) -> str:
+    return f"{node['id']}:{values.get('_visits', {}).get(node['id'], 1)}:{number}"
+
+
+def refused_later(run, node, values) -> None:
+    """Hub took these reminders, but the channel refused them afterwards: they do not count as sent."""
+    from relay_core.messaging import request_hash
+    known, keys = values.get('_refused', []), {}
+    for number in range(1, (run.reminders or 0) + 1):
+        if (mark := refused_mark(node, values, number)) not in known:
+            key = reminder_key(run, node, values, number)
+            keys[key if node['reminders'][number - 1].get('template') else request_hash(key)] = mark
+    lost = frappe.get_all('Relay Message', filters={'source_key': ['in', list(keys)], 'status': 'Failed'}, pluck='source_key') if keys else []
+    if not lost:
+        return
+    values['_refused'] = known + [keys[key] for key in lost]
+    run.values, run.reminders_refused = json.dumps(values), len(values['_refused'])
+    run.reminders_sent = max(0, (run.reminders_sent or 0) - len(lost))
+    frappe.db.set_value(RUN, run.name, {key: run.get(key) for key in ('values', 'reminders_refused', 'reminders_sent')})
+    campaign_runs.notify(run)
 
 
 def send_text(run, source, channel, text, key) -> bool:
@@ -188,8 +274,12 @@ def send_text(run, source, channel, text, key) -> bool:
 def reminded(run, node, sent: bool) -> None:
     """Count the reminder and set the next time from now, so a late job never sends two reminders together."""
     settings = waiting.check_settings(frappe.db.get_value('Relay Flow Version', run.version, 'settings'))
-    number = (run.reminders or 0) + 1
+    number, values = (run.reminders or 0) + 1, json.loads(run.get('values') or '{}')
+    refused = values.get('_refused', []) + ([] if sent else [refused_mark(node, values, number)])
+    if refused:
+        values['_refused'] = refused
     frappe.db.set_value(RUN, run.name, {'reminders': number, 'reminders_sent': (run.get('reminders_sent') or 0) + int(sent),
+        'reminders_refused': len(refused), 'values': json.dumps(values), 'tries': 0,
         'due_at': waiting.next_due(node, settings, frappe.utils.now_datetime(), number)})
     campaign_runs.notify(run)
 
@@ -199,13 +289,19 @@ def limit_reached(run, nodes, values, node) -> None:
     from relay_core.automation.queue import QUEUE
     from relay_core.automation.service import internal_save
     from relay_core.flows.service import visit
+    if run.get('campaign') and (outcome := unasked(run, values, node)):
+        run.reason = outcome[1]
+        frappe.db.set_value(RUN, run.name, 'reason', run.reason)
+        campaign_runs.end(run, outcome[0])
+        frappe.db.commit()
+        return
     limit = node['timeout']
     if limit.get('outcome'):
         campaign_runs.end(run, limit['outcome'])
         frappe.db.commit()
         return
     visit(run, nodes, values, waiting.position(nodes, limit['next']))
-    run.status, run.due_at = 'Running', None
+    run.status, run.due_at, run.tries = 'Running', None, 0
     internal_save(run)
     event = frappe.get_doc({'doctype': 'Relay Flow Event', 'run': run.name, 'conversation_key': run.conversation_key,
                             'message_hash': 'time limit', 'input_applied': 1, 'status': 'Pending'})
@@ -213,6 +309,16 @@ def limit_reached(run, nodes, values, node) -> None:
     campaign_runs.notify(run)
     frappe.enqueue('relay_core.flows.service.process', name=event.name, queue=QUEUE, enqueue_after_commit=True)
     frappe.db.commit()
+
+
+def unasked(run, values, node) -> tuple[str, str] | None:
+    """(result, reason) when the silence of the person says nothing: the question or none of its reminders reached them."""
+    if not run.step and not campaign_runs.was_delivered(run):
+        return campaign_runs.NOT_DELIVERED, 'The message was sent, but it was not delivered in time'
+    numbers = range(1, len(node.get('reminders', [])) + 1)
+    if numbers and all(refused_mark(node, values, number) in values.get('_refused', []) for number in numbers):
+        return campaign_runs.NOT_REMINDED, 'No reminder of this step could be sent'
+    return None
 
 
 def answer_arrived(run) -> bool:

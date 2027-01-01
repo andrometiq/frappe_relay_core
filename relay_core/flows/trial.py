@@ -194,10 +194,10 @@ def run(nodes, settings=None, moves='[]', row=None, texts=None):
         frappe.throw(frappe.utils.escape_html(str(error)))
 
 
-def only_channel() -> str | None:
-    """The one enabled channel that can start flows from a campaign; None when there are several."""
+def only_channel(feature='campaign_flows') -> str | None:
+    """The one enabled channel with the feature: to start flows from a campaign or from a chat. None when there are several."""
     from relay_core.channels import CHANNELS
-    kinds = [name for name, kind in CHANNELS.items() if kind.features['campaign_flows']]
+    kinds = [name for name, kind in CHANNELS.items() if feature == 'flows' or kind.features[feature]]  # Every channel has chat flows.
     found = frappe.get_list('Relay Channel', filters={'enabled': 1, 'channel': ['in', kinds]}, pluck='name', page_length=2)
     return found[0] if len(found) == 1 else None
 

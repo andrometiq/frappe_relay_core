@@ -179,6 +179,8 @@ def on_control(doc, action: str) -> None:
     if not doc.get('flow_state'):
         return
     step = {'pause': 'pause', 'resume': 'resume', 'cancel': 'close'}.get(action)
+    if step == 'resume' and doc.get('flow_hand_paused'):
+        return  # Somebody paused the flow itself; only they resume it.
     if step and doc.flow_state in CONTROL[step][0]:
         move(doc, step)
 
@@ -213,6 +215,7 @@ def control(name, action):
         if doc.flow_state not in CONTROL[action][0]:
             frappe.throw(f'The message flow is {doc.flow_state}')
         move(doc, action)
+        doc.flow_hand_paused = int(action == 'pause')
         phase(doc, {'pause': 'Flow paused', 'resume': 'Flow resumed', 'close': 'Flow closed'}[action])
         internal_save(doc)
         changed(name)
@@ -227,6 +230,8 @@ def claim(message) -> _dict | None:
     if message.get('legacy_source') or message.direction != 'Incoming' or message.message_type not in QUESTION_TYPES:
         return None
     from relay_core import features
+    if not features.is_enabled('flows'):
+        return None
     from relay_core.opt_out import is_keyword
     from relay_core.channels import CHANNELS
     context = as_object(message.get('provider_context'))
@@ -235,12 +240,12 @@ def claim(message) -> _dict | None:
         return None
     found = reference(message)
     if found:
-        return claimed_row(message, found[0], found[2]) if features.is_enabled('flows') else None
+        return claimed_row(message, found[0], found[2])
     if message.get('name') and (run := frappe.db.get_value('Relay Flow Event', {'message': message.name}, 'run')):
         # Already taken: the run may have ended with this message.
         row = frappe.db.get_value(RUN, run, 'campaign_recipient')
         return _dict(run=run, recipient=row, opt_out=False) if row else None
-    return (open_run(message) or ended_run(message)) if features.is_enabled('flows') else None
+    return open_run(message) or ended_run(message)
 
 
 def ended_run(message) -> _dict | None:
@@ -324,5 +329,5 @@ def ensure_run(found) -> None:
     if frappe.db.exists(RUN, found.run):
         return
     from relay_core.flows.campaign_runs import campaign_row
-    row = frappe.db.get_value(RECIPIENT, found.recipient, ['name', 'destination', 'arguments', 'status', 'modified'], as_dict=True)
-    open_runs(campaign_row(found.campaign), [row])
+    row = frappe.db.get_value(RECIPIENT, found.recipient, ['name', 'destination', 'arguments', 'status'], as_dict=True)
+    open_runs(campaign_row(found.campaign), [_dict(row, age=0)])

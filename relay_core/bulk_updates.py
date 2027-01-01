@@ -127,10 +127,11 @@ def open_reply_window(hours):
 def reply_window_open():
     until = frappe.cache.get_value(REPLY_GATE)
     if until is None:
-        latest = frappe.db.sql('''SELECT MAX(UNIX_TIMESTAMP(COALESCE(finished_at, NOW())) + reply_window_hours * 3600)
+        now = frappe.utils.now_datetime()  # The stored times have the site's clock; the database may have another zone.
+        left = frappe.db.sql('''SELECT MAX(TIMESTAMPDIFF(SECOND, %s, COALESCE(finished_at, %s)) + reply_window_hours * 3600)
             FROM `tabRelay Campaign` WHERE operation IN ('templates.send', 'messages.send', 'messages.media')
-            AND started_at IS NOT NULL''')[0][0]
-        until = float(latest or 0)
+            AND started_at IS NOT NULL''', (now, now))[0][0]
+        until = time.time() + float(left) if left is not None else 0.0
         frappe.cache.set_value(REPLY_GATE, until, expires_in_sec=600)
     return float(until) > time.time()
 
@@ -148,12 +149,12 @@ def link_reply(row):
     if not match:
         match = frappe.db.sql(f'''SELECT r.name, r.campaign FROM `tab{RECIPIENT}` r JOIN `tabRelay Campaign` c ON c.name=r.campaign
             WHERE r.destination=%s AND r.attempted=1 AND r.status IN {REACHABLE}
-            AND c.started_at >= NOW() - INTERVAL c.reply_window_hours HOUR ORDER BY r.creation DESC LIMIT 1''',
-            row['from'], as_dict=True)
+            AND c.started_at >= %s - INTERVAL c.reply_window_hours HOUR ORDER BY r.creation DESC LIMIT 1''',
+            (row['from'], frappe.utils.now_datetime()), as_dict=True)
     if not match:
         return None
-    frappe.db.sql(f'UPDATE `tab{RECIPIENT}` SET replied_at=NOW(6), reply_provider_id=%s WHERE name=%s AND replied_at IS NULL',
-                  (row['id'], match[0].name))
+    frappe.db.sql(f'UPDATE `tab{RECIPIENT}` SET replied_at=%s, reply_provider_id=%s WHERE name=%s AND replied_at IS NULL',
+                  (frappe.utils.now_datetime(), row['id'], match[0].name))
     changed(match[0].campaign)
     return match[0].name
 

@@ -12,6 +12,7 @@ from relay_core.automation.service import internal_save, check_actor, message_ha
 from relay_core.automation.provenance import context_of, conversation_key
 from relay_core import features, locks
 from relay_core.flows import waiting
+from relay_core.flows.campaign_runs import ChannelOff
 from relay_core.flows.contracts import DEFAULT_VISITS, LAST_INPUT, definition, next_step, parse_input, prompt, render, matches
 
 COMMAND = r'/[a-z][a-z0-9_]{0,31}'
@@ -19,6 +20,8 @@ FLOW_FIELDS = {'title', 'command', 'keywords', 'channel', 'execution_user', 'bus
 KEYWORD_CACHE = 'relay_flow_keywords'
 EXIT_WORDS = {'exit', '/exit', 'cancel', '/cancel', 'stop', '/stop'}
 RUN_DAYS = 7
+TRIES = 8  # Tries of a step of a campaign flow that fails for an unknown reason.
+WAIT_DAYS = 3  # How long a campaign flow waits for a channel that is off, or for Hub.
 CLAIMED_TYPES = {'', None, 'text', 'image', 'video', 'audio', 'voice', 'document', 'sticker', 'location', 'contact', 'contacts'}
 
 
@@ -342,6 +345,18 @@ def validate_draft(values,name=None):
     }
 
 
+@frappe.whitelist(methods=['GET'])
+def defaults():
+    """What a new flow starts with: the signed-in user when flows can run as them, and the channel when there is only one."""
+    from relay_core.flows.trial import only_channel
+    require_access(manage=True)
+    features.require('flows')
+    user=frappe.session.user
+    try:check_actor(frappe._dict(execution_user=user))
+    except ValueError:user=''
+    return {'execution_user':user,'channel':only_channel('flows') or '','campaign_channel':only_channel('campaign_flows') or ''}
+
+
 @frappe.whitelist(methods=['POST'])
 def publish(name):
     document_name(name)
@@ -524,21 +539,80 @@ def send(run,event,source,channel,text,key,choices=None,late=False):
     if result.get('status')!='Submitted':raise RuntimeError('Delivery not confirmed')
 
 
-def flow_ticket(source, text):
+class StepFailed(ValueError):
+    """Its text is shown as the reason why the run ended."""
+
+
+class TicketFailed(StepFailed):
+    """Nobody would know that the person waits, so staff are told."""
+
+
+class StepLimit(StepFailed):
+    pass
+
+
+def flow_ticket(run, source, text):
+    """The ticket of a flow step: the chat's conversation ticket, or an ordinary one for a person without a business
+    record or a channel without a company."""
     from relay_core.tickets import ensure_episode, _save_episode
-    actor = frappe.session.user
+    actor, subject = frappe.session.user, text[:140].strip() or 'Conversation needs a person'
     try:
         frappe.set_user('Administrator')
-        ticket = ensure_episode(source, owner=actor, subject=text[:140] or 'Conversation needs a person', reason=text)
-        ticket.subject, ticket.brief = text[:140] or 'Conversation needs a person', text[:500]
-        _save_episode(ticket)
-        return ticket
+        try:
+            ticket = ensure_episode(source, owner=actor, subject=subject, reason=text)
+            ticket.subject, ticket.brief = subject, text[:500]
+            _save_episode(ticket)
+            follow_ticket(run, source, ticket)
+            return ticket
+        except (frappe.PermissionError, frappe.ValidationError, ValueError):
+            return ordinary_ticket(run, source, subject, text[:500], actor)
+    except (frappe.PermissionError, frappe.ValidationError, ValueError) as error:
+        raise TicketFailed('The ticket could not be made: ' + frappe.utils.strip_html(str(error))[:90]) from error
     finally:
         frappe.set_user(actor)
 
 
-class StepLimit(ValueError):
-    pass
+def follow_ticket(run, source, ticket):
+    """A chat flow goes on under the ticket it made, so its next text is not taken for one of an older conversation."""
+    if not run.get('campaign') and run.get('start_message'):
+        from relay_core.automation.contracts import event_key
+        admission = frappe.db.get_value('Relay Automation Run', {'event_key': event_key(run.start_message)}, 'name')
+        if admission:
+            frappe.db.set_value('Relay Automation Run', admission, {'ticket': ticket.name, 'ownership_generation': ticket.generation or 0},
+                                update_modified=False)
+
+
+def ordinary_ticket(run, source, subject, brief, actor):
+    """One ticket per run, owned by the team of the record, the hand-over owner of the site, or the run-as user."""
+    from relay_core import ticket_settings, tickets
+    from relay_core.business_access import reference
+    key = digest('flow-ticket', run.name)
+    name = frappe.db.get_value('Relay Ticket', {'request_key': key}, 'name')
+    if name:
+        ticket = frappe.get_doc('Relay Ticket', name, for_update=True)
+        if source.name not in {row.message for row in ticket.messages}:
+            ticket.append('messages', {'message': source.name})
+        if ticket_settings.is_closed(ticket):
+            ticket.ticket_status = ticket_settings.status_of('Open')
+        ticket.subject, ticket.brief = subject, brief
+        return ticket.save()
+    business = reference(source) or (None, None)
+    ticket = frappe.get_doc({'doctype': 'Relay Ticket', 'subject': subject, 'brief': brief, 'request_key': key,
+                             'business_doctype': business[0], 'business_name': business[1], 'messages': [{'message': source.name}]})
+    ticket.assigned_to = tickets.team_assignee(ticket) or tickets.fallback_assignee(ticket) or actor
+    return ticket.insert()  # Its new owner gets a notice.
+
+
+def tell_staff(run, reason):
+    """A notice to the hand-over owner and the run-as user: this person waits and has no ticket."""
+    from frappe.desk.doctype.notification_log.notification_log import make_notification_logs
+    person = frappe.db.get_value('Relay Contact', run.relay_contact, 'display_name') or run.get('destination') or 'A person'
+    users = {frappe.db.get_single_value('Relay Settings', 'ai_handoff_owner'),
+             frappe.db.get_value('Relay Flow Version', run.version, 'execution_user')}
+    users = [user for user in sorted(filter(None, users)) if frappe.db.get_value('User', user, 'enabled')]
+    make_notification_logs({'type': 'Alert', 'document_type': 'Relay Contact', 'document_name': run.relay_contact,
+        'from_user': 'Administrator', 'link': '/relay#/messages?contact=' + (run.relay_contact or ''),
+        'subject': frappe.utils.escape_html(f'{person} waits for a person, but the flow stopped. {reason}')}, users)
 
 
 def visit(run,nodes,values,index):
@@ -568,7 +642,7 @@ def complete(run,outcome=''):
 def arm(run,node,settings):
     """The run waits at this step: note since when, and when its first reminder or its limit is due."""
     now=frappe.utils.now_datetime()
-    run.status='Waiting';run.reminders=0;run.waiting_since=now;run.due_at=waiting.next_due(node,settings,now,0)
+    run.status='Waiting';run.reminders=0;run.tries=0;run.waiting_since=now;run.due_at=waiting.next_due(node,settings,now,0)
 
 
 def wrong_answer(run,event,nodes,values):
@@ -682,11 +756,12 @@ def _steps(event,run,message,nodes,values,settings):
             send_prompt(run,event,source,channel,node,values,key+'-prompt');arm(run,node,settings);internal_save(run);finish(event);return
         if node['kind']=='reply' and node.get('template'):
             from relay_core.flows.template_sends import deliver
-            deliver([(run,values,node['template'],run.campaign_recipient+'-m'+str(run.step)+'-'+str(values['_visits'][node['id']]))])
+            taken=deliver([(run,values,node['template'],run.campaign_recipient+'-m'+str(run.step)+'-'+str(values['_visits'][node['id']]))])
+            if not any(taken.values()):run.reason='The template '+node['template']['name']+' could not be sent'
         elif node['kind']=='reply':
             send(run,event,source,channel,text,key)
         elif node['kind']=='ticket':
-            flow_ticket(source, text)
+            flow_ticket(run, source, text)
         elif node['kind']=='assign':
             from relay_core.automation.channel import assign_conversation
             assign_conversation(source.relay_contact if source else run.relay_contact, node.get('team'), node.get('user'))
@@ -706,8 +781,8 @@ def _steps(event,run,message,nodes,values,settings):
                 'summary':text,'category':node.get('category',''),'status':node.get('status','Open'),
                 'messages':list(dict.fromkeys([run.start_message]+sources))},source='Flow',source_key=key)
         elif node['kind']=='handoff':
+            ticket = flow_ticket(run, source, text)  # First, so nobody is promised a person who does not know of it.
             if text.strip():send(run,event,source,channel,text,key+'-handoff')
-            ticket = flow_ticket(source, text)
             from relay_core.tickets import hold_episode
             hold_episode(ticket.name)
             run.status='Handoff';run.outcome=node.get('outcome') or (campaign_runs.HANDED_OVER if run.get('campaign') else '')
@@ -737,17 +812,25 @@ def process(name):
             first=item.name;break
         if first!=event.name:return
         try:_persist(event)
+        except ChannelOff as error:
+            frappe.db.rollback();event.reload()
+            if event.status == 'Complete': return
+            if is_old(event):reject(event,f'{error} for more than {WAIT_DAYS} days');return
+            event.reason=str(error);event.next_attempt=frappe.utils.add_to_date(frappe.utils.now_datetime(),minutes=10)
+            internal_save(event);frappe.db.commit()
         except (frappe.PermissionError,frappe.ValidationError,ValueError) as error:
             frappe.db.rollback();event.reload()
             if event.status == 'Complete': return
-            event.status='Rejected'
-            event.reason=str(error) if isinstance(error,StepLimit) else 'Flow, input or conversation is no longer permitted'
-            internal_save(event)
-            if event.run:cancel_run(event.run,event.reason)
-            frappe.db.commit()
-        except Exception:
+            reject(event,str(error) if isinstance(error,StepFailed) else 'Flow, input or conversation is no longer permitted',
+                   tell=isinstance(error,TicketFailed))
+        except Exception as error:
             frappe.db.rollback();event.reload()
             if event.status == 'Complete': return
+            # A send without a confirmation is a RuntimeError; Hub may be away for a while.
+            if event.run and frappe.db.get_value('Relay Flow Run',event.run,'campaign') and (
+                    is_old(event) if isinstance(error,RuntimeError) else int(event.attempts or 0)+1>=TRIES):
+                frappe.log_error(title='Flow step failed')
+                reject(event,'A step of the flow failed again and again. The error log has the details',tell=True);return
             event.attempts=int(event.attempts or 0)+1
             event.reason='Step not confirmed; recovery reuses the same action key'
             event.next_attempt=frappe.utils.add_to_date(frappe.utils.now_datetime(),minutes=min(60,2**min(event.attempts,6)))
@@ -757,6 +840,20 @@ def process(name):
         finally:
             frappe.set_user(actor)
             wake_next(event)
+
+
+def is_old(event):
+    return frappe.utils.get_datetime(event.creation)<frappe.utils.add_to_date(frappe.utils.now_datetime(),days=-WAIT_DAYS)
+
+
+def reject(event,reason,tell=False):
+    event.status='Rejected';event.reason=reason[:140];internal_save(event)
+    if event.run:cancel_run(event.run,event.reason)
+    frappe.db.commit()
+    if tell and event.run:
+        try:tell_staff(frappe.get_doc('Relay Flow Run',event.run),reason);frappe.db.commit()
+        except Exception:
+            frappe.db.rollback();frappe.log_error(title='Staff could not be told about a stopped flow')
 
 
 def _persist(event):

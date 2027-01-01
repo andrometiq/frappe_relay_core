@@ -42,6 +42,7 @@ class Hub:
 
     def __init__(self):
         self.lock, self.sent, self.direct, self.fail, self.uploads, self.bulk_calls = threading.Lock(), {}, {}, 0, 0, 0
+        self.refuse = set()  # Numbers whose reminders Hub rejects.
 
     def execute(self, payload):
         if payload['operation'] == 'capabilities':
@@ -62,7 +63,11 @@ class Hub:
                 if self.fail:
                     self.fail -= 1
                     raise HubError('Synthetic loss of the answer after Hub took the messages')
-                return {'deliveries': [{'key': row['key'], 'state': 'queued', 'id': '1'} for row in args['messages']], 'queued': 0}
+                refused = {row['key'] for row in args['messages'] if row['message']['to'] in self.refuse and '-w' in row['key']}
+                for key in refused:
+                    del self.sent[key]
+                return {'deliveries': [{'key': row['key'], 'state': 'rejected' if row['key'] in refused else 'queued', 'id': '1'}
+                                       for row in args['messages']], 'queued': 0}
             if tool == 'whatsapp.execute':
                 item = self.direct.setdefault(args['request_key'], dict(args, id='wamid.direct.' + args['request_key'][:24]))
                 return {'messages': [{'id': item['id']}]}
