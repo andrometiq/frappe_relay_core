@@ -47,10 +47,25 @@ class SheetContactTests(unittest.TestCase):
         self.fake.db.commit.side_effect = lambda: events.append('commit')
         self.create.side_effect = lambda *args, **kwargs: events.append('create') or 'RELAY-C1'
         self.assertEqual(bulk.sheet_contact('WA', NUMBER), ('created', None))
-        self.create.assert_called_once_with('WA', NUMBER, locked=True)
+        self.create.assert_called_once_with('WA', NUMBER, '', locked=True)
         self.assertEqual(events, ['lock', 'commit', 'create', 'commit', 'unlock'])
         self.fake.db.get_value.assert_called_once_with('Relay Contact Endpoint',
             {'endpoint_key': contact_lifecycle.endpoint_key('WA', NUMBER)}, ['relay_contact', 'verified'], as_dict=True, for_update=True)
+
+    def test_the_sheet_names_only_a_contact_it_makes(self):
+        bulk.sheet_contact('WA', NUMBER, ' Asha <b>\u202eTraders\n ')
+        self.create.assert_called_once_with('WA', NUMBER, 'Asha bTraders', locked=True)
+        self.create.reset_mock()
+        self.fake.db.get_value.return_value = _dict(relay_contact='RELAY-C1', verified=1)
+        bulk.sheet_contact('WA', NUMBER, 'Another name')
+        self.create.assert_not_called()
+
+    def test_a_reminder_makes_the_chat_with_the_name_from_the_sheet(self):
+        from relay_core.flows import template_sends
+        with patch.object(template_sends, 'frappe', Mock(get_all=Mock(return_value=['919876500001']))), \
+                patch.object(bulk, 'sheet_contact') as contact:
+            template_sends.add_to_contacts('WA', {'919876500001': 'Known', '919876500002': 'Asha'})
+        contact.assert_called_once_with('WA', '919876500002', 'Asha')
 
     def test_existing_number_and_opt_out_are_never_rewritten(self):
         self.fake.db.get_value.return_value = _dict(relay_contact='RELAY-C1', verified=1, marketing_opt_out=1)

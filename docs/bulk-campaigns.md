@@ -93,7 +93,7 @@ A reminder that Hub or the provider refused is shown for its person as not sent 
 
 The report names a person as in the contacts. A number without a name there gets the name from the sheet: the first column called Name, Customer name, Party, Shop or similar. The Excel file uses the column names of the sheet for the values.
 
-A number without a chat gets one with its first answer or its first reminder. Relay then adds the campaign message with its file to that chat, at the time it was sent. Nothing is sent again, and a person who gets no reminder and never answers gets no chat. A campaign from a sheet creates the contacts at the upload, as before.
+A number without a chat gets one with its first answer or its first reminder. Relay then adds the campaign message with its file to that chat, at the time it was sent. Nothing is sent again, and a person who gets no reminder and never answers gets no chat. A campaign from a sheet creates the contacts at the upload, as before. A contact made in either way gets the name from the sheet; a contact that exists keeps its name.
 
 `reply_window_hours` only counts replies. With a flow it grows to the longest time the flow can wait.
 

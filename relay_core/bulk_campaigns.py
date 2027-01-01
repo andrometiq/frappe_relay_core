@@ -549,7 +549,8 @@ def add_rows(doc, rows, seen):
         destination, values, problem = bulk_sheet.prepare_row(row, mapping, fields, doc.country, header_file, zip_files)
         if destination and media_problem:
             problem = media_problem
-        if values and (person := bulk_sheet.person_name(row, mapping['phone'])):
+        person = bulk_sheet.person_name(row, mapping['phone'])
+        if values and person:
             values['person'] = person
         if doc.source_file and not doc.recipient_filters:
             values = values or {'values': {}}
@@ -559,7 +560,7 @@ def add_rows(doc, rows, seen):
                 values['contact_status'] = 'existing'
                 problem = problem or enrolled[destination]
             else:
-                contact_status, contact_problem = sheet_contact(doc.channel, destination)
+                contact_status, contact_problem = sheet_contact(doc.channel, destination, person)
                 enrolled[destination] = contact_problem
                 values['contact_status'] = contact_status
                 problem = problem or contact_problem
@@ -577,13 +578,15 @@ def add_rows(doc, rows, seen):
     insert_chunk(doc, chunk)
 
 
-def sheet_contact(channel, number):
-    """Use the existing enrollment path, holding its person lock through commit.
+def sheet_contact(channel, number, person=''):
+    """Use the existing enrollment path, holding its person lock through commit. `person` names only a contact made here;
+    a contact that exists keeps its name.
 
     The indexed lookup also preserves revoked bindings and opt-outs. A fresh transaction
     inside the lock sees another campaign's committed endpoint before creating anything.
     """
     from relay_core.contact_lifecycle import endpoint_key, sibling_contact, whatsapp_contact
+    from relay_core.contacts import sheet_name
     if not bulk_sheet.sheet_phone('+' + number, ''):
         return 'invalid', 'Invalid phone number'
     with locks.lock('relay-whatsapp-person:' + number, timeout=30):
@@ -593,7 +596,7 @@ def sheet_contact(channel, number):
         if existing:
             return 'existing', None if existing.verified else 'Endpoint verification revoked'
         try:
-            relay = sibling_contact(channel, number) or whatsapp_contact(channel, number, locked=True)
+            relay = sibling_contact(channel, number) or whatsapp_contact(channel, number, sheet_name(person), locked=True)
             frappe.db.commit()  # Enrollment must be visible before the Redis lock is released.
         except Exception:
             frappe.db.rollback()

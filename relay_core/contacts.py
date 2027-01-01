@@ -42,6 +42,11 @@ def display_name(value):
     return value.strip()
 
 
+def sheet_name(value: str) -> str:
+    """The name a sheet gives a new person, without the characters display_name refuses."""
+    return ''.join(c for c in value if c not in '<>' and ord(c) >= 32 and ord(c) != 127 and ord(c) not in HIDDEN_CHARACTERS).strip()
+
+
 def whatsapp_channel(channel):
     from relay_core.api import validate_reference
     validate_reference(channel, 'CH')

@@ -47,15 +47,15 @@ def message(hub, campaign, snapshot, row, spec, values) -> dict:
             'components': bulk_sheet.build_components(template['fields'], filled, header)}
 
 
-def add_to_contacts(channel: str, numbers: list[str]) -> None:
-    """A chat for each number, as a sheet import makes it: the kept reminder is how a tap on its button finds the run."""
+def add_to_contacts(channel: str, people: dict[str, str]) -> None:
+    """A chat for each number with its name from the sheet, as a sheet import makes it: the kept reminder is how a tap on its button finds the run."""
     from relay_core.bulk_campaigns import sheet_contact
     from relay_core.contact_lifecycle import endpoint_key
-    known = set(frappe.get_all('Relay Contact Endpoint', filters={'endpoint_key': ['in', [endpoint_key(channel, number) for number in numbers]]},
+    known = set(frappe.get_all('Relay Contact Endpoint', filters={'endpoint_key': ['in', [endpoint_key(channel, number) for number in people]]},
                                pluck='endpoint', limit_page_length=0))
-    for number in sorted(set(numbers) - known):
+    for number in sorted(set(people) - known):
         try:
-            sheet_contact(channel, number)
+            sheet_contact(channel, number, people[number])
         except (LockError, frappe.ValidationError, frappe.QueryDeadlockError):
             frappe.db.rollback()  # The reminder still goes out; its plain answer finds the open run.
 
@@ -95,7 +95,7 @@ def deliver_campaign(hub, campaign, group) -> dict[str, bool]:
         ready.append(row)
     if not ready:
         return taken
-    add_to_contacts(campaign.channel, [row.destination for row in ready])
+    add_to_contacts(campaign.channel, {row.destination: json.loads(row.arguments or '{}').get('person') or '' for row in ready})
     catch_up(campaign, [run.campaign_recipient for run, *_ in group])
     first = reserve(len(ready))
     result = hub.call_tool('whatsapp.bulk', hub_arguments(campaign.channel, {
