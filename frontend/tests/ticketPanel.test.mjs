@@ -1,10 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { aiReplyAction, customerCell, linkedRecords, nextStep, ticketAge, ticketAiReplyStore } from '../src/services/ticketPanel.js'
+import { aiReplyAction, customerCell, linkedRecords, nextOpenTicket, NO_OWNER, ownerChoices, ticketAge, ticketAiReplyStore, waitingLook } from '../src/services/ticketPanel.js'
 
 const settings = { statuses: [{ name: 'Open', state: 'Open' }, { name: 'Closed', state: 'Closed' }] }
-const open = { ticket_status: 'Open', assigned_to: 'a@example.invalid', messages: [{ message: 'M-1' }] }
 
 test('a ticket age counts minutes, hours then days without a date, and turns stale after two days', () => {
   const now = Date.parse('2026-12-05T10:00:00')
@@ -31,14 +30,27 @@ test('linked records list the business record once, before the contact links', (
   assert.deepEqual(linkedRecords({ business_doctype: 'Customer' }), [])
 })
 
-test('the next step follows the ticket state, waits for the detail and is empty once closed', () => {
-  assert.equal(nextStep(settings, { ticket_status: 'Open', assigned_to: '' }), '')
-  assert.equal(nextStep(settings, { ...open, ticket_status: 'Closed' }), '')
-  assert.match(nextStep(settings, { ...open, assigned_to: '' }), /Assign an owner/)
-  assert.match(nextStep(settings, { ...open, ai_disabled: false }, true), /Relay AI is replying/)
-  assert.match(nextStep(settings, { ...open, ai_disabled: false }, false), /Reply to the customer/)
-  assert.match(nextStep(settings, { ...open, ai_disabled: true }, true), /Reply to the customer/)
-  assert.match(nextStep(settings, { ...open, messages: [] }), /Add a comment/)
+test('the waiting time counts from the first unanswered message and is late after a day', () => {
+  const now = Date.parse('2026-12-05T10:00:00')
+  assert.equal(waitingLook(null, now), null)
+  assert.deepEqual(waitingLook('2026-12-05 07:00:00', now), { label: 'Waiting 3h', late: false })
+  assert.deepEqual(waitingLook('2026-12-04 10:00:00', now), { label: 'Waiting 1d', late: true })
+})
+
+test('after a ticket is closed the next open one follows, then the first of the list', () => {
+  const rows = [{ name: 'A', ticket_status: 'Open' }, { name: 'B', ticket_status: 'Open' }, { name: 'C', ticket_status: 'Closed' }]
+  assert.equal(nextOpenTicket(settings, rows, 'A').name, 'B')
+  assert.equal(nextOpenTicket(settings, rows, 'B').name, 'A')
+  assert.equal(nextOpenTicket(settings, rows, 'X').name, 'A', 'A ticket outside the list starts at the top')
+  assert.equal(nextOpenTicket(settings, [rows[2]], 'X'), null)
+})
+
+test('the owner picker starts with Assign to me and Remove owner, and a search shows people only', () => {
+  const people = [{ value: 'me', label: 'Asha' }, { value: 'b', label: 'Bala' }, { value: 'c', label: 'Chitra' }]
+  assert.deepEqual(ownerChoices(people, { me: 'me', owner: '' }).map(row => row.value), ['me', 'b', 'c'])
+  assert.deepEqual(ownerChoices(people, { me: 'me', owner: 'b' }).map(row => row.value), ['me', NO_OWNER, 'c'])
+  assert.deepEqual(ownerChoices(people, { me: 'me', owner: 'me' }).map(row => row.value), [NO_OWNER, 'b', 'c'])
+  assert.deepEqual(ownerChoices(people, { me: 'me', owner: 'b', query: 'ba' }), people)
 })
 
 const chat = { name: 'TKT-00042', contact: 'RELAY-CON-1', can_edit: true }
@@ -83,8 +95,8 @@ test('the availability check asks for the ticket chat only, keeps an error and d
   assert.equal(store.error.value, 'Conversation is not accessible')
 })
 
-test('the ticket panel opens the chat Reply with AI dialog for its ticket', async () => {
-  const panel = await readFile(new URL('../src/components/tickets/TicketPanel.vue', import.meta.url), 'utf8')
+test('the ticket composer opens the chat Reply with AI dialog for its ticket', async () => {
+  const panel = await readFile(new URL('../src/components/tickets/TicketComposer.vue', import.meta.url), 'utf8')
   assert.match(panel, /import\('\.\.\/messages\/AiReplyDialog\.vue'\)/)
   assert.match(panel, /<AiReplyDialog [^>]*:ticket="ticket\.name"[^>]*@sent="aiSent"/)
   assert.match(panel, /<Button v-if="aiAction" label="Reply with AI"[^>]*:disabled="busy \|\| aiAction\.disabled" :title="aiAction\.title"/)

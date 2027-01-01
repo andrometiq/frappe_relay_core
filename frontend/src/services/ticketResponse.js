@@ -1,18 +1,13 @@
 import { buildTemplateComponents } from './templateParameters.js'
 
-const KIND_LABELS = { text: 'Message', template: 'Approved template' }
 const DONE = ['Submitted', 'Queued']
 
-// The kinds the ticket's chat allows now, as the server lists them: text only off WhatsApp, a template only after the window.
-export function responseKinds(chat) {
-  return (chat?.kinds || []).map(value => ({ value, label: KIND_LABELS[value] }))
-}
-
-export function windowNote(chat) {
-  if (chat.provider !== 'WhatsApp') return `Replies on ${chat.provider} · ${chat.label}`
-  return chat.window?.open
-    ? 'The reply window is open. You can send a message or an approved template.'
-    : 'More than 24 hours since the customer wrote. You can only send an approved template.'
+// Why a text cannot go out now, in the words of the chat's own channel: its window, and a template only where it has them.
+export function closedWindow(chat) {
+  if (!chat || chat.kinds.includes('text')) return null
+  const template = chat.kinds.includes('template')
+  return { title: chat.window_hours ? `${chat.window_hours}-hour reply window closed` : `${chat.provider} takes no reply now`, template,
+    text: template ? 'Send an approved template to continue.' : 'You can reply when the customer writes again.' }
 }
 
 // The send button says what is missing while it cannot send.

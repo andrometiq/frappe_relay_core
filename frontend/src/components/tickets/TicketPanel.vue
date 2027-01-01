@@ -1,176 +1,150 @@
 <script setup>
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
-import { Avatar, Badge, Button, ErrorMessage, FeatherIcon, FormControl, toast } from '@relay/ui'
-import UserAvatar from '../UserAvatar.vue'
-import ChoiceField from '../fields/ChoiceField.vue'
-import SidePanel from '../shell/SidePanel.vue'
-import TicketDiscussion from '../TicketDiscussion.vue'
-import TicketResponseDialog from './TicketResponseDialog.vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { Button, ErrorMessage, FeatherIcon } from '@relay/ui'
+import ChatPanel from '../messages/ChatPanel.vue'
+import TicketAssignee from './TicketAssignee.vue'
+import TicketComposer from './TicketComposer.vue'
+import TicketDetails from './TicketDetails.vue'
+import TicketStatus from './TicketStatus.vue'
+import TicketThread from './TicketThread.vue'
+import { useMobileLayout, useWideScreen, DOCKED_PANEL_WIDTH } from '../../composables/useMobileLayout'
+import { useRealtimeRefresh } from '../../composables/useRealtimeRefresh'
 import { coreApi } from '../../services/coreApi'
 import { linkedTitle } from '../../services/linkedTitle'
 import { recordTitle } from '../../services/recordTitle'
-import { colleagueRequest, distinctPeople } from '../../services/ticketForm'
-import { aiReplyAction, linkedRecords, nextStep, ticketAiReplyStore } from '../../services/ticketPanel'
-import { isClosed, pickerOptions, statusLook } from '../../services/ticketSettings'
-import { dateTime } from '../relativeTime'
+import { ticketCommentsStore } from '../../services/ticketComments'
+import { isClosed } from '../../services/ticketSettings'
+import { ticketChatStore } from '../../services/ticketThread'
+import { waitingLook } from '../../services/ticketPanel'
+import { relativeTime } from '../relativeTime'
 
-// A ticket beside its list: its summary, the next step, the records and messages once, and the actions in the footer.
-const props = defineProps({ ticket: Object, settings: Object, busy: Boolean, aiEnabled: Boolean, error: String })
-const emit = defineEmits(['update', 'close', 'refresh'])
-const AiReplyDialog = defineAsyncComponent(() => import('../messages/AiReplyDialog.vue'))
-const contactLinks = ref([]), responding = ref(false), aiReplying = ref(false), discussion = ref(null)
-const aiReply = ticketAiReplyStore(coreApi)
-const aiAction = computed(() => aiReplyAction({ ticket: props.ticket, aiEnabled: props.aiEnabled,
-  availability: aiReply.availability.value, error: aiReply.error.value }))
+// An open ticket: its state in the header, the conversation with the composer, and the details beside it. A full-screen page on phones.
+const props = defineProps({ ticket: Object, settings: Object, busy: Boolean, aiEnabled: Boolean, error: String, back: String, next: Object })
+const emit = defineEmits(['update', 'close', 'refresh', 'next'])
+const details = defineModel('details', { type: Boolean, default: false })
+const isMobile = useMobileLayout(), docked = useWideScreen(DOCKED_PANEL_WIDTH)
+const root = ref(null), thread = ref(null)
+const notes = ticketCommentsStore(coreApi)
+const { comments, error: notesError, sending: noting } = notes
+const chats = ticketChatStore(coreApi)
+const { chat, error: chatError } = chats
+const loadNotes = () => Promise.all([notes.load(), chats.load()])
+watch(() => props.ticket.name, name => { notes.open(name); chats.open(name); thread.value?.toEnd() }, { immediate: true })
+// The change itself is a line of the conversation; the same ticket only, as another one loads anyway.
+watch(() => [props.ticket.name, props.ticket.ticket_status, props.ticket.assigned_to], ([name], [before]) => { if (name === before && chat.value) chats.load() })
+// A customer's answer is a message of the chat, so it comes without a ticket event.
+useRealtimeRefresh([], ['tickets', 'messages'], loadNotes)
+
 const title = computed(() => recordTitle(props.ticket, 'Ticket'))
-const statusOptions = computed(() => pickerOptions(props.settings.statuses))
-const look = computed(() => statusLook(props.settings, props.ticket))
+const loaded = computed(() => Boolean(props.ticket.messages))
 const closed = computed(() => isClosed(props.settings, props.ticket))
-const records = computed(() => linkedRecords(props.ticket, contactLinks.value))
-const aiShown = computed(() => Boolean(props.aiEnabled && props.ticket.conversation_key && props.ticket.company))
-const step = computed(() => nextStep(props.settings, props.ticket, aiShown.value))
+const firstOpen = computed(() => props.settings.statuses.find(row => row.state === 'Open')?.name)
 const customer = computed(() => props.ticket.contact_title || linkedTitle('Relay Contact', props.ticket.contact, 'Contact'))
-const chatHref = computed(() => props.ticket.messages?.length ? '#/messages?message=' + encodeURIComponent(props.ticket.messages[0].message) : '')
-const staffTookOver = computed(() => props.ticket.ai_disabled && props.ticket.ownership_actor && props.ticket.ownership_actor !== 'Administrator')
-const ownerField = computed(() => ({ label: '', placeholder: linkedTitle('User', props.ticket.assigned_to, 'Search colleagues…'), readOnly: props.busy,
-  search: async (query, signal) => distinctPeople(await coreApi(...colleagueRequest(props.ticket.contact, query), false, { signal })) }))
-const deskRoute = (doctype, name) => '/app/' + encodeURIComponent(doctype.toLowerCase().replaceAll(' ', '-')) + '/' + encodeURIComponent(name)
+const record = computed(() => props.ticket.business_name ? linkedTitle(props.ticket.business_doctype, props.ticket.business_name) : props.ticket.contact_title)
+const meta = computed(() => [props.ticket.name, props.ticket.ticket_type, record.value, props.ticket.creation && 'opened ' + relativeTime(props.ticket.creation).toLowerCase()].filter(Boolean).join(' · '))
+const waiting = computed(() => waitingLook(chat.value?.waiting_since))
+const newest = computed(() => (chat.value?.messages || props.ticket.messages || []).at(-1)?.message || '')
+const chatHref = computed(() => newest.value ? '#/messages?message=' + encodeURIComponent(newest.value) : '')
+const aiShown = computed(() => Boolean(props.aiEnabled && props.ticket.conversation_key && props.ticket.company))
+const aiReplying = computed(() => Boolean(aiShown.value && !props.ticket.ai_disabled && props.ticket.can_take_over && !closed.value))
 
-// The contact's linked business records; a contact the user cannot read shows none.
-watch(() => props.ticket.contact_person, async person => {
-  contactLinks.value = []
-  if (!person) return
-  try {
-    const details = await coreApi('api.contact_details', { contact: person })
-    if (person === props.ticket.contact_person) contactLinks.value = details.links
-  } catch { contactLinks.value = [] }
-}, { immediate: true })
-watch(() => [props.ticket.name, props.ticket.contact, props.ticket.can_edit, props.aiEnabled],
-  () => aiReply.check(props.ticket, props.aiEnabled), { immediate: true })
-function aiSent() {
-  toast('Sent to the AI. It replies in the chat.')
-  discussion.value?.load()
+function sent() {
+  thread.value?.toEnd()
+  loadNotes()
   emit('refresh')
 }
+// Escape leaves the ticket, but never while the person is writing.
+function escape(event) {
+  if (!event.defaultPrevented && !event.target.closest('input, textarea, [role=menu]')) emit('close')
+}
+onMounted(async () => {
+  if (!isMobile.value) return
+  await nextTick()
+  root.value?.querySelector('.ticket-view__back')?.focus()
+})
 </script>
 
 <template>
-  <SidePanel :title="title" label="Ticket" class="ticket-panel" @close="emit('close')">
-    <template #title>
-      <div class="ticket-panel__heading">
+  <section ref="root" class="ticket-view" :class="{ 'is-sheet': isMobile }" :aria-label="'Ticket ' + ticket.name" :role="isMobile ? 'dialog' : undefined" :aria-modal="isMobile || undefined" :aria-busy="busy" @keydown.esc="escape">
+    <header class="ticket-view__head">
+      <div class="ticket-view__title">
+        <button v-if="back" type="button" class="ticket-view__back" :aria-label="back" :title="back" @click="emit('close')"><FeatherIcon name="chevron-left" :size="20" /></button>
         <h2 :title="title">{{ title }}</h2>
-        <p>{{ ticket.name }} · {{ ticket.ticket_type || 'No type' }}</p>
+        <template v-if="!isMobile && ticket.can_edit">
+          <Button v-if="!closed" label="Close ticket" icon-left="check" variant="outline" :disabled="busy" @click="emit('update', 'close_and_release')" />
+          <Button v-else-if="firstOpen" label="Reopen" icon-left="refresh-cw" variant="outline" :disabled="busy" @click="emit('update', 'update_status', { status: firstOpen })" />
+        </template>
+        <Button icon="info" variant="ghost" class="ticket-view__info" aria-label="Ticket details" title="Ticket details" :aria-pressed="details" @click="details = !details" />
       </div>
-    </template>
-    <template #actions><Badge :label="look.label" :theme="look.theme" /></template>
-
-    <div class="ticket-panel__body" :aria-busy="busy">
-      <ErrorMessage v-if="error" :message="error" />
-
-      <div class="ticket-panel__customer">
-        <Avatar :label="ticket.contact ? customer : ''" />
-        <div class="ticket-panel__who">
-          <b>{{ ticket.contact ? customer : 'No contact' }}</b>
-          <small v-if="ticket.business_name">{{ ticket.business_doctype }} · {{ linkedTitle(ticket.business_doctype, ticket.business_name) }}</small>
-          <small v-else>Not linked to a record</small>
-        </div>
-        <a v-if="chatHref" class="relay-button relay-button--outline" :href="chatHref"><FeatherIcon name="message-circle" /><span class="relay-button__label">Open chat</span></a>
+      <div class="ticket-view__state">
+        <TicketStatus :ticket="ticket" :settings="settings" :busy="busy" @pick="status => emit('update', 'update_status', { status })" />
+        <TicketAssignee :ticket="ticket" :busy="busy" @assign="user => emit('update', 'assign', { user })" @take="emit('update', 'take')" />
+        <span v-if="waiting && !isMobile" class="ticket-view__waiting" :class="{ 'is-late': waiting.late }" title="The customer waits for an answer">{{ waiting.label }}</span>
+        <span v-if="!isMobile" class="ticket-view__meta" :title="meta">{{ meta }}</span>
+        <template v-else-if="ticket.can_edit">
+          <Button v-if="!closed" class="ticket-view__close hit-zone" label="Close" icon-left="check" variant="outline" aria-label="Close ticket" :disabled="busy" @click="emit('update', 'close_and_release')" />
+          <Button v-else-if="firstOpen" class="ticket-view__close hit-zone" label="Reopen" variant="outline" :disabled="busy" @click="emit('update', 'update_status', { status: firstOpen })" />
+        </template>
       </div>
-
-      <div class="ticket-panel__props">
-        <div class="panel-field">
-          <label>Status</label>
-          <FormControl v-if="ticket.can_edit" type="select" :model-value="ticket.ticket_status" aria-label="Status" :options="statusOptions" :disabled="busy" @update:model-value="status => status !== ticket.ticket_status && emit('update', 'update_status', { status })" />
-          <Badge v-else :label="look.label" :theme="look.theme" />
-        </div>
-        <div class="panel-field">
-          <label>Assigned to</label>
-          <ChoiceField v-if="ticket.can_assign && (ticket.contact || !ticket.messages?.length)" :model-value="''" :field="ownerField" @update:model-value="user => user && emit('update', 'assign', { user })" />
-          <span v-else class="ticket-assignee" :class="{ 'ticket-unassigned': !ticket.assigned_to }"><UserAvatar v-if="ticket.assigned_to" :user="ticket.assigned_to" :label="linkedTitle('User', ticket.assigned_to)" size="sm" />{{ linkedTitle('User', ticket.assigned_to, 'Unassigned') }}</span>
-        </div>
+    </header>
+    <div class="ticket-view__body">
+      <div class="ticket-view__main">
+        <button v-if="ticket.brief && !details" type="button" class="ticket-view__brief" aria-label="Show the summary and details" @click="details = true"><FeatherIcon name="file-text" :size="15" /><span>{{ ticket.brief }}</span><FeatherIcon name="chevron-right" :size="15" /></button>
+        <div v-if="error" class="ticket-view__error"><ErrorMessage :message="error" /></div>
+        <TicketThread ref="thread" :key="ticket.name" :ticket="ticket" :chat="chat" :settings="settings" :comments="comments" :customer="customer" :chat-href="chatHref" :error="chatError || (comments.length || noting ? '' : notesError)" @retry="loadNotes" />
+        <div v-if="closed && next" class="ticket-view__next" role="status"><span>This ticket is closed.</span><Button label="Next ticket" icon-right="chevron-right" variant="solid" @click="emit('next')" /></div>
+        <TicketComposer v-if="loaded" :key="ticket.name" :ticket="ticket" :customer="customer" :newest="newest" :notes="notes" :ai-enabled="aiEnabled" :ai-replying="aiReplying" :busy="busy" @sent="sent" @noted="thread?.toEnd()" @take-over="emit('update', 'claim')" />
       </div>
-
-      <section v-if="ticket.brief || step || aiShown" class="ticket-panel__summary" aria-label="Summary">
-        <h3 v-if="ticket.brief"><FeatherIcon name="sparkles" />Summary</h3>
-        <p v-if="ticket.brief" class="ticket-panel__brief">{{ ticket.brief }}</p>
-        <p v-if="step" class="ticket-panel__step"><b>Next step</b>{{ step }}</p>
-        <div v-if="aiShown" class="ticket-panel__ai">
-          <Badge :label="ticket.ai_disabled ? (staffTookOver ? 'Staff took over' : 'AI stopped') : 'AI active'" :theme="ticket.ai_disabled ? 'gray' : 'green'" />
-          <Button v-if="ticket.can_take_over && !staffTookOver" variant="outline" size="xs" label="Take over" :disabled="busy" @click="emit('update', 'claim')" />
-          <Button v-if="ticket.can_resume" variant="outline" size="xs" label="Resume AI" :disabled="busy" @click="emit('update', 'resume_ai')" />
-          <small v-if="staffTookOver">{{ linkedTitle('User', ticket.ownership_actor, 'Staff') }} took over · {{ dateTime(ticket.ownership_at) }}</small>
-        </div>
-        <a v-for="draft in ticket.linked_drafts" :key="draft.doctype + ':' + draft.name" class="v1-link" :href="deskRoute(draft.doctype, draft.name)">
-          Review {{ draft.doctype }} · {{ linkedTitle(draft.doctype, draft.name) }} · {{ ['Draft', 'Submitted', 'Cancelled'][draft.docstatus] }}
-        </a>
-      </section>
-
-      <section class="panel-field" aria-label="Linked records">
-        <h3>Linked records</h3>
-        <p v-if="!records.length" class="ticket-panel__muted">None</p>
-        <a v-for="record in records" :key="record.doctype + ':' + record.name" class="ticket-panel__record" :href="deskRoute(record.doctype, record.name)">
-          <FeatherIcon name="link" /><span><b>{{ linkedTitle(record.doctype, record.name) }}</b><small>{{ record.doctype }}</small></span>
-        </a>
-      </section>
-
-      <section v-if="ticket.messages?.length" class="panel-field" aria-label="Linked messages">
-        <h3>Messages · {{ ticket.messages.length }}</h3>
-        <ol class="ticket-panel__timeline">
-          <li v-for="message in ticket.messages" :key="message.message" :class="message.direction === 'Incoming' ? 'is-in' : 'is-out'">
-            <a :href="'#/messages?message=' + encodeURIComponent(message.message)">{{ message.content || 'Attachment or message without text' }}</a>
-            <small>{{ message.direction === 'Incoming' ? customer : 'Reply' }}<template v-if="message.creation"> · {{ dateTime(message.creation) }}</template></small>
-          </li>
-        </ol>
-      </section>
-
-      <p class="ticket-panel__muted">
-        Opened {{ dateTime(ticket.creation) }} by {{ linkedTitle('User', ticket.owner, ticket.owner || 'Unknown') }}
-        <template v-if="ticket.mentions?.length"> · Mentioned <template v-for="(user, index) in ticket.mentions" :key="user">{{ index ? ', ' : '' }}{{ linkedTitle('User', user) }}</template></template>
-      </p>
-
-      <TicketDiscussion v-if="ticket.messages" ref="discussion" :ticket="ticket" />
-      <TicketResponseDialog v-if="responding" v-model="responding" :ticket="ticket" />
-      <AiReplyDialog v-if="aiReplying" v-model="aiReplying" :contact="ticket.contact" :window-open="!!aiReply.availability.value?.window_open"
-        :business-doctype="ticket.business_doctype" :business-name="ticket.business_name" :ticket="ticket.name" @sent="aiSent" />
+      <ChatPanel v-if="details" class="ticket-view__details" :class="{ 'is-overlay': !docked && !isMobile }" title="Details" :take-focus="!docked" @close="details = false" @keydown.esc.stop>
+        <TicketDetails :ticket="ticket" :customer="customer" :chat-href="chatHref" :ai-shown="aiShown" :busy="busy" @update="(method, values) => emit('update', method, values)" />
+      </ChatPanel>
     </div>
-
-    <template v-if="ticket.can_edit && (ticket.messages?.length || !closed)" #footer>
-      <Button v-if="ticket.messages?.length" label="Reply on WhatsApp" variant="solid" icon-left="message-circle" :disabled="busy" @click="responding = true" />
-      <Button v-if="aiAction" label="Reply with AI" variant="outline" icon-left="sparkles" :disabled="busy || aiAction.disabled" :title="aiAction.title"
-        :aria-description="aiAction.disabled ? aiAction.title : undefined" @click="aiReplying = true" />
-      <Button v-if="!closed" label="Close ticket" variant="outline" icon-left="check" :disabled="busy" @click="emit('update', 'close_and_release')" />
-    </template>
-  </SidePanel>
+  </section>
 </template>
 
 <style scoped>
-.ticket-panel__heading { flex:1; min-width:0; }
-.ticket-panel__heading p { color:var(--relay-ink-soft); font-size:12px; }
-.ticket-panel__body { display:flex; flex-direction:column; gap:16px; overflow-wrap:anywhere; }
-.ticket-panel__customer { display:flex; align-items:center; gap:10px; }
-.ticket-panel__who { flex:1; min-width:0; display:flex; flex-direction:column; }
-.ticket-panel__who b { overflow:hidden; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
-.ticket-panel__who small { overflow:hidden; color:var(--relay-ink-soft); font-size:12px; text-overflow:ellipsis; white-space:nowrap; }
-.ticket-panel__customer a { flex:none; text-decoration:none; }
-.ticket-panel__props { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
-.ticket-panel__summary { display:flex; flex-direction:column; gap:8px; padding:12px 14px; border:1px solid var(--outline-blue-1); border-radius:10px; background:var(--surface-blue-1); }
-.ticket-panel__summary h3 { display:flex; align-items:center; gap:6px; color:var(--relay-accent-text); font-size:12px; font-weight:600; }
-.ticket-panel__brief { white-space:pre-wrap; color:var(--relay-ink); font-size:13.5px; line-height:1.5; }
-.ticket-panel__step { display:flex; gap:8px; padding:8px 10px; border-radius:8px; background:var(--relay-layer); color:var(--relay-ink-2); font-size:13px; }
-.ticket-panel__step b { flex:none; color:var(--relay-ink); font-weight:600; }
-.ticket-panel__ai { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.ticket-panel__ai small { color:var(--relay-ink-3); font-size:12px; }
-.ticket-panel__record { display:flex; align-items:center; gap:10px; min-height:40px; padding:6px 10px; border:1px solid var(--relay-stroke); border-radius:8px; color:var(--relay-ink-3); text-decoration:none; }
-.ticket-panel__record:hover { background:var(--relay-hover); }
-.ticket-panel__record span { display:flex; flex-direction:column; min-width:0; }
-.ticket-panel__record b { overflow:hidden; color:var(--relay-ink); font-weight:500; text-overflow:ellipsis; white-space:nowrap; }
-.ticket-panel__record small { color:var(--relay-ink-soft); font-size:12px; }
-.ticket-panel__timeline { display:flex; flex-direction:column; gap:10px; max-height:320px; overflow:auto; }
-.ticket-panel__timeline li { display:flex; flex-direction:column; gap:3px; max-width:88%; }
-.ticket-panel__timeline li.is-out { align-self:flex-end; align-items:flex-end; }
-.ticket-panel__timeline a { display:block; padding:8px 12px; border-radius:12px 12px 12px 4px; background:var(--relay-bubble-in); color:var(--relay-ink); font-size:13px; line-height:1.45; white-space:pre-wrap; }
-.ticket-panel__timeline li.is-out a { border-radius:12px 12px 4px 12px; background:var(--relay-accent-soft); }
-.ticket-panel__timeline small { color:var(--relay-ink-soft); font-size:11.5px; }
-.ticket-panel__muted { color:var(--relay-ink-soft); font-size:12.5px; }
-.ticket-unassigned { color:var(--relay-ink-soft); }
+.ticket-view { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; background:var(--relay-layer); }
+.ticket-view__head { display:flex; flex:none; flex-direction:column; gap:6px; padding:10px 14px 10px 20px; border-bottom:1px solid var(--relay-stroke); }
+.ticket-view__title, .ticket-view__state { display:flex; align-items:center; gap:8px; min-width:0; }
+.ticket-view__title h2 { flex:1; min-width:0; overflow:hidden; color:var(--relay-ink); font-size:16px; font-weight:600; line-height:24px; text-overflow:ellipsis; white-space:nowrap; }
+.ticket-view__back { display:grid; flex:none; place-items:center; width:32px; height:32px; margin-left:-8px; border-radius:6px; color:var(--relay-ink-2); }
+.ticket-view__back:hover { background:var(--relay-hover); }
+.ticket-view__info[aria-pressed=true] { background:var(--relay-hover); }
+.ticket-view__waiting { flex:none; color:var(--relay-ink-2); font-size:12.5px; font-weight:500; }
+.ticket-view__waiting.is-late { color:var(--relay-red); }
+.ticket-view__state > :is(.ticket-status,.ticket-assignee) { flex:none; }
+.ticket-view__meta { flex:1 1 0; min-width:0; overflow:hidden; color:var(--relay-ink-3); font-size:12.5px; text-overflow:ellipsis; white-space:nowrap; }
+.ticket-view__state :deep(.ticket-control) { display:inline-flex; align-items:center; gap:7px; max-width:210px; height:28px; padding:0 8px; border:1px solid var(--relay-stroke); border-radius:6px; color:var(--relay-ink); font-size:13px; font-weight:500; }
+.ticket-view__state :deep(.ticket-control > span:not(.ticket-dot,.relay-avatar)) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ticket-view__state :deep(.ticket-control > svg) { flex:none; color:var(--relay-ink-3); }
+.ticket-view__state :deep(button.ticket-control:hover:not(:disabled)) { background:var(--relay-hover); }
+.ticket-view__state :deep(.ticket-control:focus-visible) { outline:2px solid var(--relay-accent); outline-offset:1px; }
+.ticket-view__state :deep(.ticket-control.is-static) { padding-inline:0; border-color:transparent; }
+.ticket-view__state :deep(.relay-avatar) { width:18px; height:18px; font-size:8.5px; }
+.ticket-view__state :deep(.relay-avatar[data-status]::after) { display:none; }
+.ticket-view__state :deep(.ticket-dot) { flex:none; width:8px; height:8px; border-radius:50%; background:var(--relay-ink-soft); }
+.ticket-view__state :deep(.ticket-dot[data-theme-colour=blue]) { background:var(--relay-accent); }
+.ticket-view__state :deep(.ticket-dot[data-theme-colour=green]) { background:var(--relay-green); }
+.ticket-view__state :deep(.ticket-dot[data-theme-colour=red]) { background:var(--relay-red); }
+.ticket-view__body { position:relative; display:flex; flex:1; min-height:0; }
+.ticket-view__main { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; }
+.ticket-view__brief { display:flex; flex:none; align-items:center; gap:8px; width:100%; padding:9px 20px; border-bottom:1px solid var(--relay-stroke); background:var(--relay-panel); color:var(--relay-ink-2); font-size:13px; text-align:left; }
+.ticket-view__brief > span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ticket-view__brief > svg { flex:none; color:var(--relay-ink-3); }
+.ticket-view__brief:hover { background:var(--relay-hover); }
+.ticket-view__brief:focus-visible { outline:2px solid var(--relay-accent); outline-offset:-2px; }
+.ticket-view__error { padding:10px 20px 0; }
+.ticket-view__next { display:flex; flex:none; align-items:center; gap:12px; margin:0 16px 8px; padding:8px 8px 8px 14px; border-radius:8px; background:var(--surface-green-1); color:var(--relay-green); font-size:13px; font-weight:500; }
+.ticket-view__next > span { flex:1; }
+.ticket-view__details.is-overlay { position:absolute; inset:0 0 0 auto; z-index:7; max-width:calc(100% - 24px); box-shadow:var(--relay-shadow-2); }
+@media (max-width:768px) {
+  .ticket-view.is-sheet { position:fixed; inset:0; z-index:55; padding-top:env(safe-area-inset-top); }
+  .ticket-view__head { gap:4px; padding:4px 8px 8px; }
+  .ticket-view__back { margin:0; }
+  .ticket-view__state { padding:0 4px 0 8px; }
+  .ticket-view__state > :is(.ticket-status,.ticket-assignee) { flex:0 1 auto; min-width:0; }
+  .ticket-view__state :deep(.ticket-control) { height:32px; max-width:160px; }
+  .ticket-view__state .ticket-view__close { flex:none; height:32px; margin-left:auto; }
+  .ticket-view__brief { padding-inline:16px; }
+}
 </style>

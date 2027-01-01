@@ -4,22 +4,23 @@ import { useDebouncedSearch } from '../composables/useDebouncedSearch'
 import { recordTitle } from '../services/recordTitle'
 import { linkedTitle } from '../services/linkedTitle'
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Badge, Button, ErrorMessage, FeatherIcon, TextInput, toast } from '@relay/ui'
-import UserAvatar from './UserAvatar.vue'
+import { Button, ErrorMessage, FeatherIcon, TextInput, toast } from '@relay/ui'
 import TicketSettings from './TicketSettings.vue'
 import PageSidebar from './shell/PageSidebar.vue'
 import TicketDashboard from './tickets/TicketDashboard.vue'
 import TicketPanel from './tickets/TicketPanel.vue'
 import NewTicketDialog from './tickets/NewTicketDialog.vue'
+import TicketRow from './tickets/TicketRow.vue'
 import { useTicketSettings } from '../composables/useTicketSettings'
 import { defaultDashboardRange, emptyTicketFilters, isClosed, pickerOptions, readTicketRoute, statusLook, ticketRoute, ticketViewFilters, ticketViewKey, ticketViews } from '../services/ticketSettings'
 import { windowLabel } from '../services/ticketDashboard'
 import { coreApi } from '../services/coreApi'
 import { businessTypeOptions } from '../services/ticketForm'
-import { customerCell, ticketAge } from '../services/ticketPanel'
+import { customerCell, nextOpenTicket, ticketAge, waitingLook } from '../services/ticketPanel'
 import { useRealtimeRefresh } from '../composables/useRealtimeRefresh'
 import LoadingRows from './LoadingRows.vue'
-import { dateTime, listTime, relativeTime } from './relativeTime'
+import { dateTime } from './relativeTime'
+import { DOCKED_PANEL_WIDTH, useMobileLayout, useWideScreen } from '../composables/useMobileLayout'
 import { closeRoute, openRoute } from '../useViewRoute'
 const capabilities = inject('relayCapabilities', ref({}))
 const aiEnabled = computed(() => Boolean(capabilities.value?.ai))
@@ -35,39 +36,44 @@ const listBusy = ref(false), detailBusy = ref(false), saving = ref(false)
 const busy = computed(() => listBusy.value || detailBusy.value || saving.value)
 const statusOptions = computed(() => pickerOptions(settings.value.statuses, 'All statuses'))
 const look = ticket => statusLook(settings.value, ticket)
-// List rows with their customer column and age; an open ticket older than two days shows its age in red.
+// List rows with their customer line, age and waiting time. The red of an old ticket is for one without a chat; the others show who waits.
 const rows = computed(() => page.value.items.map(row => {
-  const age = ticketAge(row.creation)
-  return { ...row, customer: customerCell(row, typeLabel), age: age.label, stale: age.stale && !isClosed(settings.value, row) }
+  const age = ticketAge(row.creation), customer = customerCell(row, typeLabel)
+  const groups = (page.value.group_fields || []).map(field => row.group_values?.[field.fieldname])
+  return { ...row, about: [customer.name, customer.note, ...groups].filter(Boolean).join(' · '), age: age.label, waiting: waitingLook(row.waiting_since),
+    stale: age.stale && !row.reply && !isClosed(settings.value, row) }
 }))
 const hasFilters = computed(() => Object.entries(filters.value).some(([key, value]) => ['assigned_to', 'ticket_type', 'group'].includes(key) || Boolean(value)))
 // The dashboard numbers count the sidebar views and the stat cards; they refresh with ticket events.
 const counts = ref(null)
 // The dashboard's range metrics, read for the range in the URL while the dashboard shows, and its to-do board.
 const range = ref(defaultDashboardRange()), metrics = ref(null), todo = ref(null)
-const sections = computed(() => ticketViews(counts.value, settings.value, me, typeOptions.value))
-const activeView = computed(() => ticketViewKey(sections.value, filters.value))
-const activeItem = computed(() => sections.value.flatMap(section => section.items).find(item => item.key === activeView.value))
+const views = computed(() => ticketViews(counts.value, settings.value, me, typeOptions.value))
+const manage = computed(() => ({ key: 'manage', title: 'Manage', items: [{ key: 'dashboard', label: 'Dashboard', icon: 'chart-column', view: 'dashboard' },
+  ...(settings.value.can_manage ? [{ key: 'settings', label: 'Statuses and types', icon: 'settings', view: 'settings' }] : [])] }))
+const sections = computed(() => [...views.value, manage.value])
+const activeView = computed(() => ticketViewKey(views.value, filters.value))
+const activeItem = computed(() => views.value.flatMap(section => section.items).find(item => item.key === activeView.value))
+// Who waits for an answer, where the view does not say it already.
+const replyView = computed(() => Boolean(activeItem.value?.filters?.reply))
+const pickedStatus = computed(() => filters.value.ticket_status || (filters.value.reply && !replyView.value ? 'reply:' + filters.value.reply : ''))
 const heading = computed(() => activeItem.value ? (activeItem.value.key.startsWith('type:') ? 'Open · ' + activeItem.value.label : activeItem.value.label) : 'Filtered tickets')
-const stats = computed(() => {
-  const totals = counts.value?.totals
-  if (!totals) return []
-  const oldest = counts.value.oldest_open
-  return [
-    { label: 'Open', value: totals.open, hint: totals.assigned + ' with an owner', filters: { state: 'Open' } },
-    { label: 'Unassigned', value: totals.unassigned, hint: 'Needs an owner', filters: { state: 'Open', assigned_to: '' } },
-    { label: 'Resolved today', value: totals.resolved_today, hint: 'Closed since midnight', filters: { resolved_today: 1 } },
-    { label: 'Oldest open', value: oldest ? relativeTime(oldest.creation).replace(' ago', '') : '—', hint: oldest ? recordTitle(oldest, 'Ticket') : 'No open tickets', ticket: oldest },
-  ]
-})
+// Beside the list on wide screens; a narrow screen shows the list or the ticket, and a phone the ticket as its own page.
+const isMobile = useMobileLayout(), splitWide = useWideScreen(1100), dockedWide = useWideScreen(DOCKED_PANEL_WIDTH)
+const details = ref(dockedWide.value)
+watch(dockedWide, value => { details.value = value })
+const alone = computed(() => Boolean(selected.value) && (view.value !== 'tickets' || (!splitWide.value && !isMobile.value)))
+const backLabel = computed(() => view.value === 'dashboard' ? 'Back to dashboard' : isMobile.value || alone.value ? 'Back to tickets' : '')
+// The ticket to offer once the open one is closed; it is picked before the closed one leaves the list.
+const nextTicket = ref(null)
 // Dashboard filters that have no control of their own on the list.
 const filterLabel = computed(() => {
   if (activeView.value) return ''
-  const { state, assigned, resolved_today, assigned_to, ticket_type, exclude_assignees, unlinked, mine, business_type, group,
+  const { state, reply, assigned, resolved_today, assigned_to, ticket_type, exclude_assignees, unlinked, mine, business_type, group,
     created_after, created_before, resolved_after, resolved_before } = filters.value
   const overdue = created_before && !created_after
   return [resolved_today && 'Resolved today', resolved_after && 'Resolved ' + windowLabel(resolved_after, resolved_before),
-    !resolved_today && !resolved_after && !overdue && state && state + ' tickets', overdue && 'Open since before ' + dateTime(created_before), Number(mine) && 'Assigned to me',
+    !resolved_today && !resolved_after && !overdue && !reply && state && state + ' tickets', reply && (reply === 'needed' ? 'Needs reply' : 'Waiting for customer'), overdue && 'Open since before ' + dateTime(created_before), Number(mine) && 'Assigned to me',
     business_type && 'Business type: ' + typeLabel(business_type), group !== undefined && 'Group: ' + (group || 'Not set'), assigned && 'With an owner',
     exclude_assignees && 'Other assignees', assigned_to === '' ? 'Unassigned' : assigned_to && 'Assigned to: ' + linkedTitle('User', assigned_to),
     ticket_type !== undefined && 'Type: ' + (ticket_type || 'No type'), unlinked && 'Not linked to a business record',
@@ -122,19 +128,19 @@ async function load(cursor = {}) {
   finally { if (request === generation) listBusy.value = false }
 }
 const setFilter = values => { filters.value = { ...filters.value, ...values } }
-function pickStatus(ticket_status) {
-  const { state, resolved_today, ...rest } = filters.value
-  filters.value = { ...rest, ticket_status }
+// The select holds the statuses and who waits for an answer; one of them counts at a time, except in the reply views.
+function pickStatus(value) {
+  const { state, resolved_today, reply, ...rest } = filters.value
+  if (value.startsWith('reply:')) filters.value = { ...rest, state: 'Open', ticket_status: '', reply: value.slice(6) }
+  else filters.value = { ...rest, ...(replyView.value ? { state, reply } : {}), ticket_status: value }
 }
 function pickView(item) {
+  if (item.view) { if (selected.value) close(); view.value = item.view; return }
+  if (selected.value && !splitWide.value) close()
   view.value = 'tickets'
   filters.value = ticketViewFilters(item, filters.value)
 }
-function openStat(stat) {
-  if (stat.ticket) select(stat.ticket)
-  else if (stat.filters) { view.value = 'tickets'; filters.value = { ...emptyTicketFilters(), ...stat.filters } }
-}
-function dismiss() { ++detailGeneration; selected.value = null; detailBusy.value = false; saveError.value = '' }
+function dismiss() { ++detailGeneration; selected.value = null; detailBusy.value = false; saveError.value = ''; nextTicket.value = null }
 function select(row) {
   openRoute(ticketRoute({ view: view.value, filters: filters.value, range: range.value, ticket: row.name }), !!selected.value)
   show(row)
@@ -163,18 +169,21 @@ const updated = {
   resume_ai: () => 'AI resumed',
   close_and_release: () => 'Ticket closed',
   update_status: values => 'Status changed to ' + (settings.value.statuses.find(row => row.name === values.status)?.label || values.status),
+  take: () => 'This ticket is yours',
   assign: values => values.user ? 'Assigned to ' + linkedTitle('User', values.user) : 'Owner removed',
 }
 async function update(method, values = {}) {
-  const name = selected.value.name
+  const name = selected.value.name, following = nextOpenTicket(settings.value, page.value.items, name)
   saving.value = true; saveError.value = ''
   try {
     await coreApi('tickets.' + method, { name, ...values }, true)
+    nextTicket.value = selected.value?.name === name ? following : null
     if (selected.value?.name === name) await load()
     toast(updated[method](values))
   } catch (e) {
     if (selected.value?.name === name) saveError.value = e.message
     else error.value = e.message
+    if (method === 'take') load()  // Somebody else was first: show who has it now.
   } finally { saving.value = false }
 }
 useDebouncedSearch(() => JSON.stringify(filters.value), () => load(), () => { ++generation; page.value = { items: [] }; listBusy.value = true })
@@ -192,79 +201,81 @@ function refreshView() {
   return listStale ? Promise.all([loadCounts(), loadMetrics(), loadTodo()]) : Promise.all([load(), loadCounts()])
 }
 watch(view, value => { if (value === 'tickets' && listStale) { listStale = false; load() } })
-useRealtimeRefresh(['Relay Ticket'], ['tickets'], refreshView)
+useRealtimeRefresh(['Relay Ticket'], ['tickets', 'messages'], refreshView)
+// The arrow keys walk the list; Enter opens the focused ticket.
+function walk(event, step) {
+  const items = [...event.currentTarget.querySelectorAll('.ticket-row')]
+  items[items.indexOf(document.activeElement) + step]?.focus()
+}
 const ticketSentinel = useLoadMore({ loading: busy, hasMore: () => page.value.next, error, load: () => load(page.value.next) })
 </script>
 <template>
-  <div class="relay-page ticket-page" :class="{ 'has-panel': selected }">
-    <PageSidebar title="Tickets" label="Ticket views" :sections="sections" :active="view === 'tickets' ? activeView : ''" @select="pickView" />
-    <main class="page-main" aria-label="Tickets">
-      <template v-if="view === 'settings' && settings.can_manage">
-        <header class="page-head"><Button variant="ghost" icon="chevron-left" aria-label="Back to tickets" @click="view = 'tickets'" /><h2>Ticket statuses and types</h2></header>
-        <div class="settings-page"><TicketSettings /></div>
-      </template>
-      <template v-else-if="view === 'dashboard'">
-        <header class="page-head">
-          <Button variant="ghost" icon="chevron-left" aria-label="Back to tickets" @click="view = 'tickets'" /><h2>Ticket dashboard</h2>
-        </header>
-        <div class="ticket-dashboard-wrap"><ErrorMessage :message="error" /><TicketDashboard v-model:range="range" :settings="settings" :counts="counts" :metrics="metrics" :todo="todo" @open="select" /></div>
-      </template>
-      <template v-else>
-        <header class="page-head">
-          <h2>{{ heading }}</h2><small v-if="activeItem?.count != null">{{ activeItem.count }}</small>
-          <div class="page-head-actions">
-            <Button variant="outline" icon-left="chart-column" label="Dashboard" @click="view = 'dashboard'" />
-            <Button v-if="settings.can_manage" variant="outline" icon-left="settings" label="Ticket settings" @click="view = 'settings'" />
-            <Button v-if="typeOptions.length" variant="solid" icon-left="plus" label="New ticket" @click="creating = true" />
-          </div>
-        </header>
-        <div v-if="stats.length" class="page-stats">
-          <button v-for="stat in stats" :key="stat.label" type="button" class="page-stat" :title="stat.hint" :aria-label="`${stat.label}: ${stat.value}. Show these tickets`" @click="openStat(stat)">
-            <span>{{ stat.label }}</span><strong>{{ stat.value }}</strong><small>{{ stat.hint }}</small>
-          </button>
-        </div>
-        <div class="page-bar">
-          <TextInput v-model="filters.query" class="page-search" type="search" placeholder="Filter tickets" aria-label="Search tickets" maxlength="80"><template #prefix><FeatherIcon name="search" /></template></TextInput>
-          <select class="page-select" aria-label="Ticket status" :value="filters.ticket_status" @change="pickStatus($event.target.value)">
-            <option v-for="option in statusOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-          <span v-if="filterLabel" class="ticket-filter-label">{{ filterLabel }}<Button label="Clear filter" variant="ghost" @click="resetFilters" /></span>
-        </div>
-        <div v-if="error" class="page-feedback"><ErrorMessage :message="error" /></div>
-        <LoadingRows v-if="busy && !page.items.length" label="Loading tickets…" />
-        <table v-if="page.items.length" class="page-table ticket-table">
-          <thead><tr><th>Ticket</th><th>Customer</th><th v-for="field in page.group_fields" :key="field.fieldname" class="col-optional">{{ field.label }}</th><th>Status</th><th class="col-optional">Assignee</th><th>Age</th><th class="col-optional">Updated</th></tr></thead>
-          <tbody>
-            <tr v-for="row in rows" :key="row.name" :class="{ selected: selected?.name === row.name }" tabindex="0" :aria-selected="selected?.name === row.name" @click="select(row)" @keydown.enter.prevent="select(row)">
-              <td class="cell-main"><b class="cell-title" :title="recordTitle(row, 'Ticket')">{{ recordTitle(row, 'Ticket') }}</b><small>{{ row.name }} · {{ row.ticket_type || 'No type' }}</small></td>
-              <td data-label="Customer"><span v-if="row.customer.name" class="ticket-customer"><span class="ticket-customer__name" :title="row.customer.name">{{ row.customer.name }}</span><small>{{ row.customer.note }}</small></span><span v-else class="muted">—</span></td>
-              <td v-for="field in page.group_fields" :key="field.fieldname" :data-label="field.label" class="col-optional">{{ row.group_values?.[field.fieldname] || 'Not set' }}</td>
-              <td data-label="Status"><Badge :label="look(row).label" :theme="look(row).theme" /></td>
-              <td data-label="Assignee" class="col-optional"><span class="page-person" :class="{ muted: !row.assigned_to }"><UserAvatar v-if="row.assigned_to" :user="row.assigned_to" :label="linkedTitle('User', row.assigned_to)" size="sm" />{{ linkedTitle('User', row.assigned_to, 'Unassigned') }}</span></td>
-              <td data-label="Age" class="ticket-age" :class="{ 'is-stale': row.stale }" :title="dateTime(row.creation)">{{ row.age }}</td>
-              <td data-label="Updated" class="col-optional" :title="dateTime(row.modified || row.creation)">{{ listTime(row.modified || row.creation) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <div v-if="!busy && !error && !page.items.length" class="page-empty">
+  <div class="relay-page ticket-page" :class="{ 'is-split': view === 'tickets' }">
+    <PageSidebar title="Tickets" label="Ticket views" :sections="sections" :active="view === 'tickets' ? activeView : view" @select="pickView" />
+    <main v-if="!alone && view === 'settings' && settings.can_manage" class="page-main" aria-label="Ticket statuses and types">
+      <header class="page-head"><h2>Statuses and types</h2></header>
+      <div class="settings-page"><TicketSettings /></div>
+    </main>
+    <main v-else-if="!alone && view === 'dashboard'" class="page-main" aria-label="Ticket dashboard">
+      <header class="page-head"><h2>Dashboard</h2></header>
+      <div class="ticket-dashboard-wrap"><ErrorMessage :message="error" /><TicketDashboard v-model:range="range" :settings="settings" :counts="counts" :metrics="metrics" :todo="todo" @open="select" /></div>
+    </main>
+    <main v-else-if="!alone" class="ticket-list" aria-label="Tickets">
+      <header class="ticket-list__head">
+        <h2>{{ heading }}</h2><small v-if="activeItem?.count != null">{{ activeItem.count }}</small>
+        <Button v-if="typeOptions.length" class="hit-zone" variant="solid" icon-left="plus" label="New ticket" @click="creating = true" />
+      </header>
+      <div class="ticket-list__filters">
+        <TextInput v-model="filters.query" class="page-search" type="search" placeholder="Search tickets" aria-label="Search tickets" maxlength="80"><template #prefix><FeatherIcon name="search" /></template></TextInput>
+        <select class="page-select" aria-label="Ticket status" :value="pickedStatus" @change="pickStatus($event.target.value)">
+          <option v-for="option in statusOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          <optgroup v-if="!replyView" label="Who waits"><option value="reply:needed">Needs reply</option><option value="reply:waiting">Waiting for customer</option></optgroup>
+        </select>
+      </div>
+      <div v-if="filterLabel" class="ticket-list__filter"><span :title="filterLabel">{{ filterLabel }}</span><Button label="Clear" variant="ghost" size="xs" class="hit-zone" aria-label="Clear filter" @click="resetFilters" /></div>
+      <div v-if="error" class="ticket-list__error"><ErrorMessage :message="error" /><Button label="Try again" variant="outline" :disabled="listBusy" @click="load()" /></div>
+      <div class="ticket-list__rows" @keydown.down.prevent="walk($event, 1)" @keydown.up.prevent="walk($event, -1)">
+        <LoadingRows v-if="listBusy && !rows.length" label="Loading tickets…" :count="6" />
+        <TicketRow v-for="row in rows" :key="row.name" :row="row" :look="look(row)" :active="selected?.name === row.name" @open="select" />
+        <div v-if="!listBusy && !error && !rows.length" class="page-empty">
           <strong>No tickets here</strong><p>{{ hasFilters ? 'Try another view or clear the search.' : 'Tickets will appear here when they are created.' }}</p>
           <Button v-if="hasFilters" label="Show all tickets" variant="outline" @click="resetFilters" />
         </div>
         <div v-if="page.next" ref="ticketSentinel" class="h-px" aria-hidden="true" />
-      </template>
+      </div>
     </main>
     <NewTicketDialog v-model="creating" :business-types="typeOptions" @created="created" />
-    <TicketPanel v-if="selected" :ticket="selected" :settings="settings" :error="saveError" :busy="busy" :ai-enabled="aiEnabled" @update="update" @close="close" @refresh="detail(selected.name)" />
+    <TicketPanel v-if="selected" v-model:details="details" :class="{ 'ticket-alone': alone }" :ticket="selected" :settings="settings" :error="saveError" :busy="detailBusy || saving" :ai-enabled="aiEnabled" :back="backLabel" :next="nextTicket"
+      @update="update" @close="close" @next="select(nextTicket)" @refresh="detail(selected.name)" />
+    <div v-else-if="view === 'tickets' && splitWide" class="ticket-none"><FeatherIcon name="ticket" :size="24" /><strong>Select a ticket</strong><p>Read it and answer it here.</p></div>
   </div>
 </template>
 
 <style scoped>
+.ticket-page { grid-template-columns:220px minmax(0,1fr); }
+.ticket-page.is-split { grid-template-columns:220px 330px minmax(0,1fr); }
+.ticket-alone { grid-column:2 / -1; }
 .ticket-dashboard-wrap { display:flex; flex-direction:column; gap:12px; padding:16px 20px; }
-.ticket-filter-label { display:inline-flex; align-items:center; gap:4px; color:var(--relay-ink-3); font-size:13px; }
-.ticket-customer { display:block; max-width:220px; }
-.ticket-customer__name { display:block; overflow:hidden; font-weight:500; text-overflow:ellipsis; white-space:nowrap; }
-.ticket-table td.muted, .ticket-table .muted { color:var(--relay-ink-soft); }
-.ticket-age { color:var(--relay-ink-3); font-variant-numeric:tabular-nums; white-space:nowrap; }
-.ticket-age.is-stale { color:var(--relay-red); font-weight:500; }
-.ticket-table td:last-child { white-space:nowrap; }
+.ticket-list { display:flex; flex-direction:column; min-width:0; min-height:0; border-right:1px solid var(--relay-stroke); }
+.ticket-list__head { display:flex; flex:none; align-items:center; gap:8px; min-height:52px; padding:8px 12px 8px 16px; }
+.ticket-list__head h2 { min-width:0; overflow:hidden; color:var(--relay-ink); font-size:15px; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
+.ticket-list__head small { color:var(--relay-ink-3); font-size:12.5px; font-variant-numeric:tabular-nums; }
+.ticket-list__head .relay-button { flex:none; margin-left:auto; }
+.ticket-list__filters { display:flex; flex:none; gap:8px; padding:0 12px 10px; border-bottom:1px solid var(--relay-stroke); }
+.ticket-list__filters .page-search { flex:1; min-width:0; }
+.ticket-list__filters .page-search :deep(.relay-input-shell) { min-height:30px; background:var(--relay-layer); }
+.ticket-list__filters .page-select { flex:0 1 128px; min-width:0; }
+.ticket-list__filter { display:flex; flex:none; align-items:center; gap:8px; padding:6px 12px 6px 16px; border-bottom:1px solid var(--relay-stroke); background:var(--relay-panel); color:var(--relay-ink-2); font-size:12.5px; }
+.ticket-list__filter > span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ticket-list__error { display:flex; flex-direction:column; align-items:flex-start; gap:8px; padding:12px 16px; }
+.ticket-list__rows { flex:1; min-height:0; overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--relay-stroke-strong) transparent; }
+.ticket-none { display:grid; place-content:center; justify-items:center; gap:6px; color:var(--relay-ink-3); font-size:13.5px; text-align:center; }
+.ticket-none strong { color:var(--relay-ink); font-size:15px; }
+@media (max-width:1099px) { .ticket-page.is-split { grid-template-columns:220px minmax(0,1fr); } .ticket-list { border-right:0; } }
+@media (max-width:768px) {
+  .ticket-list { flex:1; }
+  .ticket-list__head { align-self:flex-end; min-height:28px; margin:-32px 16px 0 0; padding:0; }
+  .ticket-list__head > :is(h2,small) { display:none; }
+  .ticket-list__filters { padding:6px 16px 10px; }
+}
 </style>

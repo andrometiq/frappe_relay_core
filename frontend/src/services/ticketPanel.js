@@ -12,6 +12,12 @@ export function ticketAge(creation, now = Date.now()) {
   return { label, stale: minutes >= STALE_AFTER_DAYS * 1440 }
 }
 
+// How long the customer waits for an answer; late after a day. Null while nobody waits.
+export function waitingLook(since, now = Date.now()) {
+  const { label } = ticketAge(since, now)
+  return label ? { label: 'Waiting ' + label, late: now - new Date(String(since).replace(' ', 'T')).getTime() >= 86400000 } : null
+}
+
 // The customer column: the business record's title first, then the person, then what kind of record it is.
 export function customerCell(row, typeLabel = doctype => doctype) {
   const name = row.business_title || row.contact_title || ''
@@ -32,13 +38,18 @@ export function linkedRecords(ticket, contactLinks = []) {
   return records
 }
 
-// The one thing to do next, read from the ticket's state; empty until the ticket detail is loaded.
-export function nextStep(settings, ticket, aiControls = false) {
-  if (!ticket.messages || isClosed(settings, ticket)) return ''
-  if (!ticket.assigned_to) return 'Assign an owner so someone follows this up.'
-  if (aiControls && !ticket.ai_disabled) return 'Relay AI is replying. Take over to answer yourself.'
-  if (ticket.messages?.length) return 'Reply to the customer, then close the ticket.'
-  return 'Add a comment when the work is done, then close the ticket.'
+// The open ticket to go to after this one is closed: the next in the list, else the first.
+export function nextOpenTicket(settings, rows, name) {
+  const index = rows.findIndex(row => row.name === name)
+  return [...rows.slice(index + 1), ...rows.slice(0, Math.max(index, 0))].find(row => row.name !== name && !isClosed(settings, row)) || null
+}
+
+// The first entry of an open assignee picker, before the colleagues: take the ticket, or leave it without an owner.
+export const NO_OWNER = 'no-owner'
+export function ownerChoices(people, { me, owner, query = '' }) {
+  if (query.trim()) return people
+  return [...(me && owner !== me ? [{ value: me, label: 'Assign to me' }] : []), ...(owner ? [{ value: NO_OWNER, label: 'Remove owner' }] : []),
+    ...people.filter(row => row.value !== me && row.value !== owner)]
 }
 
 // Reply with AI on a ticket: hidden without AI or a chat to answer; while the AI cannot reply, disabled with the reason.

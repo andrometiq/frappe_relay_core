@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { isDone, responseBlocked, responseData, responseKinds, responseNotice, windowNote } from '../src/services/ticketResponse.js'
+import { closedWindow, isDone, responseBlocked, responseData, responseNotice } from '../src/services/ticketResponse.js'
 import { templateParameterDescriptors } from '../src/services/templateParameters.js'
 
 const open = { provider: 'WhatsApp', label: 'Shop', channel: 'CH-1', window: { open: true }, kinds: ['text', 'template'] }
@@ -9,14 +9,14 @@ const closed = { ...open, window: { open: false }, kinds: ['template'] }
 const telegram = { provider: 'Telegram', label: 'Support bot', channel: 'CH-2', window: { open: true }, kinds: ['text'] }
 const template = { id: 't1', name: 'order_update', language: 'en', components: [{ type: 'BODY', text: 'Order {{1}} ships {{2}}' }] }
 
-test('an open window offers text and a template; a closed window and other channels offer one kind', () => {
-  assert.deepEqual(responseKinds(open).map(row => row.value), ['text', 'template'])
-  assert.deepEqual(responseKinds(closed), [{ value: 'template', label: 'Approved template' }])
-  assert.deepEqual(responseKinds(telegram), [{ value: 'text', label: 'Message' }])
-  assert.deepEqual(responseKinds(null), [])
-  assert.match(windowNote(closed), /only send an approved template/)
-  assert.match(windowNote(open), /window is open/)
-  assert.equal(windowNote(telegram), 'Replies on Telegram · Support bot')
+test('a closed window speaks for the chat\'s own channel and offers a template only where it has them', () => {
+  assert.equal(closedWindow(null), null)
+  assert.equal(closedWindow(open), null)
+  assert.equal(closedWindow(telegram), null)
+  assert.deepEqual(closedWindow({ ...closed, window_hours: 24 }), { title: '24-hour reply window closed', template: true, text: 'Send an approved template to continue.' })
+  const instagram = { provider: 'Instagram', window_hours: 24, kinds: [] }
+  assert.deepEqual(closedWindow(instagram), { title: '24-hour reply window closed', template: false, text: 'You can reply when the customer writes again.' })
+  assert.equal(closedWindow({ provider: 'Messenger', window_hours: 0, kinds: [] }).title, 'Messenger takes no reply now')
 })
 
 test('the send button says what is missing', () => {
@@ -48,12 +48,12 @@ test('only a submitted or queued send closes the dialog; other outcomes explain 
   assert.equal(responseNotice({ status: 'Failed', error: 'Number blocked' }), 'Number blocked')
 })
 
-test('the ticket panel offers Reply on WhatsApp to editors of a ticket with a chat, on the shared template picker', async () => {
+test('the reply is written under the conversation by editors of a ticket with a chat, on the shared template picker, and names no channel itself', async () => {
   const read = path => readFile(new URL('../src/components/' + path, import.meta.url), 'utf8')
-  const ticket = await read('tickets/TicketPanel.vue'), dialog = await read('tickets/TicketResponseDialog.vue')
-  assert.match(ticket, /<template v-if="ticket\.can_edit && \(ticket\.messages\?\.length \|\| !closed\)" #footer>/)
-  assert.match(ticket, /<Button v-if="ticket\.messages\?\.length" label="Reply on WhatsApp"/)
-  assert.match(dialog, /coreApi\('ticket_responses\.send'/)
-  assert.match(dialog, /<TemplateFields /)
-  assert.match(dialog, /useApprovedTemplates\(/)
+  const composer = await read('tickets/TicketComposer.vue')
+  assert.match(composer, /const canReply = computed\(\(\) => Boolean\(props\.ticket\.can_edit && props\.ticket\.messages\?\.length\)\)/)
+  assert.match(composer, /coreApi\('ticket_responses\.send'/)
+  assert.match(composer, /<TemplateFields /)
+  assert.match(composer, /useApprovedTemplates\(/)
+  for (const name of ['TicketComposer', 'TicketPanel', 'TicketThread', 'TicketDetails', 'TicketRow']) assert.doesNotMatch(await read(`tickets/${name}.vue`), /WhatsApp/)
 })

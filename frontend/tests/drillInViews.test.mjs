@@ -10,7 +10,7 @@ import { hasManyNumbers, numberName, whatsappNumbers } from '../src/services/wha
 import { inputTime, siteTime } from '../src/services/campaignAudience.js'
 import { defaultDashboardRange, emptySettings, emptyTicketFilters, isClosed, pickerOptions, readTicketRoute, statusLook, ticketFilterRoute, ticketRoute, ticketViewFilters, ticketViewKey, ticketViews } from '../src/services/ticketSettings.js'
 import { businessTypeOptions } from '../src/services/ticketForm.js'
-import { customerCell, ticketAge } from '../src/services/ticketPanel.js'
+import { customerCell, nextOpenTicket, ticketAge, waitingLook } from '../src/services/ticketPanel.js'
 import { windowLabel } from '../src/services/ticketDashboard.js'
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -30,20 +30,21 @@ async function component(t, file, values, bindings) {
   return state
 }
 
-function tickets(t, calls = [], failure = null) {
+function tickets(t, calls = [], failure = null, taken = null) {
   const api = async (method, values) => {
     calls.push([method, values])
     if (method === 'tickets.close_and_release' && failure) throw Error(failure)
+    if (method === 'tickets.take' && taken) throw Error(taken)
     if (method === 'tickets.directory') return { items: [{ name: 'T-1' }, { name: 'T-2' }] }
     if (method === 'business_types.list_types') return [{ business_doctype: 'Customer', enabled: 1 }]
     if (values?.name === 'T-MISSING') throw Error('Ticket not found')
     if (method === 'tickets.read') return { name: values.name, status: 'Open' }
-    if (method === 'tickets.dashboard') return { totals: { open: 2, assigned: 1, unassigned: 1, resolved_today: 0 }, statuses: [], assignees: [], business_types: [], oldest_open: null, recent: [] }
+    if (method === 'tickets.dashboard') return { totals: { open: 2, assigned: 1, unassigned: 1, resolved_today: 0, needs_reply: 1, waiting: 1 }, statuses: [], assignees: [], business_types: [], oldest_open: null, recent: [] }
     return { items: [], next: null }
   }
-  return component(t, 'TicketsWorkspace.vue', { coreApi: api, inject: () => ref({ ai: true }), pickerOptions, statusLook, isClosed, customerCell, ticketAge, emptyTicketFilters, readTicketRoute, ticketRoute, linkedTitle: () => '', toast: () => {},
+  return component(t, 'TicketsWorkspace.vue', { coreApi: api, inject: () => ref({ ai: true }), pickerOptions, statusLook, isClosed, customerCell, ticketAge, waitingLook, nextOpenTicket, dateTime: value => String(value), useMobileLayout: () => ref(false), useWideScreen: () => ref(true), DOCKED_PANEL_WIDTH: 1360, emptyTicketFilters, readTicketRoute, ticketRoute, linkedTitle: () => '', toast: () => {},
     ticketViewFilters, ticketViewKey, ticketViews, businessTypeOptions, defaultDashboardRange, windowLabel, recordTitle: row => row.subject || row.name, relativeTime: () => '1h ago',
-    useTicketSettings: () => ({ settings: ref(emptySettings()), load: async () => {} }) }, ['selected', 'select', 'close', 'error', 'page', 'setFilter', 'pickStatus', 'view', 'filters', 'readRoute', 'update', 'saveError', 'load', 'pickView', 'sections', 'activeView', 'stats', 'openStat', 'filterLabel', 'refreshView'])
+    useTicketSettings: () => ({ settings: ref(emptySettings()), load: async () => {} }) }, ['selected', 'select', 'close', 'error', 'page', 'setFilter', 'pickStatus', 'view', 'filters', 'readRoute', 'update', 'saveError', 'load', 'pickView', 'sections', 'activeView', 'pickedStatus', 'nextTicket', 'filterLabel', 'refreshView'])
 }
 
 test('a ticket opened from the list adds one entry, switching replaces it and Back shows the list', async t => {
@@ -107,14 +108,38 @@ test('a ticket event refreshes the list only while it shows, and the counts once
   assert.equal(count('tickets.directory') - before[0], 1, 'The list reloads once when it shows again')
 })
 
-test('stat cards open their tickets and the dashboard counts the sidebar views', async t => {
+test('the dashboard counts the sidebar views, with the tickets that wait for an answer', async t => {
   browser(t, '#/tickets')
   const state = await tickets(t)
-  assert.deepEqual(state.stats.value.map(stat => [stat.label, stat.value]), [['Open', 2], ['Unassigned', 1], ['Resolved today', 0], ['Oldest open', '—']])
-  assert.equal(state.sections.value[0].items.find(item => item.key === 'open').count, 2)
-  state.openStat(state.stats.value[1])
-  assert.equal(state.filters.value.assigned_to, '')
-  assert.equal(state.activeView.value, 'unassigned')
+  const items = state.sections.value[0].items
+  assert.equal(items.find(item => item.key === 'open').count, 2)
+  assert.deepEqual(items.slice(0, 4).map(item => [item.label, item.count]), [['All tickets', 0], ['Open', 2], ['Needs reply', 1], ['Waiting for customer', 1]])
+})
+
+test('who waits for an answer narrows Assigned to me, is in the URL and gives way to a status', async t => {
+  const page = browser(t, '#/tickets')
+  const state = await tickets(t)
+  state.pickView({ filters: { state: 'Open', mine: 1 } })
+  state.pickStatus('reply:needed')
+  await settle()
+  assert.deepEqual(page.entries(), ['#/tickets?reply=needed&mine=1&state=Open'])
+  assert.equal(state.activeView.value, 'mine')
+  assert.equal(state.pickedStatus.value, 'reply:needed')
+  state.pickStatus('Open')
+  assert.deepEqual([state.filters.value.reply, state.filters.value.ticket_status, state.activeView.value], [undefined, 'Open', 'mine'])
+  state.pickView({ filters: { state: 'Open', reply: 'needed' } })
+  assert.deepEqual([state.activeView.value, state.pickedStatus.value], ['needs-reply', ''])
+  state.pickStatus('Open')
+  assert.deepEqual([state.activeView.value, state.filters.value.reply, state.pickedStatus.value], ['needs-reply', 'needed', 'Open'], 'A status narrows the reply view')
+})
+
+test('a ticket that somebody else took first shows the reason and is read again', async t => {
+  browser(t, '#/tickets?ticket=T-1')
+  const calls = [], state = await tickets(t, calls, null, 'Bala Kumaran already has this ticket. Only a manager can move it.')
+  const reads = () => calls.filter(([method]) => method === 'tickets.read').length, before = reads()
+  await state.update('take')
+  assert.match(state.saveError.value, /already has this ticket/)
+  assert.equal(reads(), before + 1)
 })
 
 test('closing a ticket returns to the exact filtered list, also after a status pick clears dashboard filters', async t => {

@@ -1,6 +1,6 @@
 export const COLOURS = ['gray', 'blue', 'green', 'amber', 'red']
 
-export const emptySettings = () => ({ can_manage: false, status_types: [], statuses: [], types: [] })
+export const emptySettings = () => ({ can_manage: false, status_types: [], statuses: [], types: [], reopen_days: 3, agents_take: true })
 
 // Keep saved colour identifiers valid; amber is blue for active work and grey otherwise.
 export function ticketColour(row) {
@@ -60,7 +60,7 @@ export function assigneeChartRows(rows, label) {
 }
 
 const VIEWS = ['dashboard', 'tickets', 'settings']
-const ROUTE_FILTERS = ['query', 'ticket_status', 'mine', 'state', 'assigned', 'resolved_today', 'assigned_to',
+const ROUTE_FILTERS = ['query', 'ticket_status', 'reply', 'mine', 'state', 'assigned', 'resolved_today', 'assigned_to',
   'ticket_type', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned', 'group', 'created_after', 'created_before',
   'resolved_after', 'resolved_before']
 // An empty value of these is itself a filter: no owner, no type, no group value.
@@ -133,6 +133,8 @@ export function ticketViews(dashboard, settings, user, businessTypes = []) {
     { key: 'views', items: [
       { key: 'all', label: 'All tickets', icon: 'ticket', filters: {}, count: known(sum(statuses)) },
       { key: 'open', label: 'Open', icon: 'inbox', filters: { state: 'Open' }, count: known(totals?.open), strong: true },
+      { key: 'needs-reply', label: 'Needs reply', icon: 'message-circle', filters: { state: 'Open', reply: 'needed' }, count: known(totals?.needs_reply || 0), strong: true },
+      { key: 'waiting', label: 'Waiting for customer', icon: 'clock', filters: { state: 'Open', reply: 'waiting' }, count: known(totals?.waiting || 0) },
       { key: 'mine', label: 'Assigned to me', icon: 'user', filters: { state: 'Open', mine: 1 },
         count: known(dashboard?.assignees.find(row => row.assigned_to === user)?.tickets || 0) },
       { key: 'mentions', label: 'Mentions me', icon: 'at-sign', filters: { state: 'Open', mentioned: 1 }, count: known(totals?.mentioned || 0) },
@@ -151,14 +153,16 @@ function viewFilters(filters) {
     && ((value && value !== '0') || (value === '' && EMPTY_FILTERS.includes(key)))).map(([key, value]) => [key, String(value)]))
 }
 
-// A picked status replaces the view's state on the server, so the view stays active without it.
+// A picked status replaces the view's state on the server, so the view stays active without it; who waits for an answer
+// narrows a view such as Assigned to me and keeps it active too.
 export function ticketViewKey(sections, filters) {
   const key = values => {
     const { state, ...rest } = viewFilters(values)
     return JSON.stringify(Object.entries(filters.ticket_status ? rest : { ...rest, ...(state ? { state } : {}) }).sort())
   }
-  const current = key(filters)
-  return sections.flatMap(section => section.items).find(item => key(item.filters) === current)?.key || ''
+  const items = sections.flatMap(section => section.items)
+  const find = values => items.find(item => key(item.filters) === key(values))?.key
+  return find(filters) || find({ ...filters, reply: '' }) || ''
 }
 
 // Picking a view keeps the search text and replaces every other filter.

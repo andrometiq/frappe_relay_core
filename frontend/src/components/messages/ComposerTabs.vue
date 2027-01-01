@@ -7,9 +7,9 @@ const emit = defineEmits(['mode', 'template'])
 
 <template>
   <div class="composer-tabs" role="group" aria-label="Write">
-    <slot name="reply"><button type="button" class="hit-zone" :aria-pressed="mode !== 'note'" :disabled="disabled" @click="emit('mode', 'reply')">Reply</button></slot>
+    <slot name="reply"><button type="button" class="hit-zone" :aria-pressed="!['note', 'template'].includes(mode)" :disabled="disabled" @click="emit('mode', 'reply')">Reply</button></slot>
     <button type="button" class="hit-zone" :aria-pressed="mode === 'note'" :disabled="disabled" @click="emit('mode', 'note')">Internal note</button>
-    <button v-if="template" type="button" class="hit-zone" :disabled="disabled" @click="emit('template')">Template</button>
+    <button v-if="template" type="button" class="hit-zone" :aria-pressed="mode === 'template'" :disabled="disabled" @click="emit('template')">Template</button>
   </div>
 </template>
 

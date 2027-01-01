@@ -11,6 +11,7 @@ const sections = computed(() => [
   { kind: 'status', title: 'Statuses', hint: 'Each status is Open or Closed. New tickets start in the first Open status; Close moves a ticket to the first Closed status.', rows: settings.value.statuses },
   { kind: 'type', title: 'Types', hint: 'What a ticket is about.', rows: settings.value.types },
 ])
+const REOPEN = [['0', 'Never'], ['1', 'Within 1 day'], ...['3', '7', '14', '30'].map(days => [days, `Within ${days} days`])].map(([value, label]) => ({ value, label }))
 const typeOptions = computed(() => settings.value.status_types.map(value => ({ value, label: value })))
 
 async function run(call) {
@@ -41,6 +42,13 @@ function move(kind, rows, index, step) {
 <template>
   <div class="ticket-settings">
     <ErrorMessage :message="error" />
+    <section class="workflow-card ticket-settings__list ticket-settings__rules" aria-label="Rules">
+      <header><h2 class="font-semibold">Rules</h2></header>
+      <label><span>Open a closed ticket again when the customer writes<small>Counted from the day it was closed.</small></span>
+        <select class="page-select" :value="String(settings.reopen_days)" :disabled="busy" @change="run(() => coreApi('ticket_settings.save_reopen_days', { days: $event.target.value }, true))"><option v-for="option in REOPEN" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
+      <label><span>Who takes a ticket without an owner<small>Moving a ticket that has an owner is always for managers.</small></span>
+        <select class="page-select" :value="settings.agents_take ? '1' : '0'" :disabled="busy" @change="run(() => coreApi('ticket_settings.save_agents_take', { allowed: $event.target.value }, true))"><option value="1">Everyone</option><option value="0">Managers only</option></select></label>
+    </section>
     <section v-for="section in sections" :key="section.kind" class="workflow-card ticket-settings__list" :aria-label="section.title">
       <header><h2 class="font-semibold">{{ section.title }}</h2><p>{{ section.hint }}</p></header>
       <ul>
@@ -70,6 +78,11 @@ function move(kind, rows, index, step) {
 .ticket-settings__list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .ticket-settings__list header p { font-size: 12px; color: var(--ink-gray-6); }
 .ticket-settings__list ul { display: flex; flex-direction: column; gap: 6px; }
+.ticket-settings__rules { grid-column:1 / -1; }
+.ticket-settings__rules label { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:8px 0; border-top:1px solid var(--outline-gray-2); font-size:13px; }
+.ticket-settings__rules label > span { min-width:0; }
+.ticket-settings__rules small { display:block; color:var(--ink-gray-6); font-size:12px; }
+.ticket-settings__rules select { flex:none; }
 .ticket-settings__list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--outline-gray-2); }
 .ticket-settings__swatches { display: flex; flex-wrap:wrap; gap: 8px; }
 .ticket-swatch { width: 22px !important; height: 22px !important; min-width: 0 !important; min-height: 0 !important; padding: 0 !important; border-radius: 999px; border: 2px solid transparent; outline: 1px solid var(--outline-gray-3); }
