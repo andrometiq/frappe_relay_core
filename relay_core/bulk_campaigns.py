@@ -549,6 +549,8 @@ def add_rows(doc, rows, seen):
         destination, values, problem = bulk_sheet.prepare_row(row, mapping, fields, doc.country, header_file, zip_files)
         if destination and media_problem:
             problem = media_problem
+        if values and (person := bulk_sheet.person_name(row, mapping['phone'])):
+            values['person'] = person
         if doc.source_file and not doc.recipient_filters:
             values = values or {'values': {}}
             if not destination:

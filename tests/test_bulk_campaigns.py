@@ -320,19 +320,20 @@ class ApplyTests(unittest.TestCase):
     def test_reply_links_by_context_then_number_and_is_gated(self):
         db = Mock()
         db.sql.side_effect = [[_dict(name='row-1', campaign='Winter launch')], None]
-        fake = SimpleNamespace(db=db)
+        fake = SimpleNamespace(db=db, utils=SimpleNamespace(now_datetime=lambda: 'now'))
         row = {'id': 'wamid.reply', 'from': '919876543210', 'provider_context': {'reply_to_message_id': 'wamid.one'}}
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'changed') as changed, \
                 patch.object(bulk_updates, 'reply_window_open', return_value=True):
             self.assertEqual(bulk_updates.link_reply(row), 'row-1')
         self.assertEqual(db.sql.call_args_list[0].args[1], 'wamid.one')
         self.assertIn('replied_at IS NULL', db.sql.call_args_list[1].args[0])
+        self.assertEqual(db.sql.call_args_list[1].args[1][0], 'now')  # The site's clock, not the database's.
         changed.assert_called_once_with('Winter launch')
         db.sql.reset_mock(side_effect=True)
         db.sql.side_effect = [[]]
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'reply_window_open', return_value=True):
             self.assertIsNone(bulk_updates.link_reply(dict(row, provider_context={})))
-        self.assertEqual(db.sql.call_args_list[0].args[1], '919876543210')
+        self.assertEqual(db.sql.call_args_list[0].args[1], ('919876543210', 'now'))
         fallback = db.sql.call_args_list[0].args[0]
         self.assertIn("r.attempted=1 AND r.status IN ('Pending', 'Queued', 'Uncertain', 'Sent', 'Delivered', 'Read')", fallback)
         self.assertNotIn('provider_id', fallback)  # A reply may arrive before Hub reports the provider ID.

@@ -111,7 +111,7 @@ GUIDE = """# Relay guide
 3. `flows_validate`: its `times` say when each reminder goes out and when it ends; show the user these. Then `flows_try` for each button, for silence and for a wrong answer, with `channel`, the campaign's `template` and a `row`: without the channel the template texts stay empty.
 4. `flows_save`, and after the user's yes `flows_publish` with action publish and then enable.
 5. `campaigns_create` with the template, the rows, `flow` and what each button does in `buttons`; then `campaigns_validate` and `campaigns_control` as in Run a campaign.
-6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
+6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. Silence counts only for people who got the message: "Not delivered" means it was still not delivered at the time limit, "Reminder not sent" that no reminder could be sent; never count these as accepted. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
 
 **Set up an event, knowledge and a skill from the owner's description**
 1. `events_list`, `knowledge_list` and `skills_list` to find what exists; change an existing record instead of adding a duplicate.

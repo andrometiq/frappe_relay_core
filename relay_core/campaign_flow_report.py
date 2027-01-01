@@ -7,7 +7,7 @@ import frappe
 from relay_core.campaign_polls import template_buttons
 from relay_core.file_limits import get_received_max_bytes
 from relay_core.flows import waiting
-from relay_core.flows.campaign_runs import NOT_DELIVERED, RECIPIENT, RUN, STOP, row_values
+from relay_core.flows.campaign_runs import NOT_DELIVERED, RECIPIENT, RUN, STOP, row_values, slug
 from relay_core.flows.contracts import definition
 
 WAITING, FINISHED, NOT_SENT = 'Waiting', 'Finished', 'Not sent'
@@ -17,6 +17,10 @@ CHUNK = 1000
 OUTCOME = (f"CASE WHEN f.name IS NULL THEN CASE WHEN r.status IN ('Skipped', 'Cancelled') THEN '{NOT_SENT}' "
            f"WHEN r.status IN ('Failed', 'Rejected') THEN '{NOT_DELIVERED}' ELSE '{WAITING}' END "
            f"WHEN f.status IN ('Waiting', 'Running') THEN '{WAITING}' ELSE COALESCE(NULLIF(f.outcome, ''), '{FINISHED}') END")
+# The sheet's name for a number the contacts only know as a number.
+SHEET_NAME = "CONVERT(JSON_UNQUOTE(JSON_EXTRACT(r.arguments, '$.person')) USING utf8mb4) COLLATE utf8mb4_unicode_ci"
+PERSON = (f"COALESCE(IF(REPLACE(REPLACE(COALESCE(p.full_name, ''), '+', ''), ' ', '') IN ('', r.destination), NULL, p.full_name), "
+          f"NULLIF({SHEET_NAME}, ''))")
 JOIN = f'`tab{RECIPIENT}` r LEFT JOIN `tab{RUN}` f ON f.name=CONCAT(\'RELAY-FR-\', r.name)'
 
 
@@ -55,11 +59,11 @@ def summary(doc, snapshot: dict) -> dict:
     asked = questions(nodes)
     for question in asked:
         question['answers'] = answers(doc.name, question['variable']) if question['choices'] else []
-    extra = frappe.db.sql(f'''SELECT COALESCE(SUM(reminders_sent), 0), COUNT(late_at), COUNT(start_message) FROM `tab{RUN}`
+    extra = frappe.db.sql(f'''SELECT COALESCE(SUM(reminders_sent), 0), COUNT(late_at), COUNT(start_message), COALESCE(SUM(reminders_refused), 0) FROM `tab{RUN}`
         WHERE campaign=%s''', doc.name)[0]
     late = frappe.db.sql(f'''SELECT late_answer AS answer, COUNT(*) AS count FROM `tab{RUN}` WHERE campaign=%s AND late_at IS NOT NULL
         GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5''', doc.name, as_dict=True) if extra[1] else []
-    setup.update({'outcomes': outcomes, 'questions': asked, 'reminders': int(extra[0]), 'late': extra[1], 'late_answers': late,
+    setup.update({'outcomes': outcomes, 'questions': asked, 'reminders': int(extra[0]), 'reminders_refused': int(extra[3]), 'late': extra[1], 'late_answers': late,
                   'wrote': extra[2]})
     return setup
 
@@ -86,10 +90,10 @@ def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after
         where.append('f.late_at IS NOT NULL')
     if query:
         needle = '%' + str(query)[:80].replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-        where.append('(r.destination LIKE %s OR p.full_name LIKE %s)')
+        where.append(f'(r.destination LIKE %s OR {PERSON} LIKE %s)')
         values += [needle, needle]
-    return frappe.db.sql(f'''SELECT r.sheet_row, r.destination, p.full_name AS person, r.status AS delivery, r.arguments,
-        {OUTCOME} AS outcome, f.name AS run, f.values, f.reminders_sent, f.ended_at, f.late_at, f.late_answer, f.due_at, f.reason, f.relay_contact
+    return frappe.db.sql(f'''SELECT r.sheet_row, r.destination, {PERSON} AS person, r.status AS delivery, r.arguments,
+        {OUTCOME} AS outcome, f.name AS run, f.values, f.reminders_sent, f.reminders_refused, f.ended_at, f.late_at, f.late_answer, f.due_at, f.reason, f.relay_contact
         FROM {JOIN} LEFT JOIN `tabContact` p ON p.name=r.contact WHERE {' AND '.join(where)}
         ORDER BY r.sheet_row LIMIT {int(limit) + 1}''', values, as_dict=True)
 
@@ -104,9 +108,16 @@ def shown(row, asked, fields) -> dict:
         return ', '.join(map(str, value)) if isinstance(value, list) else str(value or '')
     return {**{key: row[key] for key in ('sheet_row', 'destination', 'person', 'delivery', 'outcome', 'run', 'ended_at',
                                          'late_at', 'late_answer', 'due_at')},
-            'reminders': row.reminders_sent or 0, 'values': row_values(fields, json.loads(row.arguments or '{}')),
+            'reminders': row.reminders_sent or 0, 'reminders_refused': row.reminders_refused or 0,
+            'reason': (row.reason or '') if row.ended_at else '', 'values': row_values(fields, json.loads(row.arguments or '{}')),
             'answers': {question['variable']: {'text': text(values.get(question['variable'])), 'at': times.get(question['variable'])}
                         for question in asked if question['variable'] in values}}
+
+
+def columns(doc, fields) -> dict:
+    """{name of a value in the flow: its column in the sheet, or what the template calls it}."""
+    mapped = json.loads(doc.column_map or '{}').get('fields') or {}
+    return {slug(field): mapped.get(field['key']) or field['label'] for field in fields if not field.get('media')}
 
 
 def contacts(channel: str, rows) -> dict:
@@ -141,7 +152,7 @@ def report(name, outcome=None, variable=None, answer=None, query='', after=0, la
     nodes, fields = version_nodes(doc), json.loads(doc.arguments)['fields']
     rows, asked = people(doc, nodes, outcome, variable, answer, query, after, late=late), questions(nodes)
     chats = contacts(doc.channel, rows[:PAGE])
-    return {'name': doc.name, 'questions': asked, 'items': [
+    return {'name': doc.name, 'questions': asked, 'columns': columns(doc, fields), 'items': [
                 {**shown(row, asked, fields), 'contact': row.relay_contact or chats.get(row.destination), 'document': document_name(row.arguments)}
                 for row in rows[:PAGE]],
             'next': rows[PAGE - 1].sheet_row if len(rows) > PAGE else None}
@@ -154,21 +165,21 @@ def download(name, outcome=None, variable=None, answer=None, query='', late=0):
     doc = flow_campaign(name)
     nodes, fields = version_nodes(doc), json.loads(doc.arguments)['fields']
     asked = questions(nodes)
-    columns = list(row_values(fields, {}))
+    given = columns(doc, fields)
 
     def rows():
-        yield ('Row', 'Mobile number', 'Name', *columns, 'Message', 'Outcome',
+        yield ('Row', 'Mobile number', 'Name', *given.values(), 'Message', 'Outcome',
                *(cell for question in asked for cell in (question['label'], 'Answered at')), 'Reminders sent', 'Ended at',
-               'Late answer', 'Late answer at')
+               'Late answer', 'Late answer at', 'Reminders not sent', 'Note')
         after = 0
         while True:
             page = people(doc, nodes, outcome, variable, answer, query, after, CHUNK, late)
             for row in page[:CHUNK]:
                 item = shown(row, asked, fields)
-                given = [item['answers'].get(question['variable']) or {} for question in asked]
-                yield (item['sheet_row'], item['destination'], item['person'], *(item['values'][column] for column in columns),
-                       item['delivery'], item['outcome'], *(cell for one in given for cell in (one.get('text'), moment(one.get('at')))),
-                       str(item['reminders']), moment(item['ended_at']), item['late_answer'], moment(item['late_at']))
+                replies = [item['answers'].get(question['variable']) or {} for question in asked]
+                yield (item['sheet_row'], item['destination'], item['person'], *(item['values'][column] for column in given),
+                       item['delivery'], item['outcome'], *(cell for one in replies for cell in (one.get('text'), moment(one.get('at')))),
+                       str(item['reminders']), moment(item['ended_at']), item['late_answer'], moment(item['late_at']), str(item['reminders_refused']), item['reason'])
             if len(page) <= CHUNK:
                 return
             after = page[CHUNK - 1].sheet_row

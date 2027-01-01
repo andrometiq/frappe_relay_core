@@ -42,6 +42,7 @@ const downloadLink = computed(() => '/api/method/relay_core.campaign_flow_report
 const theme = (value) => resultTheme(value, flow.value.colors);
 const chat = (row) => '#/messages?contact=' + encodeURIComponent(row.contact);
 const file = (row) => '/api/method/relay_core.campaign_flow_report.document?' + new URLSearchParams({ name: props.campaign.name, row: row.sheet_row });
+const problem = (row) => [row.reason, row.reminders_refused ? `${row.reminders_refused} ${row.reminders_refused === 1 ? 'reminder' : 'reminders'} not sent` : ''].filter(Boolean).join(' · ');
 const given = (row) => questions.value.map((question) => ({ ...question, ...row.answers[question.variable] })).filter((question) => question.text);
 </script>
 
@@ -57,7 +58,7 @@ const given = (row) => questions.value.map((question) => ({ ...question, ...row.
       <h4>{{ question.label }}</h4>
       <div v-for="row in question.answers" :key="row.answer" class="flow-report-bar"><span>{{ row.answer }}</span><span class="flow-report-track"><i :style="{ width: percent(row.count, question.answers.reduce((total, item) => total + item.count, 0)) + '%' }" /></span><strong>{{ row.count.toLocaleString() }}</strong></div>
     </div>
-    <p class="flow-report-hint" role="status">Reminders sent: {{ flow.reminders.toLocaleString() }}</p>
+    <p class="flow-report-hint" role="status">Reminders sent: {{ flow.reminders.toLocaleString() }}<template v-if="flow.reminders_refused"> · not sent: {{ flow.reminders_refused.toLocaleString() }}</template></p>
     <div class="flow-report-filters">
       <FormControl v-model="outcome" type="select" label="Result" :options="[{ value: '', label: 'All results' }, ...flow.outcomes.map(row => row.outcome)]" />
       <FormControl v-model="pick" type="select" label="Answer" :options="[{ value: '', label: 'All answers' }, ...answers]" />
@@ -72,6 +73,7 @@ const given = (row) => questions.value.map((question) => ({ ...question, ...row.
         <Badge :label="row.outcome" :theme="theme(row.outcome)" />
         <p v-if="given(row).length" class="flow-report-given"><span v-for="item in given(row)" :key="item.variable">{{ item.text }} <small>{{ dateTime(item.at) }}</small></span></p>
         <p v-if="row.late_answer" class="flow-report-given flow-report-objection"><span>Answered late: {{ row.late_answer }} <small>{{ dateTime(row.late_at) }}</small></span></p>
+        <p v-if="row.reminders_refused || row.reason" class="flow-report-hint flow-report-problem">{{ problem(row) }}</p>
         <p v-if="row.contact || row.document" class="flow-report-links"><a v-if="row.contact" :href="chat(row)" target="_blank" rel="noopener">Open chat</a><a v-if="row.document" :href="file(row)" target="_blank" rel="noopener">{{ row.document }}</a></p>
         <p v-if="row.reminders || row.ended_at" class="flow-report-hint"><template v-if="row.reminders">{{ row.reminders }} {{ row.reminders === 1 ? 'reminder' : 'reminders' }}</template><template v-if="row.reminders && row.ended_at"> · </template><template v-if="row.ended_at">ended {{ dateTime(row.ended_at) }}</template></p>
       </li>
@@ -92,6 +94,7 @@ const given = (row) => questions.value.map((question) => ({ ...question, ...row.
 .flow-report-outcomes .flow-report-late { border-color: var(--relay-warning-ink); }
 .flow-report-outcomes .flow-report-late > span, .flow-report-objection { color: var(--relay-warning-ink); font-weight: 600; }
 .flow-report-objection small { font-weight: 400; }
+.flow-report-hint.flow-report-problem { color: var(--relay-warning-ink); }
 .flow-report-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .flow-report-links a { display: inline-flex; align-items: center; min-height: 28px; color: var(--ink-blue-3); text-decoration: underline; overflow-wrap: anywhere; }
 .flow-report-question { display: grid; gap: 6px; }

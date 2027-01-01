@@ -69,9 +69,10 @@ def campaigns_read(name, after=None, status=None):
     'returns': 'the campaign as campaigns_read returns it, status Draft. Its name is the title. Counts fill in a moment later; '
                'use campaigns_validate for the recipient count.',
     'errors': '"A campaign with this title already exists"; "Template is not approved"; mapping problems name the column; '
-              '"Choose what each button of the template does" lists the buttons.'})
+              '"Choose what each button of the template does" lists the buttons.'}, once=True)
 def campaigns_create(title, channel, rows, template_name=None, language=None, message=None, mapping=None, reply_window_hours=72,
-                     flow=None, buttons=None):
+                     flow=None, buttons=None, request_key=None):
+    import frappe
     from relay_core.bulk_campaigns import create_with_rows
     if buttons and not flow:
         raise ToolError('buttons needs flow: the flow that the buttons lead into')
@@ -93,7 +94,7 @@ def campaigns_set_flow(name, flow, buttons):
 
 @tool('campaigns_answers', READ, obj({'name': NAME_FIELD, 'after': {'type': 'integer', 'minimum': 0},
                                       'outcome': {'type': 'string', 'maxLength': 80, 'description': 'Only people with this result, such '
-                                                  'as "Accepted by silence", "Waiting", "Not delivered" or "Not sent".'},
+                                                  'as "Accepted by silence", "Waiting", "Not delivered", "Reminder not sent" or "Not sent".'},
                                       'variable': {'type': 'string', 'maxLength': 40, 'description': 'The question an answer belongs to; '
                                                    'use it together with answer.'},
                                       'answer': {'type': 'string', 'maxLength': 1000, 'description': 'Only people who gave this answer to the question.'},
@@ -102,8 +103,8 @@ def campaigns_set_flow(name, flow, buttons):
     'summary': 'Read who answered what in a message flow campaign: a page of 50 people with result, answers and times, and the reason.',
     'use_when': 'the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).',
     'avoid_when': 'you only need the numbers; campaigns_read gives the count per result and per answer in flow.',
-    'returns': '{name, questions: [{variable, label}], items: [{person, destination, outcome, answers: {variable: {text, at}}, '
-               'reminders, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, '
+    'returns': '{name, questions: [{variable, label}], columns: {name of a value: its column in the sheet}, items: [{person, destination, outcome, answers: {variable: {text, at}}, '
+               'reminders: sent, reminders_refused: not sent, reason: why it stopped or what failed, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, '
                'delivery: status of the message, document: name of its file}], next}. Call again with after = next until it is null.',
     'errors': '"Not found"; "This campaign has no message flow".'})
 def campaigns_answers(name, outcome=None, variable=None, answer=None, query='', after=0, late=False):
@@ -200,7 +201,7 @@ def campaigns_validate(name):
                 'expected_recipients; resume needs confirm: true.',
     'avoid_when': 'you have not run campaigns_validate just before.',
     'returns': 'the campaign as campaigns_read returns it.',
-    'errors': '"Recipient count changed" when expected_recipients differs; "Campaign is <status>" for a wrong transition; '
+    'errors': '"Pass expected_recipients" when it is missing; "Recipient count changed" when it differs; "Campaign is <status>" for a wrong transition; '
               '"Relay is still checking the rows"; "Validate recipients before sending".'})
 def campaigns_control(name, action, scheduled_at=None, confirm=None, expected_recipients=None):
     from relay_core.bulk_campaigns import control
@@ -211,6 +212,8 @@ def campaigns_control(name, action, scheduled_at=None, confirm=None, expected_re
         if checked['state'] not in ('ready', 'started'):
             raise ToolError(checked['message'])
         recipients = checked['recipients']
+        if expected_recipients is None:
+            raise ToolError(f'Pass expected_recipients: {recipients}, the count of campaigns_validate, after the user agreed to it.')
         if expected_recipients != recipients:
             raise ToolError(f'Recipient count changed: the campaign now has {recipients} recipients, not '
                             f'{expected_recipients}. Run campaigns_validate and confirm again.')
