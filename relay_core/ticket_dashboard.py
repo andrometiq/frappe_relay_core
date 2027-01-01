@@ -163,10 +163,12 @@ def first_responses(permitted, values):
     record, else the contact of its first linked message. Assigning a ticket updates `modified`, which bounds the scan."""
     from relay_core.timeline import index_hint, timeline_sql
     time = timeline_sql('m')
+    # The chat first: from the actions, MariaDB reads every sent message again for each ticket.
+    join = 'JOIN' if frappe.db.db_type == 'postgres' else 'STRAIGHT_JOIN'
 
     def reply(index, chat):
         return f"""(SELECT {time} FROM `tabRelay Message` m{index_hint(index)}
-            JOIN `tabRelay Message Action` a ON a.request_key=m.source_key
+            {join} `tabRelay Message Action` a ON a.request_key=m.source_key
             WHERE {chat} AND {time}>=s.since AND m.direction='Outgoing' AND a.owner=s.assigned_to
             ORDER BY {time}, m.name LIMIT 1)"""
     contact = """(SELECT lm.relay_contact FROM `tabRelay Ticket Message` tm JOIN `tabRelay Message` lm ON lm.name=tm.message
