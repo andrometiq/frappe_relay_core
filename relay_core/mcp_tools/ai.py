@@ -217,6 +217,17 @@ def persona_read(company=None, audience=None):
     return {'persona': persona.find(company, frappe.get_list, audience)}
 
 
+@tool('persona_list', READ, obj({}), {
+    'summary': 'List every persona: the names and voices of customer replies per company and audience.',
+    'use_when': 'before persona_save, to change an existing persona instead of adding a second one, or when the user asks which there are.',
+    'avoid_when': 'you are about to reply; reply_context gives the persona that fits the chat.',
+    'returns': '{items: [{name, persona_name, enabled, company, audience, instructions}], next: null}.',
+    'errors': '"Not permitted" without read access to the persona.'})
+def persona_list():
+    from relay_core.ai.persona import directory
+    return directory()
+
+
 @tool('persona_save', WRITE, obj({'values': PERSONA_VALUES, 'name': NAME_FIELD}, ('values',)), {
     'summary': 'Create or change the persona: the one name and voice every customer reply uses, yours and the Relay AI\'s. '
                'One per company and audience; a blank company covers every company without its own, a blank audience '
@@ -225,7 +236,7 @@ def persona_read(company=None, audience=None):
     'avoid_when': 'it is a business rule rather than a voice; use knowledge_save.',
     'returns': '{name}.',
     'errors': '"This company already has a persona; change that one" or "This company and audience already have a '
-              'persona; change that one" (read it with persona_read and pass its name); '
+              'persona; change that one" (find it with persona_list and pass its name); '
               '"Use at most 4000 instruction characters"; "Invalid persona fields"; "Not permitted" without manager access.'},
     once=True)
 def persona_save(values, name=None, request_key=None):

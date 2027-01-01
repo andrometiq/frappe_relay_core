@@ -201,6 +201,7 @@ class CoordinationTests(unittest.TestCase):
         self.patches = [patch.object(coordination, 'frappe', fake), patch.object(locks, 'frappe', fake), patch.object(chats, 'frappe', fake),
                         patch('relay_core.permissions.readable_contact'), patch('relay_core.automation.service.takeover', self.takeover),
                         patch('relay_core.messaging.actions', return_value={'items': []}), patch('relay_core.messaging.send', self.send),
+                        patch('relay_core.mcp_tools.send.email_source', return_value=None),
                         patch.object(chats, 'show_typing')]
         for item in self.patches:
             item.start()

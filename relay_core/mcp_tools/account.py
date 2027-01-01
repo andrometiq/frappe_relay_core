@@ -3,14 +3,18 @@ from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING
 
 
 @tool('channels_list', READ, obj({}), {
-    'summary': 'List the Relay Channels (WhatsApp numbers, Telegram bots, mailboxes) of this site.',
-    'use_when': 'a send, template or campaign needs a channel name (RELAY-CH-...).',
+    'summary': 'List the Relay Channels (WhatsApp numbers, Telegram bots, mailboxes) of this site, with what each can send and its rules.',
+    'use_when': 'a send, template or campaign needs a channel name (RELAY-CH-...), or you need to know if a channel has templates, '
+                'tap buttons, a reply window or a file type.',
     'avoid_when': 'you need contacts or chats; use contacts_search or inbox_list.',
-    'returns': '{items: [{name, channel, enabled, label, address, is_default}]}.',
+    'returns': '{items: [{name, channel: type, enabled, label, address, is_default}], channel_rules: {type: {text_characters, '
+               'files_mb, tap_buttons, templates, reply_window_hours, bulk_campaigns, reactions, rules: [sentences]}}}.',
     'errors': '"Not permitted" when the user has no Relay role.'})
 def channels_list():
     from relay_core.api import channel_options
-    return channel_options()
+    from relay_core.mcp_tools.channel_rules import reply_rules
+    page = channel_options()
+    return {**page, 'channel_rules': {kind: reply_rules(kind) for kind in sorted({row['channel'] for row in page['items']})}}
 
 
 @tool('settings_read', READ, obj({}), {
@@ -25,10 +29,11 @@ def settings_read():
 
 
 @tool('account_overview', READ, obj({}), {
-    'summary': 'Read the last 7 days of message activity and the current unread queue counts.',
-    'use_when': 'the user asks how busy the inbox is or wants a daily summary.',
-    'avoid_when': 'you need the messages themselves; use messages_list_unread.',
-    'returns': '{activity: daily incoming and outgoing counts, queues: unread and open counts}.',
+    'summary': 'Read the current unread queue counts and a quick look at the newest 500 messages of the last 7 days.',
+    'use_when': 'the user asks what waits now or how the inbox looks today.',
+    'avoid_when': 'you need exact numbers for a period (reports_activity) or the messages themselves (messages_list_unread).',
+    'returns': '{activity: {days, has_more: true when there were more than 500 messages, so the counts are too low, directions, '
+               'statuses, daily}, queues: {all, unread, read, unread_messages}}.',
     'errors': '"Not permitted" without a Relay role.'})
 def account_overview():
     from relay_core import overview, queue_counts

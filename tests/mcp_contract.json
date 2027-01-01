@@ -1,0 +1,3685 @@
+{
+ "legacy": [
+  "relay.automation.enqueue",
+  "relay.automation.runs",
+  "relay.automation.takeover",
+  "relay.business.messages",
+  "relay.campaigns.append",
+  "relay.campaigns.create",
+  "relay.campaigns.read",
+  "relay.channels.list",
+  "relay.contacts.list",
+  "relay.conversation.read",
+  "relay.deliveries.list",
+  "relay.email.send",
+  "relay.flows.actions",
+  "relay.flows.cancel",
+  "relay.flows.enqueue",
+  "relay.flows.generate",
+  "relay.flows.list",
+  "relay.flows.providers",
+  "relay.flows.publish",
+  "relay.flows.read",
+  "relay.flows.references",
+  "relay.flows.runs",
+  "relay.flows.save",
+  "relay.flows.set_enabled",
+  "relay.flows.validate",
+  "relay.messages.send",
+  "relay.messaging.send",
+  "relay.reports.preview",
+  "relay.telegram.execute",
+  "relay.telegram.groups",
+  "relay.telegram.send",
+  "relay.tickets.assign",
+  "relay.tickets.create",
+  "relay.tickets.read",
+  "relay.tickets.subscribe",
+  "relay.tickets.update_status",
+  "relay.whatsapp.execute",
+  "relay.whatsapp.send_media",
+  "relay.whatsapp.send_messages",
+  "relay.whatsapp.send_status",
+  "relay.whatsapp.send_template",
+  "relay.whatsapp.send_text"
+ ],
+ "tools": {
+  "account_overview": {
+   "enum": null,
+   "fields": {},
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "activity_log": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "user": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "app_tool_call": {
+   "enum": null,
+   "fields": {
+    "args": {
+     "enum": null,
+     "types": [
+      "object"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "tool": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message",
+    "tool"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "app_tool_send_file": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "caption": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "file": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "file",
+    "message",
+    "request_key"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "app_tools_list": {
+   "enum": null,
+   "fields": {
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "app_tools_run_code": {
+   "enum": null,
+   "fields": {
+    "code": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "code",
+    "message"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "business_lookup": {
+   "enum": null,
+   "fields": {
+    "business_type": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "filters": {
+     "enum": null,
+     "types": [
+      "object"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "business_type"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "business_lookup_types": {
+   "enum": null,
+   "fields": {},
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "campaigns_append": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "rows": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    }
+   },
+   "required": [
+    "name",
+    "rows"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "campaigns_control": {
+   "enum": null,
+   "fields": {
+    "action": {
+     "enum": [
+      "start",
+      "schedule",
+      "unschedule",
+      "pause",
+      "resume",
+      "cancel"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "confirm": {
+     "enum": null,
+     "types": [
+      "boolean"
+     ]
+    },
+    "expected_recipients": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "scheduled_at": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "action",
+    "name"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "campaigns_create": {
+   "enum": null,
+   "fields": {
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "language": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "mapping": {
+     "enum": null,
+     "types": [
+      "object"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "object"
+     ]
+    },
+    "reply_window_hours": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "rows": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "template_name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "title": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "channel",
+    "rows",
+    "title"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "campaigns_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "status": {
+     "enum": [
+      "Draft",
+      "Scheduled",
+      "Running",
+      "Paused",
+      "Cancelling",
+      "Completed",
+      "Cancelled"
+     ],
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "campaigns_read": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "status": {
+     "enum": [
+      "Pending",
+      "Skipped",
+      "Queued",
+      "Sent",
+      "Delivered",
+      "Read",
+      "Failed",
+      "Uncertain",
+      "Cancelled"
+     ],
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "campaigns_retry_failed": {
+   "enum": null,
+   "fields": {
+    "confirm": {
+     "enum": null,
+     "types": [
+      "boolean"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "confirm",
+    "name"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "campaigns_validate": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "changes_since": {
+   "enum": null,
+   "fields": {
+    "cursor": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "channels_list": {
+   "enum": null,
+   "fields": {},
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_assign": {
+   "enum": null,
+   "fields": {
+    "assigned_to": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "team": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_automation_set": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "paused": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [
+    "contact",
+    "paused"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_claim": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "minutes": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "typing": {
+     "enum": null,
+     "types": [
+      "boolean"
+     ]
+    }
+   },
+   "required": [
+    "contact",
+    "minutes"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_comment_add": {
+   "enum": null,
+   "fields": {
+    "body": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "mentions": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "messages": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "body",
+    "contact",
+    "request_key"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_comment_list": {
+   "enum": null,
+   "fields": {
+    "before": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_mark_read": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "read": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [
+    "contact",
+    "read"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_options": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "kind": {
+     "enum": [
+      "colleague",
+      "team",
+      "folder"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_release": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_choices": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "body": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "button": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "choices": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "quote": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "body",
+    "choices",
+    "message",
+    "request_key"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_email": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "body": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "cc": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "subject": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "to": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    }
+   },
+   "required": [
+    "body",
+    "channel",
+    "request_key",
+    "subject",
+    "to"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_file": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "caption": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "content_base64": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "filename": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "media_type": {
+     "enum": [
+      "image",
+      "video",
+      "audio",
+      "document"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "mime_type": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "number": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "quote": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "content_base64",
+    "filename",
+    "media_type",
+    "request_key"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_media": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "caption": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "filename": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "media_type": {
+     "enum": [
+      "image",
+      "video",
+      "audio",
+      "document"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "media_url": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "number": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "channel",
+    "media_type",
+    "media_url",
+    "number",
+    "request_key"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_other": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "data": {
+     "enum": null,
+     "fields": {
+      "address": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "contacts": {
+       "enum": null,
+       "types": [
+        "array"
+       ]
+      },
+      "emoji": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "latitude": {
+       "enum": null,
+       "types": [
+        "number"
+       ]
+      },
+      "longitude": {
+       "enum": null,
+       "types": [
+        "number"
+       ]
+      },
+      "name": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "sticker_message": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "required": [],
+     "types": [
+      "object"
+     ]
+    },
+    "kind": {
+     "enum": [
+      "location",
+      "contact",
+      "sticker",
+      "reaction"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "data",
+    "kind",
+    "message",
+    "request_key"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_staff_file": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "caption": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "file": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "file",
+    "message",
+    "request_key"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_telegram": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "chat_id": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "message_thread_id": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "reply_to": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "text": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "channel",
+    "chat_id",
+    "request_key",
+    "text"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_template": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "business_doctype": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "business_name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "header_media_url": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "language": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "number": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "params": {
+     "enum": null,
+     "types": [
+      "array",
+      "object"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "template": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "channel",
+    "language",
+    "number",
+    "request_key",
+    "template"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_text": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "quote": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "text": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "via": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message",
+    "request_key",
+    "text"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_send_update_template": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "customer_name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "file": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "reference": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "text": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message",
+    "request_key",
+    "text"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_start": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "business_doctype": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "business_name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "email": {
+     "enum": null,
+     "fields": {
+      "body": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "subject": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "required": [
+      "body",
+      "subject"
+     ],
+     "types": [
+      "object"
+     ]
+    },
+    "kind": {
+     "enum": [
+      "text",
+      "template",
+      "email"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "template": {
+     "enum": null,
+     "fields": {
+      "components": {
+       "enum": null,
+       "types": [
+        "array"
+       ]
+      },
+      "language": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "name": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "required": [
+      "language",
+      "name"
+     ],
+     "types": [
+      "object"
+     ]
+    },
+    "text": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "business_doctype",
+    "business_name",
+    "channel",
+    "contact",
+    "kind",
+    "request_key"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_typing": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "chat_update": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "folder": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "starred": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "contacts_create": {
+   "enum": null,
+   "fields": {
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "links": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "phone": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "channel",
+    "name",
+    "phone"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "contacts_read": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "contacts_search": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "business_name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "business_type": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "contacts_set_links": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "links": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    }
+   },
+   "required": [
+    "contact",
+    "links"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "contacts_set_primary": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "doctype": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "events_attach": {
+   "enum": null,
+   "fields": {
+    "content_base64": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "filename": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "note": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "url": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name",
+    "request_key"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "events_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "events_read": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "events_save": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "values": {
+     "enum": null,
+     "fields": {
+      "audience": {
+       "enum": null,
+       "types": [
+        "array"
+       ]
+      },
+      "available_from": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "available_to": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "company": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "description": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "enabled": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "event_ends_on": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "event_starts_on": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "title": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "required": [
+      "audience"
+     ],
+     "types": [
+      "object"
+     ]
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "events_status": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "flows_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "flows_publish": {
+   "enum": null,
+   "fields": {
+    "action": {
+     "enum": [
+      "publish",
+      "enable",
+      "disable"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "confirm": {
+     "enum": null,
+     "types": [
+      "boolean"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "action",
+    "confirm",
+    "name"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "flows_read": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "flows_runs": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "flow": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "flow"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "flows_save": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "values": {
+     "enum": null,
+     "types": [
+      "object"
+     ]
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "flows_validate": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "values": {
+     "enum": null,
+     "types": [
+      "object"
+     ]
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "guide_read": {
+   "enum": null,
+   "fields": {},
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "inbox_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "business_type": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "folder": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "mode": {
+     "enum": [
+      "all",
+      "unread",
+      "read",
+      "unlinked"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "starred": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "team": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "knowledge_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "knowledge_read": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "knowledge_save": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "values": {
+     "enum": null,
+     "fields": {
+      "business_doctype": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "company": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "enabled": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "instructions": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "title": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "required": [],
+     "types": [
+      "object"
+     ]
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "memory_read": {
+   "enum": null,
+   "fields": {
+    "before": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "level": {
+     "enum": [
+      "week",
+      "month",
+      "year",
+      "day"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "record_doctype": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "record_name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "message_feedback_add": {
+   "enum": null,
+   "fields": {
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "text": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message",
+    "request_key",
+    "text"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "message_feedback_list": {
+   "enum": null,
+   "fields": {
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "messages_document_read": {
+   "enum": null,
+   "fields": {
+    "max_characters": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "messages_list": {
+   "enum": null,
+   "fields": {
+    "before": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "messages_list_unread": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "messages_media_read": {
+   "enum": null,
+   "fields": {
+    "format": {
+     "enum": [
+      "image",
+      "base64"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "messages_read_one": {
+   "enum": null,
+   "fields": {
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "persona_list": {
+   "enum": null,
+   "fields": {},
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "persona_read": {
+   "enum": null,
+   "fields": {
+    "audience": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "company": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "persona_save": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "values": {
+     "enum": null,
+     "fields": {
+      "audience": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "company": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "enabled": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "instructions": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "persona_name": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "required": [],
+     "types": [
+      "object"
+     ]
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "records_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "doctype": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "doctype"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "records_messages": {
+   "enum": null,
+   "fields": {
+    "before": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "doctype": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "doctype",
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "records_types": {
+   "enum": null,
+   "fields": {},
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "reply_context": {
+   "enum": null,
+   "fields": {
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "reports_activity": {
+   "enum": null,
+   "fields": {
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "since": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "until": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "since"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "saved_replies_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "send_retry": {
+   "enum": null,
+   "fields": {
+    "after_message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "message"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "send_status": {
+   "enum": null,
+   "fields": {
+    "action": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "batch": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "sends_pending": {
+   "enum": null,
+   "fields": {
+    "before": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "contact"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "settings_read": {
+   "enum": null,
+   "fields": {},
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "skills_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "skills_options": {
+   "enum": null,
+   "fields": {
+    "action": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "business_doctype": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "doctype": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "kind": {
+     "enum": [
+      "business_doctype",
+      "channel",
+      "model",
+      "user",
+      "report",
+      "action",
+      "draft_doctype",
+      "draft_field",
+      "company_record"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "skill": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "skills_read": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "skills_save": {
+   "enum": null,
+   "fields": {
+    "confirm": {
+     "enum": null,
+     "types": [
+      "boolean"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "request_key": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "values": {
+     "enum": null,
+     "fields": {
+      "ai_model": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "allowed_actions": {
+       "enum": null,
+       "types": [
+        "array"
+       ]
+      },
+      "allowed_tools": {
+       "enum": null,
+       "types": [
+        "array"
+       ]
+      },
+      "business_doctype": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "channel": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "daily_limit": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "daily_spend_cap_usd": {
+       "enum": null,
+       "types": [
+        "number"
+       ]
+      },
+      "enabled": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "exact_trigger": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "execution_policy": {
+       "enum": [
+        "Ticket only",
+        "Execute"
+       ],
+       "types": [
+        "string"
+       ]
+      },
+      "handoff_owner": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "instructions": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "max_tool_calls": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "memory_enabled": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "mode": {
+       "enum": [
+        "Shadow",
+        "Automatic"
+       ],
+       "types": [
+        "string"
+       ]
+      },
+      "reply_style": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "run_as_user": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "search_confirmation": {
+       "enum": [
+        "Always",
+        "When required"
+       ],
+       "types": [
+        "string"
+       ]
+      },
+      "target": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "title": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "required": [],
+     "types": [
+      "object"
+     ]
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "skills_validate": {
+   "enum": null,
+   "fields": {
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "values": {
+     "enum": null,
+     "fields": {
+      "ai_model": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "allowed_actions": {
+       "enum": null,
+       "types": [
+        "array"
+       ]
+      },
+      "allowed_tools": {
+       "enum": null,
+       "types": [
+        "array"
+       ]
+      },
+      "business_doctype": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "channel": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "daily_limit": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "daily_spend_cap_usd": {
+       "enum": null,
+       "types": [
+        "number"
+       ]
+      },
+      "enabled": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "exact_trigger": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "execution_policy": {
+       "enum": [
+        "Ticket only",
+        "Execute"
+       ],
+       "types": [
+        "string"
+       ]
+      },
+      "handoff_owner": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "instructions": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "max_tool_calls": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "memory_enabled": {
+       "enum": null,
+       "types": [
+        "integer"
+       ]
+      },
+      "mode": {
+       "enum": [
+        "Shadow",
+        "Automatic"
+       ],
+       "types": [
+        "string"
+       ]
+      },
+      "reply_style": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "run_as_user": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "search_confirmation": {
+       "enum": [
+        "Always",
+        "When required"
+       ],
+       "types": [
+        "string"
+       ]
+      },
+      "target": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      },
+      "title": {
+       "enum": null,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "required": [],
+     "types": [
+      "object"
+     ]
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "templates_create": {
+   "enum": null,
+   "fields": {
+    "category": {
+     "enum": [
+      "MARKETING",
+      "UTILITY",
+      "AUTHENTICATION"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "components": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "language": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "parameter_format": {
+     "enum": [
+      "named",
+      "positional"
+     ],
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "category",
+    "channel",
+    "components",
+    "language",
+    "name"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "templates_delete": {
+   "enum": null,
+   "fields": {
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "confirm": {
+     "enum": null,
+     "types": [
+      "boolean"
+     ]
+    },
+    "id": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "channel",
+    "confirm",
+    "name"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "templates_list": {
+   "enum": null,
+   "fields": {
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "status": {
+     "enum": [
+      "APPROVED",
+      "PENDING",
+      "REJECTED",
+      "PAUSED",
+      "DISABLED"
+     ],
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "templates_media_upload": {
+   "enum": null,
+   "fields": {
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "content_base64": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "file_url": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "filename": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "media_type": {
+     "enum": [
+      "image",
+      "video",
+      "document"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "message": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "channel",
+    "media_type"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "templates_update": {
+   "enum": null,
+   "fields": {
+    "category": {
+     "enum": [
+      "MARKETING",
+      "UTILITY",
+      "AUTHENTICATION"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "channel": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "components": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "id": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "channel",
+    "components",
+    "id"
+   ],
+   "safety": "S",
+   "types": [
+    "object"
+   ]
+  },
+  "tickets_create": {
+   "enum": null,
+   "fields": {
+    "assigned_to": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "brief": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "messages": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "subject": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "ticket_type": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "messages",
+    "subject"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  },
+  "tickets_list": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "contact": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "limit": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "mine": {
+     "enum": null,
+     "types": [
+      "integer"
+     ]
+    },
+    "query": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "reply": {
+     "enum": [
+      "needed",
+      "waiting"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "ticket_status": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "tickets_read": {
+   "enum": null,
+   "fields": {
+    "after": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "safety": "R",
+   "types": [
+    "object"
+   ]
+  },
+  "tickets_update": {
+   "enum": null,
+   "fields": {
+    "action": {
+     "enum": [
+      "status",
+      "type",
+      "assign",
+      "claim",
+      "close",
+      "comment",
+      "reopen",
+      "take"
+     ],
+     "types": [
+      "string"
+     ]
+    },
+    "mentions": {
+     "enum": null,
+     "types": [
+      "array"
+     ]
+    },
+    "name": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    },
+    "value": {
+     "enum": null,
+     "types": [
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "action",
+    "name"
+   ],
+   "safety": "W",
+   "types": [
+    "object"
+   ]
+  }
+ }
+}

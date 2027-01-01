@@ -37,7 +37,7 @@ CASES = {
     'messages_list_unread': ({'limit': 5}, [('relay_core.inbox', 'directory', {'items': [{'name': CON, 'unread': 2}], 'next': None,
                                                                          'total': 1}),
                                             ('relay_core.api', 'messages', {'items': [{'name': MSG, 'direction': 'Incoming'}]})],
-                             ((), {'mode': 'unread', 'channel': None, 'after': None, 'with_total': 1})),
+                             ((), {'mode': 'unread', 'channel': None, 'after': None, 'limit': 5, 'with_total': 1})),
     'messages_list': ({'contact': CON, 'limit': 3}, [('relay_core.api', 'messages', {'items': [], 'has_more': False, 'first': None,
                                                                                      'last': None, 'total': 0})],
                       ((CON,), {'before': None, 'channel': None, 'limit': 3, 'query': '', 'with_total': 1})),
@@ -56,6 +56,15 @@ CASES = {
     'message_feedback_add': ({'message': MSG, 'text': 'Too formal', 'request_key': 'k' * 16},
                              [('relay_core.message_feedback', 'add', {'name': 'RELAY-FBK-0000000001'})],
                              ((MSG, 'k' * 16), {'text': 'Too formal'})),
+    'chat_comment_list': ({'contact': CON}, [('relay_core.collaboration', 'comments', {'items': [{'name': 'N1', 'can_edit': 1}], 'before': None})],
+                          ((CON,), {'before': None})),
+    'chat_options': ({'kind': 'team', 'query': 'sal'}, [('relay_core.teams', 'filter_options', [])], (('sal',), {})),
+    'chat_automation_set': ({'contact': CON, 'paused': 1}, [('relay_core.automation.service', 'takeover', {})], ((CON, 1), {})),
+    'saved_replies_list': ({'query': 'hours'}, [('relay_core.canned_replies', 'directory', {'items': [], 'next': None, 'can_configure': True})],
+                           (('hours', None), {})),
+    'sends_pending': ({'contact': CON}, [('relay_core.messaging', 'pending_messages', {'items': [{'action': 'RELAY-MA-0000000001'}], 'next': None})],
+                      ((CON, None), {})),
+    'persona_list': ({}, [('relay_core.ai.persona', 'directory', {'items': [], 'next': None})], ((), {})),
     'message_feedback_list': ({'message': MSG}, [('relay_core.message_feedback', 'read', {'items': []})], ((MSG,), {})),
     'chat_update': ({'contact': CON, 'starred': 1}, [('relay_core.inbox', 'update', {})], ((CON,), {'starred': 1, 'folder': None})),
     'chat_comment_add': ({'contact': CON, 'body': 'note', 'request_key': 'k' * 16}, [('relay_core.collaboration', 'add', {})],
@@ -171,7 +180,7 @@ CASES = {
 }
 COVERED_ELSEWHERE = {'campaigns_validate', 'campaigns_control', 'chat_claim', 'chat_release', 'changes_since', 'activity_log',
                      'messages_media_read', 'messages_document_read', 'app_tools_list', 'app_tool_call', 'app_tools_run_code',
-                     'app_tool_send_file', 'chat_send_staff_file', 'chat_send_update_template'}
+                     'app_tool_send_file', 'chat_send_staff_file', 'chat_send_update_template', 'chat_assign', 'reports_activity'}
 
 
 def run_case(name, arguments, targets):
@@ -197,7 +206,11 @@ def setUpModule():
     """Every user in these tests holds a Relay writer role and is not a scoped agent."""
     for role in (patch('relay_core.permissions.can_write', return_value=True),
                  patch('relay_core.permissions.is_template_manager', return_value=False),
-                 patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False)):
+                 patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False),
+                 patch('relay_core.mcp_tools.send.email_source', return_value=None),
+                 patch('relay_core.mcp_tools.inbox.skills_of', return_value=[]),
+                 patch('relay_core.mcp_tools.contacts.with_chats', side_effect=lambda rows: rows),
+                 patch('relay_core.mcp_tools.contacts.endpoints_of', return_value=[])):
         role.start()
         unittest.addModuleCleanup(role.stop)
 
@@ -391,7 +404,7 @@ class WrappedCallTests(unittest.TestCase):
             with self.subTest(tool=name):
                 result, (target,) = run_case(name, arguments, [(module, function, {'items': [], 'next': 'X-2', 'total': 345})])
                 self.assertEqual(target.call_args.kwargs['with_total'], 1)
-                self.assertEqual(target.call_args.kwargs.get('limit', 120), arguments.get('limit', 120))
+                self.assertEqual(target.call_args.kwargs.get('limit', 120), arguments.get('limit', 20 if name == 'messages_list_unread' else 120))
                 self.assertEqual((result['next'], result['total']), ('X-2', 345))
                 self.assertIn('total', registry.TOOLS[name].doc['returns'])
 

@@ -1,5 +1,7 @@
 """Chat list, unread messages, history, read state and internal notes."""
-from relay_core.mcp_tools.registry import CURSOR, FLAG, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, Blocks, ToolError, limit, obj, tool
+from relay_core.mcp_tools.channel_rules import reply_rules, send_tools
+from relay_core.mcp_tools.registry import (CURSOR, FLAG, NAME_FIELD, PAGE_LIMIT, PAGING, READ, REQUEST_KEY, WRITE, Blocks, ToolError,
+                                           limit, obj, tool)
 
 CONTACT = {'type': 'string', 'pattern': '^RELAY-CON-[0-9]{10}$', 'description': 'Relay Contact id, RELAY-CON-##########.'}
 MESSAGE = {'type': 'string', 'pattern': '^RELAY-MSG-[0-9]{10}$', 'description': 'Relay Message id, RELAY-MSG-##########.'}
@@ -8,6 +10,8 @@ MESSAGE_FIELDS = ('name', 'direction', 'content', 'message_type', 'status', 'cre
 CHAT_FIELDS = ('name', 'display_name', 'unread', 'channel', 'provider', 'business', 'latest_preview', 'latest_at', 'starred',
                'folder', 'assignment', 'unlinked')
 UNREAD_PER_CHAT = 10
+# A list gives at most this much of one message; an email can have 100,000 characters.
+LIST_CHARACTERS = 10_000
 # An image block is at most 5 MB of base64; one media answer stays inside it.
 MEDIA_MAX_BYTES = 3_750_000
 IMAGE_TYPES = ('image/jpeg', 'image/png', 'image/webp', 'image/gif')
@@ -16,6 +20,14 @@ DOCUMENT_MAX_BYTES = 10 * 1024 * 1024
 
 def brief(row, fields=MESSAGE_FIELDS):
     return {key: row.get(key) for key in fields if key in row}
+
+
+def listed(row, fields=MESSAGE_FIELDS):
+    """A message of a list: a very long text is cut and marked."""
+    row = brief(row, fields)
+    if len(row.get('content') or '') > LIST_CHARACTERS:
+        row.update(content=row['content'][:LIST_CHARACTERS], content_truncated=True)
+    return row
 
 
 @tool('inbox_list', READ, obj({'mode': {'type': 'string', 'enum': ['all', 'unread', 'read', 'unlinked'], 'default': 'all'},
@@ -40,24 +52,25 @@ def inbox_list(mode='all', query='', channel=None, team=None, starred=0, folder=
     'avoid_when': 'you want a full chat history; use messages_list.',
     'returns': '{chats: [{contact, display_name, unread, channel, business, messages: [{name, content, message_type, '
                'creation}]}], next: {after} or null, total: chats with unread messages on all pages}. At most limit chats, '
-               '10 messages per chat and limit messages in all; chats whose newest unread are not incoming are left out, '
-               'so total is an upper bound of the chats listed.',
+               '10 messages per chat and limit messages in all; call again with next until it is null. Chats whose newest '
+               'unread are not incoming are left out, so total is an upper bound of the chats listed.',
     'errors': '"Not permitted" without a Relay role.'})
 def messages_list_unread(channel=None, limit=20, after=None):
     from relay_core import api
     from relay_core.inbox import directory
-    page = directory(mode='unread', channel=channel, after=after, with_total=1)
-    chats, left = [], limit
-    for row in page['items'][:limit]:
+    page = directory(mode='unread', channel=channel, after=after, limit=limit, with_total=1)
+    chats, left, rest = [], limit, page['next']
+    for position, row in enumerate(page['items']):
         count = min(row.get('unread') or 0, UNREAD_PER_CHAT, left)
-        incoming = [brief(item) for item in api.messages(row['name'], limit=count, channel=channel)['items']
+        incoming = [listed(item) for item in api.messages(row['name'], limit=count, channel=channel)['items']
                     if item.get('direction') == 'Incoming'] if count else []
         if incoming:
             left -= len(incoming)
             chats.append({'contact': row['name'], **brief(row, ('display_name', 'unread', 'channel', 'business')), 'messages': incoming})
-        if left <= 0:
+        if left <= 0 and position + 1 < len(page['items']):
+            rest = {'after': row['name']}  # The chats after this one come with the next call.
             break
-    return {'chats': chats, 'next': page['next'], 'total': page['total']}
+    return {'chats': chats, 'next': rest, 'total': page['total']}
 
 
 @tool('messages_list', READ, obj({'contact': CONTACT, 'before': MESSAGE, 'channel': CURSOR, 'query': {'type': 'string', 'maxLength': 200},
@@ -68,13 +81,13 @@ def messages_list_unread(channel=None, limit=20, after=None):
     'avoid_when': 'you need the messages of a whole business record; use records_messages.',
     'returns': '{items: messages with sent_by and via (mcp, automation, staff, system) on replies, has_more, first, last, '
                'total: messages of the chat that match channel and query}. Page back with before=first until has_more is false '
-               'to read all.',
+               'to read all. A text over 10,000 characters is cut, with content_truncated true; messages_read_one gives it whole.',
     'errors': '"Not permitted" or "Not found" for a chat outside the user\'s scope.'})
 def messages_list(contact, before=None, channel=None, query='', limit=30):
     from relay_core.api import messages
     from relay_core.mcp_tools.coordination import with_actors
     page = messages(contact, before=before, channel=channel, limit=limit, query=query, with_total=1)
-    return {'items': with_actors([brief(row) for row in page['items']]), 'has_more': page['has_more'], 'first': page['first'],
+    return {'items': with_actors([listed(row) for row in page['items']]), 'has_more': page['has_more'], 'first': page['first'],
             'last': page['last'], 'total': page['total']}
 
 
@@ -83,7 +96,8 @@ def messages_list(contact, before=None, channel=None, query='', limit=30):
     'use_when': 'before you reply to a message, to see its context and if free text is still allowed.',
     'avoid_when': 'you only need a list of messages; use messages_list.',
     'returns': '{message: full message, contact, before: [5], after: [5], reply_window: {open, ...}, claim: the active '
-               'claim or null, channel: WhatsApp, Telegram or Email, linked_user: {name, full_name} of the User the site '
+               'claim or null, channel: WhatsApp, Telegram or Email, channel_rules: what this channel can send and its rules, '
+               'linked_user: {name, full_name} of the User the site '
                'maps the verified sender to (app tools run as this user), or null}.',
     'errors': '"Not found" for an unknown id; "Not permitted" outside the user\'s scope.'})
 def messages_read_one(message):
@@ -96,7 +110,11 @@ def messages_read_one(message):
     return {'message': items[index], 'contact': context['contact'], 'before': [brief(row) for row in items[max(0, index - 5):index]],
             'after': [brief(row) for row in items[index + 1:index + 6]], 'reply_window': messaging.reply_window(message),
             'claim': public_claim(context['contact'], claim) if (claim := active_claim(context['contact'])) else None,
-            **sender_user(message)}
+            **with_rules(sender_user(message))}
+
+
+def with_rules(sender):
+    return {**sender, 'channel_rules': reply_rules(sender['channel'])}
 
 
 @tool('messages_media_read', READ, obj({'message': MESSAGE, 'format': {'type': 'string', 'enum': ['image', 'base64'],
@@ -177,21 +195,18 @@ def document_text(message, max_characters):
                'the recent messages and the reply window. Works while AI features are off (summary and mood are then null).',
     'use_when': 'always, right before you write a reply or a template to this chat.',
     'avoid_when': 'you only browse chats; use inbox_list or messages_list.',
-    'returns': '{contact, company, business_record: {doctype, name, title, fields: [{label, value}]} or null, persona: '
-               '{persona_name, instructions} or null, events: [{name, title, description, event_starts_on, event_ends_on, '
-               'available_to}], knowledge: [{title, instructions}], summary: {as_of, covers_until, this_week, last_week, '
-               'earlier (same text as this_month.text), this_month: {period_start, period_end, text: the finished weeks of '
-               'this month}, facts, open_requests, older: {months, years, read_with: "memory_read"} (counts of older '
-               'summaries), unsummarised: messages after covers_until (at most 100)} or null (crisp dated lines of this '
-               'chat, for continuity), mood: {mood (positive, '
-               'neutral, annoyed or angry), reason, as_of, covers_until} or null (the customer\'s mood up to the message '
-               'covers_until; newer messages win), messages: [oldest first], reply_window: {open, ...}, '
-               'staff_instructions: [{comment, body, author, author_name, created, files: [{file, file_name, '
-               'content_type, size}]}] (the newest Reply with AI notes staff wrote for this chat, newest first; follow '
-               'them and send their files with chat_send_staff_file or chat_send_update_template), '
-               'taken_over: true when staff took the chat over (send nothing then), channel and linked_user of the newest '
-               'incoming message as messages_read_one gives them}. '
-               'A section your user may not read is null; facts not in events or knowledge are unknown.',
+    'returns': '{contact, company, business_record: {doctype, name, title, fields: [{label, value}]}, persona: '
+               '{persona_name, instructions}: write as this, events: [{name, title, description, event_starts_on, '
+               'event_ends_on, available_to}], knowledge: [{title, instructions}], skills: [{title, mode, instructions, '
+               'reply_style}] the Relay AI follows in this chat, summary: {as_of, covers_until, this_week, last_week, '
+               'this_month, facts, open_requests, older: counts of older summaries for memory_read, unsummarised: messages '
+               'after covers_until}, mood: {mood, reason}, messages: [oldest first], reply_window: {open, ...}, '
+               'staff_instructions: [{comment, body, author_name, created, files}]: newest Reply with AI notes of staff; '
+               'follow them and send their files with chat_send_staff_file or chat_send_update_template, taken_over: true '
+               'when staff took the chat over (send nothing then), channel, linked_user, channel_rules: what this channel '
+               'can send and its rules, reply_to: {message, after_message, channel (RELAY-CH id), address, send_with: [tools '
+               'that reach the customer now]} to copy into the send}. A section your user may not read, or that is switched '
+               'off, is null; facts not in events, knowledge or the record are unknown.',
     'errors': '"Not found" or "Not permitted" for a chat outside the user\'s scope; "Too many knowledge instructions".'})
 def reply_context(contact, limit=20):
     from relay_core import reply_context as context
@@ -201,8 +216,37 @@ def reply_context(contact, limit=20):
     result = context.read(contact, limit)
     items = result['messages']['items']
     incoming = next((row['name'] for row in reversed(items) if row.get('direction') == 'Incoming'), None)
-    return {**result, 'messages': with_actors([brief(row) for row in items]), 'taken_over': is_chat_taken_over(contact),
-            **(sender_user(incoming) if incoming else {'channel': None, 'linked_user': None})}
+    taken_over = is_chat_taken_over(contact)
+    sender = with_rules(sender_user(incoming) if incoming else {'channel': None, 'linked_user': None})
+    return {**result, 'messages': with_actors([listed(row) for row in items]), 'taken_over': taken_over, **sender,
+            'reply_to': reply_to(items, incoming, sender['channel'], result.get('reply_window') or {}, taken_over),
+            'skills': skills_of(incoming) if incoming else None}
+
+
+def reply_to(items, incoming, channel_type, window, taken_over):
+    """The arguments of a reply in this chat; None before the customer wrote."""
+    source = next((row for row in items if row['name'] == incoming), None)
+    if not source:
+        return None
+    return {'message': incoming, 'after_message': max(row['name'] for row in items), 'channel': source.get('channel'),
+            'address': source.get('sender_endpoint'),
+            'send_with': [] if taken_over else send_tools(channel_type, window.get('open'))}
+
+
+def skills_of(message):
+    """The AI skills that serve the chat of a message, as far as the user may read them; null while AI features are off."""
+    import frappe
+
+    from relay_core import ai_features
+    from relay_core.ai.matching import candidates
+    if not ai_features.is_enabled() or not frappe.has_permission('Relay AI Skill', 'read'):
+        return None
+    try:
+        skills = candidates(frappe.get_doc('Relay Message', message), without_business=True)
+    except ValueError:  # More skills than the Relay AI itself would consider.
+        return None
+    return [brief(skill.as_dict(), ('name', 'title', 'mode', 'target', 'instructions', 'reply_style')) for skill in skills
+            if skill.has_permission('read')]
 
 
 @tool('chat_mark_read', WRITE, obj({'contact': CONTACT, 'read': FLAG}, ('contact', 'read')), {
@@ -228,23 +272,51 @@ def chat_update(contact, starred=None, folder=None):
     return update(contact, starred=starred, folder=folder)
 
 
-@tool('chat_comment_add', WRITE, obj({'contact': CONTACT, 'body': {'type': 'string', 'minLength': 1, 'maxLength': 4000},
-                                      'request_key': {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{16,100}$'},
-                                      'messages': {'type': 'array', 'items': MESSAGE, 'maxItems': 20},
-                                      'mentions': {'type': 'array', 'items': NAME_FIELD, 'maxItems': 10}},
+def note_key(request_key):
+    """Core notes take keys of 16-100 characters; a shorter or longer key of the agent gets a fixed one."""
+    import hashlib
+    return request_key if 16 <= len(request_key) <= 100 else hashlib.sha256(request_key.encode()).hexdigest()
+
+
+@tool('chat_comment_list', READ, obj({'contact': CONTACT, 'before': {'type': 'string', 'pattern': '^RELAY-NOTE-[0-9]{10}$',
+                                                                     'description': 'The next value of the previous page.'}},
+                                     ('contact',)), {
+    'summary': 'Read the internal notes colleagues left on a chat, oldest first, 30 per page from the newest. The customer never sees them.',
+    'use_when': 'before you take a chat over, or when the user asks what the team said about a customer.',
+    'avoid_when': 'you need the messages with the customer; use messages_list.',
+    'returns': '{items: [{name, body, author, author_name, creation, messages, mentions, assigned_to, task_status}], next: pass '
+               'as before for older notes, or null}.',
+    'errors': '"Not found" or "Not permitted" for a chat outside the user\'s scope.'})
+def chat_comment_list(contact, before=None):
+    from relay_core.collaboration import comments
+    page = comments(contact, before=before)
+    fields = ('name', 'body', 'deleted', 'author', 'author_name', 'creation', 'messages', 'reply_to', 'mentions', 'assigned_to',
+              'task_status', 'ai_instruction')
+    return {'items': [brief(row, fields) for row in page['items']], 'next': page['before']}
+
+
+@tool('chat_comment_add', WRITE, obj({'contact': CONTACT, 'body': {'type': 'string', 'minLength': 1, 'maxLength': 4000,
+                                                                   'description': 'The note, in plain text.'},
+                                      'request_key': REQUEST_KEY,
+                                      'messages': {'type': 'array', 'items': MESSAGE, 'maxItems': 20,
+                                                   'description': 'Messages of this chat the note is about.'},
+                                      'mentions': {'type': 'array', 'items': NAME_FIELD, 'maxItems': 10,
+                                                   'description': 'User emails to notify; chat_options kind colleague lists them.'}},
                                      ('contact', 'body', 'request_key')), {
     'summary': 'Add an internal note to a chat for colleagues. The customer never sees it.',
     'use_when': 'you want to leave a summary, a hand-over or mention a colleague.',
     'avoid_when': 'you want to answer the customer; use chat_send_text.',
     'returns': 'the saved note.',
-    'errors': '"Comment request key was already used" when a key is reused for other text; request_key needs 16-100 characters.'})
+    'errors': '"Comment request key was already used" when a key is reused for other text; "A selected colleague cannot '
+              'access this conversation".'})
 def chat_comment_add(contact, body, request_key, messages=None, mentions=None):
     from relay_core.collaboration import add
-    return add(contact, body, request_key, messages=messages, mentions=mentions)
+    return add(contact, body, note_key(request_key), messages=messages, mentions=mentions)
 
 
-@tool('message_feedback_add', WRITE, obj({'message': MESSAGE, 'text': {'type': 'string', 'minLength': 1, 'maxLength': 4000},
-                                          'request_key': {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{16,100}$'}},
+@tool('message_feedback_add', WRITE, obj({'message': MESSAGE, 'text': {'type': 'string', 'minLength': 1, 'maxLength': 4000,
+                                                                       'description': 'The feedback, in plain text.'},
+                                          'request_key': REQUEST_KEY},
                                          ('message', 'text', 'request_key')), {
     'summary': 'Save feedback on any message of a chat: a customer message, a staff or Relay AI reply, or an automatic '
                'send. Feedback on a Relay AI reply also becomes a learned fact of its skill; feedback on a staff reply notifies '
@@ -257,13 +329,13 @@ def chat_comment_add(contact, body, request_key, messages=None, mentions=None):
               'cannot read; "Your Relay role can only read this chat" for a read-only user.'})
 def message_feedback_add(message, text, request_key):
     from relay_core.message_feedback import add
-    return add(message, request_key, text=text)
+    return add(message, note_key(request_key), text=text)
 
 
 @tool('message_feedback_list', READ, obj({'message': MESSAGE}, ('message',)), {
     'summary': 'Read the feedback saved on one message, oldest first, with who gave it, voice note transcripts and file names.',
     'use_when': 'before you add feedback, or when the owner asks what was said about a message.',
-    'avoid_when': 'you need the chat\'s internal notes; use messages_list and the portal notes.',
+    'avoid_when': 'you need the chat\'s internal notes; use chat_comment_list.',
     'returns': '{message, author: {kind (Staff, AI, Automation or Contact), user}, feedback_allowed, items: [{name, text, '
                'transcript, transcript_status, given_by, given_by_name, memory, learned, learn_reason, creation, files: '
                '[{name, file_name, file_size, voice}]}]}.',
