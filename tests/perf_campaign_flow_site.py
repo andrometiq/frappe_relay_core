@@ -30,6 +30,8 @@ def main():
     assert sum(len(HUB.templates(number)) for number in people[:20]) == 40 and not JOBS
     done = frappe.db.count('Relay Flow Run', {'campaign': title, 'reminders': 1})
     assert done == PEOPLE, done
+    advance(61)
+    timed(f'{PEOPLE} second reminders, every number in the contacts now', lambda: (due.work(), settle()))
     print('bulk calls:', HUB.bulk_calls)
     timed('campaign page with counts', lambda: bulk.read(title))
     timed('report page', lambda: reports.report(title))

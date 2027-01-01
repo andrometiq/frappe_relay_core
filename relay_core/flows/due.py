@@ -1,8 +1,10 @@
 """Reminders and time limits of waiting steps. One bounded job per minute works off the runs that are due."""
 import json
+import random
 import time
 from contextlib import suppress
 from datetime import timedelta
+from functools import partial
 
 import frappe
 from redis.exceptions import LockError
@@ -58,11 +60,25 @@ def due_runs() -> list:
         ORDER BY f.due_at LIMIT {BATCH}''', frappe.utils.now_datetime(), as_dict=True)
 
 
+def persist(job) -> None:
+    """Write in a transaction of its own; another worker may have changed the same run since this one last read."""
+    for attempt in range(8):
+        frappe.db.commit()
+        try:
+            job()
+            frappe.db.commit()
+            return
+        except frappe.QueryDeadlockError:
+            frappe.db.rollback()
+            if attempt == 7:
+                raise
+            time.sleep(random.uniform(.01, .05) * (attempt + 1))
+
+
 def postpone(row, seconds=LATER) -> None:
     """Only when nobody else moved the run meanwhile."""
-    frappe.db.sql(f'UPDATE `tab{RUN}` SET due_at=%s WHERE name=%s AND due_at=%s',
-                  (frappe.utils.now_datetime() + timedelta(seconds=seconds), row.name, row.due_at))
-    frappe.db.commit()
+    persist(lambda: frappe.db.sql(f'UPDATE `tab{RUN}` SET due_at=%s WHERE name=%s AND due_at=%s',
+                                  (frappe.utils.now_datetime() + timedelta(seconds=seconds), row.name, row.due_at)))
 
 
 def settle(rows) -> bool:
@@ -84,6 +100,10 @@ def settle(rows) -> bool:
                 frappe.db.rollback()
                 stop(row.name, error)
                 item = None
+            except frappe.QueryDeadlockError:
+                frappe.db.rollback()
+                postpone(row, 5)
+                item = None
             except Exception:
                 frappe.db.rollback()
                 frappe.log_error(title='Flow reminder failed')
@@ -102,8 +122,7 @@ def settle(rows) -> bool:
                     postpone(row)
                 return False
             for _, run, _, node, _, key in batch:
-                reminded(run, node, taken.get(key, False))
-            frappe.db.commit()
+                persist(partial(reminded, run, node, taken.get(key, False)))
         return True
     finally:
         for lock in held:
@@ -152,8 +171,7 @@ def act(row):
         key = f'{run.campaign_recipient}-w{run.step}-{visit}-{(run.reminders or 0) + 1}'
         return run, values, node, reminder['template'], key
     sent = send_text(run, source, channel, render(reminder['text'], values), step_key(run, node, values) + f'-w{(run.reminders or 0) + 1}')
-    reminded(run, node, sent)
-    frappe.db.commit()
+    persist(partial(reminded, run, node, sent))
     return None
 
 

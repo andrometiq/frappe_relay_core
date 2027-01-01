@@ -1,6 +1,7 @@
 """Versioned slash-command flows with journaled input and scoped actions."""
 import hashlib
 import json
+import random
 import re
 import time
 import frappe
@@ -752,12 +753,12 @@ def process(name):
 def _persist(event):
     """Many answers at once can meet in the database; the steps resume from their saved state with the same keys."""
     actor=frappe.session.user
-    for attempt in range(5):
+    for attempt in range(10):
         try:return _process(event)
         except frappe.QueryDeadlockError:
             frappe.db.rollback();frappe.set_user(actor);event.reload()
-            if attempt==4 or event.status!='Pending':raise
-            time.sleep(.05*(attempt+1))
+            if attempt==9 or event.status!='Pending':raise
+            time.sleep(random.uniform(.02,.1)*(attempt+1))
 
 
 def cancel_run(name,reason):
