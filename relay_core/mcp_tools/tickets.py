@@ -22,13 +22,15 @@ VALUE = {'type': 'string', 'maxLength': 4000, 'description':
                 'the customer. query finds words of the title or text, and a ticket number or a part of one. In a customer chat, pass the chat\'s contact '
                 'to see only that customer\'s tickets (those whose first message is from the contact).',
     'avoid_when': 'you know the ticket id; use tickets_read.',
-    'returns': '{items: tickets, each with reply (needed, waiting or empty) and waiting_since, next: {after} or null, total: tickets that match the filters on all pages}.',
+    'returns': '{items: tickets, each with reply (needed, waiting or empty) and waiting_since, next: {after} or null, total: tickets that match the filters on all pages, '
+               'ticket_types: the valid ticket type names, ticket_statuses: [{name, state: Open or Closed}]}.',
     'errors': '"Invalid ticket search"; "Not permitted" without a Relay role.'})
 def tickets_list(query='', ticket_status=None, mine=None, contact=None, after=None, limit=30, reply=None):
+    from relay_core.ticket_settings import status_names, type_names
     from relay_core.tickets import directory
     page = directory(query=query, ticket_status=ticket_status, mine=mine, contact=contact, after=after, limit=limit, with_total=1,
                      **({'reply': reply} if reply else {}))
-    return {'items': page['items'], 'next': page['next'], 'total': page['total']}
+    return {'items': page['items'], 'next': page['next'], 'total': page['total'], 'ticket_types': type_names(), 'ticket_statuses': status_names()}
 
 
 @tool('tickets_read', READ, obj({'name': TICKET, 'after': MESSAGE}, ('name',)), {
@@ -73,15 +75,16 @@ def activity(name):
     'summary': 'Create a ticket from 1-50 readable messages of one business scope, or of one contact when the chat '
                'has no business record.',
     'use_when': 'a customer request needs follow-up by the team. Set ticket_type to the configured type that fits; '
-                'tickets_read lists them.',
+                'tickets_list and tickets_read name them.',
     'avoid_when': 'a ticket for these messages exists; check tickets_list.',
     'returns': '{name, ticket_status}.',
     'errors': '"Messages must be a list of 1-50 references"; messages of different business records, or of '
               'different contacts when the chat has no business record; an unknown ticket_type, with the valid '
               'type names; "Choose an enabled agent", or "Not permitted" when assigned_to cannot reach the ticket.'}, once=True)
-def tickets_create(subject, messages, brief='', ticket_type=None, assigned_to=''):
+def tickets_create(subject, messages, brief='', ticket_type=None, assigned_to='', request_key=None):
     from relay_core.tickets import create
-    return create(subject, messages, brief=brief, ticket_type=ticket_type, assigned_to=assigned_to)
+    return create(subject, messages, brief=brief, ticket_type=ticket_type, assigned_to=assigned_to,
+                  **({'request_key': request_key} if request_key else {}))
 
 
 @tool('tickets_update', WRITE, obj({'name': TICKET, 'action': {'type': 'string', 'enum': list(ACTIONS)}, 'value': VALUE,
