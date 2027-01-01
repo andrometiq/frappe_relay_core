@@ -6,6 +6,7 @@ import re
 import time
 import frappe
 from frappe.exceptions import QueueOverloaded
+from frappe.utils.background_jobs import get_queue
 from relay_core.business_access import document_name
 from relay_core.automation.queue import QUEUE, after_message_commit
 from relay_core.permissions import require_access, readable_contact, can_manage
@@ -23,6 +24,7 @@ EXIT_WORDS = {'exit', '/exit', 'cancel', '/cancel', 'stop', '/stop'}
 RUN_DAYS = 7
 TRIES = 8  # Tries of a step of a campaign flow that fails for an unknown reason.
 RECOVER = 300  # Waiting events each recovery run queues again; two workers handle about as many in a minute.
+BUSY = 30  # Queued jobs above which a run takes only this many: most waiting events have a job in the queue already.
 WAIT_DAYS = 3  # How long a campaign flow waits for a channel that is off, or for Hub.
 CLAIMED_TYPES = {'', None, 'text', 'image', 'video', 'audio', 'voice', 'document', 'sticker', 'location', 'contact', 'contacts'}
 
@@ -908,8 +910,10 @@ def recover():
     start()
     rows=frappe.get_all('Relay Flow Event',filters={'status':'Pending'},
         or_filters=[['next_attempt','is','not set'],['next_attempt','<=',frappe.utils.now_datetime()]],
-        pluck='name',order_by='name asc',limit_page_length=RECOVER)
-    for name in rows:frappe.enqueue('relay_core.flows.service.process',name=name,queue=QUEUE,job_id='relay-flow-'+name,deduplicate=True)
+        pluck='name',order_by='name asc',limit_page_length=BUSY if get_queue(QUEUE).count>BUSY else RECOVER)
+    for name in rows:
+        try:frappe.enqueue('relay_core.flows.service.process',name=name,queue=QUEUE,job_id='relay-flow-'+name,deduplicate=True)
+        except QueueOverloaded:return  # No room now; the next run goes on.
 
 
 def readable_run(run):

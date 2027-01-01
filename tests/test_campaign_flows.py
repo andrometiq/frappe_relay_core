@@ -102,12 +102,24 @@ class RecoveryTests(unittest.TestCase):
         names = [f'RELAY-FE-{number}' for number in range(500)]
         fake = SimpleNamespace(utils=SimpleNamespace(now_datetime=lambda: 'now'), enqueue=Mock(),
                                get_all=lambda *args, limit_page_length, **kwargs: names[:limit_page_length])
-        with patch.object(service, 'frappe', fake), patch.object(due, 'start') as start:
+        with patch.object(service, 'frappe', fake), patch.object(due, 'start') as start, patch.object(service, 'get_queue') as queue:
+            queue.return_value.count = 0
             service.recover()
         start.assert_called_once_with()
         self.assertEqual(fake.enqueue.call_count, service.RECOVER)
         self.assertEqual(fake.enqueue.call_args.kwargs['job_id'], f'relay-flow-{names[service.RECOVER - 1]}')  # Never two jobs of one answer.
         self.assertTrue(fake.enqueue.call_args.kwargs['deduplicate'])
+
+    def test_a_busy_queue_gets_few_jobs_again_and_a_full_one_ends_the_run(self):
+        from relay_core.flows import service
+        names = [f'RELAY-FE-{number}' for number in range(500)]
+        for error, count in ((None, service.BUSY), (service.QueueOverloaded('Too many queued background jobs'), 1)):
+            fake = SimpleNamespace(utils=SimpleNamespace(now_datetime=lambda: 'now'), enqueue=Mock(side_effect=error),
+                                   get_all=lambda *args, limit_page_length, **kwargs: names[:limit_page_length])
+            with patch.object(service, 'frappe', fake), patch.object(due, 'start'), patch.object(service, 'get_queue') as queue:
+                queue.return_value.count = 400
+                service.recover()
+            self.assertEqual(fake.enqueue.call_count, count)
 
 
 class FullQueueTests(unittest.TestCase):
