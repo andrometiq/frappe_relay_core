@@ -72,7 +72,7 @@ def catch_up(campaign, recipients):
     snapshot, opened = frappe.parse_json(campaign.arguments), dict(frappe.get_all('Relay Flow Run',
         filters={'campaign_recipient': ['in', [row.name for row in rows]]}, fields=['campaign_recipient', 'creation'], as_list=True, limit_page_length=0))
     answered = dict(frappe.db.sql('''SELECT relay_contact, MIN(COALESCE(sent_at, creation)) FROM `tabRelay Message`
-        WHERE relay_contact IN %s AND channel=%s AND direction='Incoming' AND COALESCE(sent_at, creation) >= %s GROUP BY 1''',
+        WHERE relay_contact IN %s AND channel=%s AND direction='Incoming' AND creation >= %s GROUP BY 1''',
         (tuple(chats[row.destination] for row in rows), campaign.channel, campaign.started_at)))
     second = frappe.utils.datetime.timedelta(seconds=1)
     for row in rows:

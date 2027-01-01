@@ -399,7 +399,7 @@ def own_account(channel):
         checked = flows_validate(values)
         assert checked['execution_user'] == 'flow-runner@example.invalid' and checked['times'][0]['end']['after'], checked
         assert flows_save(values)['execution_user'] == 'flow-runner@example.invalid'
-        played = flows_try(nodes=values['nodes'], channel=channel, template={'name': 'plain_question', 'language': 'en'}, moves=[{'silence': True}],
+        played = flows_try(nodes=values['nodes'], template={'name': 'plain_question', 'language': 'en'}, moves=[{'silence': True}],
                            row={'body_1': 'Asha'})
         texts = [line['text'] for line in played['lines'] if line.get('template')]
         assert texts == ['Dear Asha, your balance is [body_2].', 'Please answer, Asha.'], texts
@@ -454,6 +454,9 @@ def chat_history(channel):
     for row in rows + [first]:
         number = answers if row is first else silent
         assert attachments.read(row.name).data == pdf(number), 'The PDF opens from the chat'
+    row = frappe.db.get_value('Relay Campaign Recipient', {'campaign': title, 'destination': answers}, 'name')
+    frappe.db.set_value('Relay Campaign Recipient', row, 'request_key', row + '-retry1')  # Sent again after this message.
+    assert attachments.read(first.name).data == pdf(answers), 'The first message of a retried row keeps its PDF'
     print('PASS the message, its PDF and the reminders are in a chat that opened later, in order and once')
 
 

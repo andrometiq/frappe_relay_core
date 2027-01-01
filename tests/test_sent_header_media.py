@@ -125,6 +125,22 @@ class CampaignHeaderTests(unittest.TestCase):
             self.read(video_message(campaign=CAMPAIGN))
         self.hub.call_tool.assert_not_called()
 
+    def test_a_retry_a_reminder_and_a_later_template_show_the_file_of_their_row(self):
+        for ending in ('', '-retry1', '-retry12', '-w0-1-2', '-m3-1'):
+            source = video_message(campaign=CAMPAIGN)
+            source.source_key += ending
+            with self.subTest(ending=ending):
+                self.assertEqual(campaign_media.sent_header(source, CAMPAIGN)[0], 'offer.mp4')
+                self.assertIsNone(campaign_media.sent_header(source, 'Another campaign'))
+                self.row['destination'] = '919000000001'  # The row of another person.
+                with self.assertRaises(campaign_media.PermissionError):
+                    campaign_media.sent_header(source, CAMPAIGN)
+                self.row['destination'] = '919999999999'
+        for key in ('bulk-db2d635f49efad7a-21', 'bulk-db2d635f49efad7a-2-x1', 'x-bulk-db2d635f49efad7a-2', '', None):
+            source = video_message(campaign=CAMPAIGN)
+            source.source_key = key
+            self.assertIsNone(campaign_media.sent_header(source, CAMPAIGN), key)
+
     def test_message_outside_the_campaign_rows_falls_back_to_hub(self):
         source = video_message(campaign=CAMPAIGN)
         source.source_key = 'bulk-other-1'

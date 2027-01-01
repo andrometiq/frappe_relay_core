@@ -247,6 +247,12 @@ def resolve(attachment, media_type, numbers, region, issues=None):
             for number in numbers}
 
 
+def row_name(source_key):
+    """The campaign row of a message. A row keeps its name; the key of a retry, of a flow's reminder and of a flow's later
+    template is that name with an ending."""
+    return re.sub(r'-(?:retry\d+|w\d+-\d+-\d+|m\d+-\d+)$', '', source_key or '')
+
+
 def sent_header(source, campaign):
     """(file name, bytes) of the header file the campaign row of `source` sent, or None when the
     campaign sent no uploaded header. The caller has checked the source, so File sharing rules do
@@ -254,9 +260,7 @@ def sent_header(source, campaign):
     from relay_core.bulk_campaigns import RECIPIENT, header_type
     doc = frappe.db.get_value('Relay Campaign', campaign, ['channel', 'column_map', 'arguments'], as_dict=True)
     attachment = json.loads(doc.column_map or '{}').get('header_attachment') if doc else None
-    # A retried row has a new key, and a reminder or a later template of a flow names its row in its key.
-    flow_row = re.fullmatch(r'(.+)-(?:w\d+-\d+|m\d+)-\d+', source.source_key or '')
-    row = frappe.db.get_value(RECIPIENT, {'campaign': campaign, **({'name': flow_row[1]} if flow_row else {'request_key': source.source_key})},
+    row = frappe.db.get_value(RECIPIENT, {'name': row_name(source.source_key), 'campaign': campaign},
                               ['destination', 'arguments'], as_dict=True) if attachment else None
     if not row:
         return None
