@@ -18,14 +18,15 @@ def channels_list():
 
 
 @tool('settings_read', READ, obj({}), {
-    'summary': 'Read which Relay features are on and what the current user may do. Read only.',
-    'use_when': 'checking if campaigns, flows, folders or AI are available before using those tools.',
+    'summary': 'Read which user you are signed in as, what that user may do and which Relay features are on. Read only.',
+    'use_when': 'a tool needs your own user (such as execution_user of a flow), or checking if campaigns, flows, folders or AI are available before using those tools.',
     'avoid_when': 'you want to change a setting; settings cannot be changed over MCP.',
-    'returns': '{connection: Hub link state and feature switches, capabilities: roles, enabled channels, file size limit}.',
+    'returns': '{user: your login, connection: Hub link state and feature switches, capabilities: roles, enabled channels, file size limit}.',
     'errors': '"Not permitted" without a Relay role.'})
 def settings_read():
+    import frappe
     from relay_core import api, settings
-    return {'connection': settings.connection(), 'capabilities': api.capabilities()}
+    return {'user': frappe.session.user, 'connection': settings.connection(), 'capabilities': api.capabilities()}
 
 
 @tool('account_overview', READ, obj({}), {

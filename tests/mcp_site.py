@@ -172,6 +172,8 @@ def behaviour(mcp, chats, channels) -> list[str]:
     whole = mcp.call('agent', 'messages_list_unread', {'limit': 50})[1]
     expect('unread pages of one show every chat once', sorted(seen) == sorted(row['contact'] for row in whole['chats']), seen)
 
+    expect('settings_read names the signed-in user', mcp.call('agent', 'settings_read', {})[1]['user'] == world.user('agent'), '')
+
     meta = {'_meta': {'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': {'name': 'site-test', 'version': '1'},
                       'io.modelcontextprotocol/clientCapabilities': {}}}
     headers = {'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list'}

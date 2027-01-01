@@ -2,7 +2,10 @@ import importlib
 import json
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import frappe
 
 import relay_core.mcp_tools  # noqa: F401  Registers every tool.
 from relay_core.mcp_tools import coordination, registry
@@ -150,7 +153,7 @@ CASES = {
     'campaigns_set_flow': ({'name': 'Promo', 'flow': 'F1', 'buttons': {'Yes': 'done'}}, [('relay_core.campaign_flows', 'configure', {})],
                            (('Promo', 'F1', {'Yes': 'done'}), {})),
     'campaigns_answers': ({'name': 'Promo', 'outcome': 'Waiting', 'query': 'asha'}, [('relay_core.campaign_flow_report', 'report', {})],
-                          (('Promo',), {'outcome': 'Waiting', 'variable': None, 'answer': None, 'query': 'asha', 'after': 0})),
+                          (('Promo',), {'outcome': 'Waiting', 'variable': None, 'answer': None, 'query': 'asha', 'after': 0, 'late': False})),
     'campaigns_flow_control': ({'name': 'Promo', 'action': 'pause', 'confirm': True}, [('relay_core.campaign_flows', 'control', {})],
                                (('Promo', 'pause'), {})),
     'flows_guide': ({'example': 'balance_confirmation'}, [('relay_core.flows.examples', 'read', {}), ('relay_core.flows.examples', 'directory', [])],
@@ -218,7 +221,8 @@ def run_case(name, arguments, targets):
 
 def setUpModule():
     """Every user in these tests holds a Relay writer role and is not a scoped agent."""
-    for role in (patch('relay_core.permissions.can_write', return_value=True),
+    for role in (patch.object(frappe, 'session', SimpleNamespace(user='agent@example.test')),
+                 patch('relay_core.permissions.can_write', return_value=True),
                  patch('relay_core.permissions.is_template_manager', return_value=False),
                  patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False),
                  patch('relay_core.mcp_tools.send.email_source', return_value=None),
@@ -333,6 +337,10 @@ class WrappedCallTests(unittest.TestCase):
                 if expected:
                     self.assertEqual((mocks[0].call_args.args, mocks[0].call_args.kwargs), expected)
                 self.assertIsNotNone(result)
+
+    def test_settings_read_names_the_signed_in_user(self):
+        result, _ = run_case('settings_read', *CASES['settings_read'][:2])
+        self.assertEqual(result['user'], 'agent@example.test')
 
     def test_tickets_create_passes_the_assignee_to_core_validation(self):
         arguments = {'subject': 'Late', 'messages': [MSG], 'assigned_to': 'agent@example.test'}

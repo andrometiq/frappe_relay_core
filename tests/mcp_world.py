@@ -35,7 +35,12 @@ TEMPLATES = [
      'components': [{'type': 'BODY', 'text': 'Dear {{1}}, your order {{2}} is ready.', 'example': {'body_text': [['Asha', 'SO-1']]}}]},
     {'id': '2', 'name': 'shop_news', 'language': 'en', 'status': 'APPROVED', 'category': 'MARKETING',
      'components': [{'type': 'BODY', 'text': 'Hello {{1}}, our new winter vests are in.', 'example': {'body_text': [['Asha']]}}]},
-    {'id': '3', 'name': 'old_offer', 'language': 'en', 'status': 'REJECTED', 'category': 'MARKETING', 'components': [{'type': 'BODY', 'text': 'Offer!'}]}]
+    {'id': '3', 'name': 'old_offer', 'language': 'en', 'status': 'REJECTED', 'category': 'MARKETING', 'components': [{'type': 'BODY', 'text': 'Offer!'}]},
+    *({'id': str(index), 'name': name, 'language': 'en', 'status': 'APPROVED', 'category': 'UTILITY',
+       'components': [{'type': 'BODY', 'text': text, 'example': {'body_text': [['Asha', '1,000']]}},
+                      {'type': 'BUTTONS', 'buttons': [{'type': 'QUICK_REPLY', 'text': 'Yes'}, {'type': 'QUICK_REPLY', 'text': 'No'}]}]}
+      for index, name, text in ((4, 'balance_question', 'Dear {{1}}, your balance with us is Rs {{2}}. Is this correct?'),
+                                (5, 'balance_reminder', 'Dear {{1}}, please confirm your balance of Rs {{2}}.')))]
 
 
 class Hub:
