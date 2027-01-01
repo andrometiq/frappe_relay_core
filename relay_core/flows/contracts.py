@@ -3,6 +3,7 @@ import datetime
 import json
 import math
 import re
+from contextlib import contextmanager
 
 from relay_core.flows import waiting
 
@@ -53,6 +54,17 @@ def references(node):
     found=set(REFERENCE.findall(' '.join(sent)))
     if node['kind']=='condition':found.add(node['variable'])
     return {root(path) for path in found}
+
+
+@contextmanager
+def named(node):
+    """An error inside names the step it belongs to, so an editor can open it."""
+    try:yield
+    except ValueError as error:
+        name=node.get('id') if isinstance(node,dict) else None
+        if not isinstance(name,str) or not re.fullmatch(NAME,name) or str(error).startswith('Step '):raise
+        raise ValueError(f'Step {name}: {error}') from error
+
 
 
 def check_node(node,seen):
@@ -131,14 +143,15 @@ def check_paths(value,complete=True):
     """Every step is reachable, uses only values collected on every path to it, and every loop waits for a reply."""
     positions={node['id']:index for index,node in enumerate(value)}
     for index,node in enumerate(value):
-        for key in ('then','otherwise') if node['kind']=='condition' else ():
-            if node.get(key) not in positions or positions[node[key]]==index:raise ValueError('Condition branches must point to other steps')
-        for target in [row['next'] for row in node['choices']] if node['kind']=='template' else []:
-            if target not in positions or positions[target]==index:raise ValueError('Each template button must lead to another step')
-        for limit in waiting.limits(node):
-            if limit.get('next') and (limit['next'] not in positions or positions[limit['next']]==index):raise ValueError('A limit must lead to another step')
-        if 'next' in node and (node['kind'] in ('condition','end','handoff','template') or not isinstance(node['next'],str) or node['next'] not in positions or positions[node['next']]==index):
-            raise ValueError('Next step must point to another step')
+        with named(node):
+            for key in ('then','otherwise') if node['kind']=='condition' else ():
+                if node.get(key) not in positions or positions[node[key]]==index:raise ValueError('Condition branches must point to other steps')
+            for target in [row['next'] for row in node['choices']] if node['kind']=='template' else []:
+                if target not in positions or positions[target]==index:raise ValueError('Each template button must lead to another step')
+            for limit in waiting.limits(node):
+                if limit.get('next') and (limit['next'] not in positions or positions[limit['next']]==index):raise ValueError('A limit must lead to another step')
+            if 'next' in node and (node['kind'] in ('condition','end','handoff','template') or not isinstance(node['next'],str) or node['next'] not in positions or positions[node['next']]==index):
+                raise ValueError('Next step must point to another step')
     escapes=[[positions[limit['next']] for limit in waiting.limits(node) if limit.get('next')] for node in value]
     edges=[[target for target in successors(node,index,positions) if target<len(value)] for index,node in enumerate(value)]
     # Values available on entry: the intersection over every path, computed to a fixed point so loops are covered.
@@ -155,11 +168,12 @@ def check_paths(value,complete=True):
     if complete and len(available)!=len(value):raise ValueError('Every flow step must be reachable')
     for index,node in enumerate(value):
         if index not in available:continue
-        guaranteed=available[index]
-        if not references(node)<=guaranteed:raise ValueError('An input may be skipped before this step uses it')
-        if node['kind']=='action':
-            from relay_core.flows.action_contracts import resolve
-            resolve(node.get('arguments',{}),{name:None for name in guaranteed})
+        with named(node):
+            guaranteed=available[index]
+            if not references(node)<=guaranteed:raise ValueError('An input may be skipped before this step uses it')
+            if node['kind']=='action':
+                from relay_core.flows.action_contracts import resolve
+                resolve(node.get('arguments',{}),{name:None for name in guaranteed})
     automatic(value,[ways+more for ways,more in zip(edges,escapes,strict=True)])
     waiting.check_nodes(value)
 
@@ -186,7 +200,7 @@ def definition(value,complete=True):
     if not isinstance(value,list) or not 1<=len(value)<=30:raise ValueError('Choose between 1 and 30 flow steps')
     seen=set()
     for node in value:
-        check_node(node,seen)
+        with named(node):check_node(node,seen)
         seen.add(node['id'])
     check_paths(value,complete)
     return value

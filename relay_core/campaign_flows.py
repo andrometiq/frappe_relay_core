@@ -10,7 +10,7 @@ from relay_core.flows import waiting
 from relay_core.flows.campaign_runs import (OPEN, RECIPIENT, RUN, STOP, as_object, open_runs,
                                             reference, run_name, slug, with_buttons)
 from relay_core.flows.contracts import REFERENCE, definition, references
-from relay_core.flows.template_sends import template_key
+from relay_core.flows.waiting import template_key
 
 QUESTION_TYPES = {'', None, 'text', 'image', 'photo', 'video', 'audio', 'voice', 'document', 'sticker', 'location', 'contact', 'contacts'}
 CONTROL = {'pause': (('Open', 'Finished'), 'Paused'), 'resume': (('Paused',), 'Open'), 'close': (('Open', 'Paused', 'Finished'), 'Closed')}
@@ -152,7 +152,9 @@ def configure(name, flow, buttons):
     doc = bulk(name, ('Draft',))
     snapshot = json.loads(doc.arguments)
     snapshot['flow'] = {'buttons': buttons, 'templates': templates}
-    doc.update({'flow': version.flow, 'flow_version': version.name, 'flow_state': 'Open', 'arguments': canonical(snapshot)})
+    # An answer counts as a reply as long as the flow can wait.
+    hours = max(doc.reply_window_hours or 0, min(720, -(-waiting.longest(version.nodes, version.settings) // 3600)))
+    doc.update({'reply_window_hours': hours, 'flow': version.flow, 'flow_version': version.name, 'flow_state': 'Open', 'arguments': canonical(snapshot)})
     internal_save(doc)
     return read(name)
 

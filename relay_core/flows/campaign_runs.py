@@ -292,25 +292,36 @@ def choice_values(run, options, visit: int) -> list[dict]:
 
 
 def late(run, event, message) -> None:
-    """Record an answer after the end. It changes nothing; the flow's own text is the only reply."""
+    """Record an answer after the end that differs from the one given in time. It changes no result; the flow's own
+    text is the only reply."""
     from relay_core.flows import service
     version, source, channel = scope(run, message, late=True)
     nodes, values = service.run_nodes(run, version), json.loads(run.get('values') or '{}')
     try:
         answer = tapped(run, message, nodes, values)
     except Repeated:
+        if run.late_at:  # Back to the answer that counts: nothing differs any more.
+            run.late_at, run.late_answer = None, ''
+            internal_save(run)
+            notify(run)
         return
     except ValueError:
         answer = None
-    text = str(answer or message.content or 'Message')[:500]
     adopt(run, message)
-    run.late_at, run.late_answer = frappe.utils.now_datetime(), text
+    if reference(message) or unanswered(nodes, values):
+        run.late_at, run.late_answer = frappe.utils.now_datetime(), str(answer or message.content or 'Message')[:500]
     internal_save(run)
     notify(run)
     frappe.db.commit()
     reply = waiting.check_settings(version.settings).get('late_text')
     if reply and run.outcome != OPTED_OUT:
         service.send(run, event, source, channel, reply, 'flow-' + event.name + '-late', late=True)
+
+
+def unanswered(nodes, values: dict) -> bool:
+    """Whether the flow ended with a question still open. Else a text that crossed the end, such as "Thanks", is no answer."""
+    visits = values.get('_visits') or {}
+    return any(node['kind'] in waiting.WAITING and node['id'] in visits and node['variable'] not in values for node in nodes)
 
 
 def stop_number(channel: str, number: str) -> None:

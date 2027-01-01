@@ -11,6 +11,7 @@ from relay_core.flows.contracts import (DEFAULT_VISITS, LAST_INPUT, choice_optio
 
 MOVES, AUTOMATIC = 40, 60
 ROW = re.compile(r'\{\{row\.([a-z0-9_]{1,40})\}\}')
+FIELD = re.compile(r'\{\{\s*([a-z0-9_]+)\s*\}\}')
 NOTES = {'ticket': 'A ticket is created', 'topic': 'A topic is saved', 'assign': 'The chat is assigned',
          'ai_skill': 'AI answers here', 'action': 'The business action runs here'}
 
@@ -18,7 +19,8 @@ NOTES = {'ticket': 'A ticket is created', 'topic': 'A topic is saved', 'assign':
 class Trial:
     """One made-up person walking through the steps."""
 
-    def __init__(self, nodes, settings: dict, row: dict, start: datetime.datetime):
+    def __init__(self, nodes, settings: dict, row: dict, start: datetime.datetime, texts: dict):
+        self.texts, self.row = texts, row
         self.nodes, self.settings, self.started, self.now = nodes, settings, start, start
         self.values = {'row': row} if waiting.is_campaign(nodes) else {}
         self.lines, self.visits, self.wrongs = [], {}, {}
@@ -66,15 +68,25 @@ class Trial:
                 self.values[node['variable']] = {}
         return next_step(self.nodes, index)
 
+    def template(self, name: str, key: str, given=None, buttons=None, **more) -> None:
+        """A template with its text, where the text is known. A value nobody gave is shown by its name."""
+        known = self.texts.get(key) or {}
+
+        def value(match):
+            own = (given or {}).get('body:' + match[1])
+            return render(own, self.values) if own else str(self.row.get('body_' + match[1]) or f'[body_{match[1]}]')
+        buttons = buttons or known.get('buttons')
+        self.say('flow', FIELD.sub(value, known.get('text') or ''), template=name, **({'buttons': buttons} if buttons else {}), **more)
+
     def message(self, node) -> None:
         if node.get('template'):
-            self.say('flow', '', template=node['template']['name'])
+            self.template(node['template']['name'], waiting.template_key(node['template']), node['template'].get('values'))
         elif node['text'].strip():
             self.say('flow', render(node['text'], self.values))
 
     def wait(self, node) -> None:
         if node['kind'] == 'template':
-            self.say('flow', '', template='campaign', buttons=[row['label'] for row in node['choices']])
+            self.template('campaign', 'campaign', buttons=[row['label'] for row in node['choices']])
         elif node['input_type'] == 'choice' and not node.get('optional'):
             self.say('flow', render(node['text'], self.values), buttons=[row['label'] for row in choice_options(node['choices'])])
         else:
@@ -124,7 +136,8 @@ class Trial:
         reminder = reminders[self.reminders]
         self.reminders += 1
         if reminder.get('template'):
-            self.say('flow', '', template=reminder['template']['name'], reminder=self.reminders)
+            spec = reminder['template']
+            self.template(spec['name'], waiting.template_key(spec), spec.get('values'), reminder=self.reminders)
         else:
             self.say('flow', render(reminder['text'], self.values), reminder=self.reminders)
         self.due = waiting.next_due(node, self.settings, self.now, self.reminders)
@@ -137,7 +150,16 @@ class Trial:
                 'answers': {key: value for key, value in self.values.items() if key not in ('row', LAST_INPUT)}}
 
 
-def simulate(nodes, settings=None, moves=(), row=None, start=None) -> dict:
+def template_text(template: dict) -> dict:
+    """What a person reads of an approved template, and its quick reply buttons."""
+    parts = {str(part.get('type') or '').upper(): part for part in template.get('components') or []}
+    header, buttons = parts.get('HEADER') or {}, (parts.get('BUTTONS') or {}).get('buttons') or []
+    kind = str(header.get('format') or 'TEXT').upper()
+    shown = [header.get('text') if kind == 'TEXT' else f'[{kind.lower()}]' if header else '', (parts.get('BODY') or {}).get('text')]
+    return {'text': '\n'.join(filter(None, shown)), 'buttons': [row.get('text') for row in buttons if str(row.get('type')).upper() == 'QUICK_REPLY']}
+
+
+def simulate(nodes, settings=None, moves=(), row=None, start=None, texts=None) -> dict:
     """The chat after the moves: {'answer': text} for a tap or a message, {'silence': true} until the next due moment."""
     nodes, settings = definition(nodes), waiting.check_settings(settings)
     if not isinstance(moves, list | tuple) or len(moves) > MOVES:
@@ -146,7 +168,8 @@ def simulate(nodes, settings=None, moves=(), row=None, start=None) -> dict:
     names = {name for node in nodes if 'row' in references(node) for name in ROW.findall(json.dumps(node, ensure_ascii=False))}
     sample = {name: f'[{name}]' for name in names}
     sample.update({str(key): str(value)[:1000] for key, value in (row or {}).items()})
-    trial = Trial(nodes, settings, sample, start or datetime.datetime.now().replace(microsecond=0))
+    trial = Trial(nodes, settings, sample, start or datetime.datetime.now().replace(microsecond=0),
+                  texts if isinstance(texts, dict) else {})
     for move in moves:
         if isinstance(move, dict) and set(move) == {'answer'} and isinstance(move['answer'], str) and move['answer'].strip():
             trial.answer(move['answer'][:1000])
@@ -154,18 +177,38 @@ def simulate(nodes, settings=None, moves=(), row=None, start=None) -> dict:
             trial.silence()
         else:
             raise ValueError('A move is {"answer": "text"} or {"silence": true}')
-    return trial.result()
+    return {**trial.result(), 'times': waiting.times(nodes)}
 
 
 @frappe.whitelist(methods=['POST'])
-def run(nodes, settings=None, moves='[]', row=None):
-    """Play a draft or published flow. Nothing is sent, saved or called."""
+def run(nodes, settings=None, moves='[]', row=None, texts=None):
+    """Play a draft or published flow. Nothing is sent, saved or called. texts: {template key: {text, buttons}} to show templates with."""
     from relay_core import features
     from relay_core.permissions import require_access
     require_access(manage=True)
     features.require('flows')
     try:
         return simulate(frappe.parse_json(nodes), frappe.parse_json(settings) or {}, frappe.parse_json(moves) or [],
-                        frappe.parse_json(row) or {}, frappe.utils.now_datetime().replace(microsecond=0))
+                        frappe.parse_json(row) or {}, frappe.utils.now_datetime().replace(microsecond=0), frappe.parse_json(texts) or {})
     except ValueError as error:
         frappe.throw(frappe.utils.escape_html(str(error)))
+
+
+def known_texts(channel: str, nodes, template=None) -> dict:
+    """Texts of the templates the steps send, and of the campaign's own template, from the channel's approved ones."""
+    from relay_core import whatsapp
+    from relay_core.bulk_campaigns import approved_template
+    from relay_core.permissions import require_access
+    require_access(manage=True)
+    try:
+        wanted, found = {waiting.template_key(spec): spec for spec in waiting.templates(definition(nodes))}, {}
+    except ValueError:
+        return {}  # The trial itself says what is wrong.
+    if template:
+        wanted['campaign'] = template
+    for key, spec in wanted.items():
+        try:
+            found[key] = template_text(approved_template(whatsapp.client(), spec['name'], spec['language'], channel))
+        except (whatsapp.HubError, ValueError, frappe.ValidationError):
+            frappe.clear_last_message()  # A template that is not approved yet shows its name only.
+    return found

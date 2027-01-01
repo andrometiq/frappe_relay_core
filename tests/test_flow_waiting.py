@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from relay_core.flows import waiting  # noqa: E402
+from relay_core.flows import trial, waiting  # noqa: E402
 from relay_core.flows.contracts import definition  # noqa: E402
 from relay_core.flows.examples import EXAMPLES  # noqa: E402
 from relay_core.flows.trial import simulate  # noqa: E402
@@ -88,6 +88,13 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Invalid flow settings'):
             waiting.check_settings({'color': 'red'})
 
+    def test_a_result_has_a_known_colour_or_none(self):
+        self.assertEqual(waiting.check_settings({'colors': {' Confirmed ': 'green'}}), {'colors': {'Confirmed': 'green'}})
+        self.assertEqual(waiting.check_settings({'colors': {}, 'late_text': 'Closed'}), {'late_text': 'Closed'})
+        for colors in ({'Confirmed': 'pink'}, {'': 'green'}, {'x' * 81: 'green'}, ['green'], 'green'):
+            with self.subTest(colors=colors), self.assertRaisesRegex(ValueError, 'colour of each result: gray, green'):
+                waiting.check_settings({'colors': colors})
+
     def test_quiet_hours_move_a_moment_to_their_end(self):
         night, lunch = {'quiet_from': '21:00', 'quiet_to': '08:00'}, {'quiet_from': '13:00', 'quiet_to': '14:00'}
         self.assertEqual(waiting.quiet_end(at(22), night), at(8, day=5))
@@ -130,6 +137,17 @@ class WindowTests(unittest.TestCase):
         problems = waiting.window_problems(changed(2, reminders=late), {'quiet_from': '21:00', 'quiet_to': '08:00'}, WHATSAPP)
         self.assertIn('more than 24 hours after the person last wrote', problems[0])
 
+    def test_times_count_from_sending(self):
+        nodes = copy.deepcopy(BALANCE)
+        nodes[0]['reminders'] = [{**nodes[0]['reminders'][0], 'after': after, 'unit': 'hours'} for after in (2, 3)]
+        nodes[0]['timeout'] = {'after': 19, 'unit': 'hours', 'outcome': 'Accepted by silence'}
+        first, second = waiting.times(nodes)
+        self.assertEqual(([row['after'] for row in first['reminders']], first['end']['after'], first['end']['outcome'], first['counted_from']),
+                         (['2 hours', '5 hours'], '1 day', 'Accepted by silence', 'sending'))
+        self.assertEqual((second['step'], second['counted_from']), ('reason', 'this question'))
+        self.assertEqual(waiting.longest(nodes, {}), 24 * 3600 + waiting.total(nodes[2]))
+        self.assertEqual(waiting.duration(9000), '2 hours 30 minutes')
+
     def test_an_old_flow_keeps_its_rules(self):
         self.assertEqual(waiting.window_problems([{'id': 'w', 'kind': 'wait', 'text': '', 'seconds': 86400}, ASK, END], {}, WHATSAPP), [])
 
@@ -166,6 +184,21 @@ class TrialTests(unittest.TestCase):
     def test_quiet_hours_hold_a_reminder_until_the_morning(self):
         result = self.play({'silence': True}, settings={'quiet_from': '21:00', 'quiet_to': '08:00'}, start=at(20, 45))
         self.assertEqual(result['lines'][-1]['after'], (11 * 60 + 15) * 60)
+
+    def test_template_texts_show_with_the_values_of_the_row(self):
+        text = {'text': 'Dear {{1}}, is {{2}} correct?', 'buttons': ['Yes', 'No']}
+        key = waiting.template_key(BALANCE[0]['reminders'][0]['template'])
+        played = simulate(BALANCE, None, [{'silence': True}], row={'body_1': 'Asha Traders'}, start=START, texts={'campaign': text, key: text})
+        first, reminder = played['lines'][0], next(line for line in played['lines'] if line.get('reminder'))
+        self.assertEqual((first['text'], first['buttons'], first['template']), ('Dear Asha Traders, is [body_2] correct?', ['Yes', 'No'], 'campaign'))
+        self.assertEqual((reminder['text'], reminder['buttons']), ('Dear Asha Traders, is [body_2] correct?', ['Yes', 'No']))
+        unknown = simulate(BALANCE, None, [{'silence': True}], start=START)['lines'][0]
+        self.assertEqual((unknown['text'], unknown['template']), ('', 'campaign'))
+
+    def test_a_template_reads_as_header_body_and_quick_replies(self):
+        self.assertEqual(trial.template_text({'components': [{'type': 'HEADER', 'format': 'DOCUMENT'}, {'type': 'BODY', 'text': 'Hello'},
+            {'type': 'BUTTONS', 'buttons': [{'type': 'QUICK_REPLY', 'text': 'Yes'}, {'type': 'URL', 'text': 'Open'}]}]}),
+            {'text': '[document]\nHello', 'buttons': ['Yes']})
 
     def test_an_ordinary_flow_plays_too(self):
         nodes = [{**ASK, 'reminders': [{'after': 10, 'unit': 'minutes', 'text': 'Which size?'}]}, {**END, 'text': 'Size {{size}} it is'}]

@@ -19,7 +19,8 @@ BALANCE = [
     {'id': 'thanks', 'kind': 'end', 'text': 'Thank you. Our accounts team will check this and contact you.',
      'outcome': 'Not confirmed'}]
 EXAMPLES = {'balance_confirmation': {
-    'title': 'Balance confirmation', 'nodes': BALANCE, 'settings': {},
+    'title': 'Balance confirmation', 'nodes': BALANCE,
+    'settings': {'colors': {'Confirmed': 'green', 'Not confirmed': 'orange'}},
     'summary': 'Sends a statement and asks Yes or No. No asks for the reason. Nobody answers: two reminders, then accepted by silence.'}}
 
 
@@ -42,7 +43,7 @@ def read(name):
     require()
     if name not in EXAMPLES:
         frappe.throw('Choose one of the example flows')
-    return {'name': name, **copy.deepcopy(EXAMPLES[name])}
+    return {'name': name, 'execution_user': frappe.session.user, **copy.deepcopy(EXAMPLES[name])}
 
 
 @frappe.whitelist(methods=['POST'])

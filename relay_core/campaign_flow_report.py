@@ -1,9 +1,11 @@
 """Report of a message flow campaign: counts per outcome and answer, the list of people, and its Excel file."""
 import json
+import mimetypes
 
 import frappe
 
 from relay_core.campaign_polls import template_buttons
+from relay_core.file_limits import get_received_max_bytes
 from relay_core.flows import waiting
 from relay_core.flows.campaign_runs import NOT_DELIVERED, RECIPIENT, RUN, STOP, row_values
 from relay_core.flows.contracts import definition
@@ -41,9 +43,10 @@ def summary(doc, snapshot: dict) -> dict:
     if not doc.get('flow_version'):
         return setup
     nodes = version_nodes(doc)
+    colors = waiting.check_settings(frappe.db.get_value('Relay Flow Version', doc.flow_version, 'settings')).get('colors') or {}
     flow = frappe.db.get_value('Relay Flow', doc.flow, ['title', 'enabled', 'published_version'], as_dict=True) or frappe._dict()
     from relay_core.campaign_flows import step_title
-    setup.update({'title': flow.title, 'enabled': bool(flow.enabled), 'newer_version': flow.published_version != doc.flow_version,
+    setup.update({'title': flow.title, 'enabled': bool(flow.enabled), 'newer_version': flow.published_version != doc.flow_version, 'colors': colors,
                   'steps': {**{node['id']: step_title(node) for node in nodes}, STOP: 'Opt the number out'}})
     if not doc.started_at:
         return setup
@@ -54,7 +57,10 @@ def summary(doc, snapshot: dict) -> dict:
         question['answers'] = answers(doc.name, question['variable']) if question['choices'] else []
     extra = frappe.db.sql(f'''SELECT COALESCE(SUM(reminders_sent), 0), COUNT(late_at), COUNT(start_message) FROM `tab{RUN}`
         WHERE campaign=%s''', doc.name)[0]
-    setup.update({'outcomes': outcomes, 'questions': asked, 'reminders': int(extra[0]), 'late': extra[1], 'wrote': extra[2]})
+    late = frappe.db.sql(f'''SELECT late_answer AS answer, COUNT(*) AS count FROM `tab{RUN}` WHERE campaign=%s AND late_at IS NOT NULL
+        GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5''', doc.name, as_dict=True) if extra[1] else []
+    setup.update({'outcomes': outcomes, 'questions': asked, 'reminders': int(extra[0]), 'late': extra[1], 'late_answers': late,
+                  'wrote': extra[2]})
     return setup
 
 
@@ -65,7 +71,7 @@ def answers(campaign: str, variable: str) -> list[dict]:
     return rows
 
 
-def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after=0, limit=PAGE):
+def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after=0, limit=PAGE, late=0):
     """Rows of the report after a sheet row, filtered; limit + 1 rows tell whether more follow."""
     where, values = ['r.campaign=%s', 'r.sheet_row>%s'], [doc.name, frappe.utils.cint(after)]
     if outcome:
@@ -76,12 +82,14 @@ def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after
             frappe.throw('Choose a question of this flow')
         where.append('JSON_UNQUOTE(JSON_EXTRACT(f.values, %s))=%s')
         values += ['$.' + variable, str(answer or '')]
+    if frappe.utils.cint(late):
+        where.append('f.late_at IS NOT NULL')
     if query:
         needle = '%' + str(query)[:80].replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
         where.append('(r.destination LIKE %s OR p.full_name LIKE %s)')
         values += [needle, needle]
     return frappe.db.sql(f'''SELECT r.sheet_row, r.destination, p.full_name AS person, r.status AS delivery, r.arguments,
-        {OUTCOME} AS outcome, f.name AS run, f.values, f.reminders_sent, f.ended_at, f.late_at, f.late_answer, f.due_at, f.reason
+        {OUTCOME} AS outcome, f.name AS run, f.values, f.reminders_sent, f.ended_at, f.late_at, f.late_answer, f.due_at, f.reason, f.relay_contact
         FROM {JOIN} LEFT JOIN `tabContact` p ON p.name=r.contact WHERE {' AND '.join(where)}
         ORDER BY r.sheet_row LIMIT {int(limit) + 1}''', values, as_dict=True)
 
@@ -101,6 +109,23 @@ def shown(row, asked, fields) -> dict:
                         for question in asked if question['variable'] in values}}
 
 
+def contacts(channel: str, rows) -> dict:
+    """The chat of each number that has one."""
+    numbers = [row.destination for row in rows if not row.relay_contact]
+    return dict(frappe.get_all('Relay Contact Endpoint', filters={'channel': channel, 'endpoint': ['in', numbers], 'verified': 1},
+                               fields=['endpoint', 'relay_contact'], as_list=True, limit_page_length=0)) if numbers else {}
+
+
+def header_item(arguments):
+    return (json.loads(arguments or '{}').get('values') or {}).get('header_media')
+
+
+def document_name(arguments) -> str:
+    """Name of the file the person got with the campaign message, '' without one."""
+    item = header_item(arguments)
+    return item['filename'] if isinstance(item, dict) else str(item or '').split('?')[0].rstrip('/').rsplit('/', 1)[-1]
+
+
 def flow_campaign(name: str):
     from relay_core.bulk_campaigns import bulk
     doc = bulk(name)
@@ -110,17 +135,20 @@ def flow_campaign(name: str):
 
 
 @frappe.whitelist(methods=['GET'])
-def report(name, outcome=None, variable=None, answer=None, query='', after=0):
+def report(name, outcome=None, variable=None, answer=None, query='', after=0, late=0):
     """One page of people: who answered what, when, and how it ended."""
     doc = flow_campaign(name)
     nodes, fields = version_nodes(doc), json.loads(doc.arguments)['fields']
-    rows, asked = people(doc, nodes, outcome, variable, answer, query, after), questions(nodes)
-    return {'name': doc.name, 'questions': asked, 'items': [shown(row, asked, fields) for row in rows[:PAGE]],
+    rows, asked = people(doc, nodes, outcome, variable, answer, query, after, late=late), questions(nodes)
+    chats = contacts(doc.channel, rows[:PAGE])
+    return {'name': doc.name, 'questions': asked, 'items': [
+                {**shown(row, asked, fields), 'contact': row.relay_contact or chats.get(row.destination), 'document': document_name(row.arguments)}
+                for row in rows[:PAGE]],
             'next': rows[PAGE - 1].sheet_row if len(rows) > PAGE else None}
 
 
 @frappe.whitelist(methods=['GET'])
-def download(name, outcome=None, variable=None, answer=None, query=''):
+def download(name, outcome=None, variable=None, answer=None, query='', late=0):
     """The same list as Excel, with the campaign's own values beside the answers."""
     from relay_core.bulk_campaigns import xlsx_response
     doc = flow_campaign(name)
@@ -134,7 +162,7 @@ def download(name, outcome=None, variable=None, answer=None, query=''):
                'Late answer', 'Late answer at')
         after = 0
         while True:
-            page = people(doc, nodes, outcome, variable, answer, query, after, CHUNK)
+            page = people(doc, nodes, outcome, variable, answer, query, after, CHUNK, late)
             for row in page[:CHUNK]:
                 item = shown(row, asked, fields)
                 given = [item['answers'].get(question['variable']) or {} for question in asked]
@@ -145,6 +173,26 @@ def download(name, outcome=None, variable=None, answer=None, query=''):
                 return
             after = page[CHUNK - 1].sheet_row
     xlsx_response(rows(), 'message-flow-report.xlsx')
+
+
+@frappe.whitelist(methods=['GET'])
+def document(name, row):
+    """The header file that went to one person: the campaign's own private file, or the link of the row."""
+    from relay_core.attachments import response
+    from relay_core.campaign_media import header_bytes, header_file
+    doc = flow_campaign(name)
+    arguments = frappe.db.get_value(RECIPIENT, {'campaign': doc.name, 'sheet_row': frappe.utils.cint(row)}, 'arguments')
+    item = header_item(arguments)
+    if not item:
+        raise frappe.DoesNotExistError('This person got no file')
+    if isinstance(item, str):
+        if not item.startswith('https://'):
+            raise frappe.DoesNotExistError('This person got no file')
+        frappe.response.update({'type': 'redirect', 'location': item})
+        return None
+    file = header_file(doc.name, item)
+    file.check_permission('read')
+    return response(header_bytes(file, get_received_max_bytes()), mimetypes.guess_type(item['filename'])[0] or '', item['filename'], 0)
 
 
 def moment(value) -> str:

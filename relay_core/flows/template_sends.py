@@ -7,13 +7,10 @@ from redis.exceptions import LockError
 
 from relay_core import bulk_sheet, whatsapp
 from relay_core.flows.contracts import render
+from relay_core.flows.waiting import template_key
 from relay_core.hub_channels import hub_arguments
 
 RECIPIENT = 'Relay Campaign Recipient'
-
-
-def template_key(spec: dict) -> str:
-    return spec['name'] + '|' + spec['language']
 
 
 def header_parameter(hub, campaign, snapshot, row, arguments):

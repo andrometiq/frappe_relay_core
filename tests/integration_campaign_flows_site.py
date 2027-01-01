@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from redis.exceptions import LockError
 
-from campaign_flow_site import ACCOUNT, HUB, JOBS, SITE, advance, bulk, campaign, campaign_flows, choose, delivered, due, fixtures, flow, flows, \
+from campaign_flow_site import ACCOUNT, HUB, JOBS, SITE, advance, bulk, campaign, campaign_flows, choose, delivered, due, examples, fixtures, flow, flows, \
     frappe, minute, numbers, outcome, patches, pass_time, plain, run_of, settle, tap, webhook, write
 
 from relay_core import campaign_flow_report as reports
@@ -18,7 +18,7 @@ WRONG = 'Please select one of the given options.'
 
 def whole_example(channel):
     yes, no, silent, half, wrong, stop, lost = people = numbers(7)
-    title = campaign(channel, flow(channel, plain()), people)
+    title = campaign(channel, flow(channel, plain(), examples.read('balance_confirmation')['settings']), people)
     delivered(only=people[:-1])
     delivered('failed', only=[lost])
     tap(yes, 'Yes')
@@ -48,6 +48,13 @@ def whole_example(channel):
     before = len(HUB.direct)
     tap(silent, 'No')  # Too late: recorded, no answer, no new step.
     assert len(HUB.direct) == before and run_of(title, silent).late_answer == 'No' and outcome(title, silent)[1] == 'Accepted by silence'
+    tap(yes, 'Yes')  # The same answer again is no late answer, and another one is.
+    assert not run_of(title, yes).late_at
+    tap(yes, 'No')
+    late = reports.report(title, late=1)['items']
+    assert {row['destination']: row['late_answer'] for row in late} == {yes: 'No', silent: 'No'} and all(row['contact'] for row in late), late
+    tap(yes, 'Yes')  # Back to the answer that counts.
+    assert [row['destination'] for row in reports.report(title, late=1)['items']] == [silent]
     found = reports.report(title)
     assert {row['destination']: row['outcome'] for row in found['items']} == {
         yes: 'Confirmed', no: 'Not confirmed', silent: 'Accepted by silence', half: 'Not confirmed', wrong: 'Confirmed',
@@ -57,6 +64,8 @@ def whole_example(channel):
     flow_state = frappe.db.get_value('Relay Campaign', title, 'flow_state')
     assert flow_state == 'Finished', flow_state
     summary = campaign_flows.control(title, 'close')['flow']
+    assert (summary['late'], summary['late_answers']) == (1, [{'answer': 'No', 'count': 1}]), summary
+    assert summary['colors'] == {'Confirmed': 'green', 'Not confirmed': 'orange'}, summary['colors']
     assert {row.outcome: row.count for row in summary['outcomes']} == {'Confirmed': 2, 'Not confirmed': 2, 'Accepted by silence': 1,
                                                                        'Opted out': 1, 'Not delivered': 1}
     assert [row['destination'] for row in reports.report(title, variable='reason', answer='Bill not received')['items']] == [no]
@@ -108,6 +117,11 @@ def own_document(channel):
         assert first == second and first['filename'] == number + '.pdf', (first, second)
     texts = [row['components'][1]['parameters'][0]['text'] for row in HUB.sent.values() if row['to'] == mine]
     assert texts == ['P' + mine[-3:], 'you, P' + mine[-3:]], texts
+    rows = {row['destination']: row for row in reports.report(title)['items']}
+    assert {number: row['document'] for number, row in rows.items()} == {number: number + '.pdf' for number in people}
+    for number in people:
+        sent = reports.document(title, rows[number]['sheet_row'])
+        assert sent.data == pdf(number) and sent.headers['Content-Type'] == 'application/pdf', number
     assert outcome(title, mine) == ('Completed', 'Confirmed')
     print('PASS own PDF per person in the message, the reminder and a template step')
 
@@ -371,6 +385,33 @@ def by_mcp(channel):
     print('PASS the whole job by MCP: guide, check, try, save once, publish, campaign, start with a yes, answers, close')
 
 
+def own_account(channel):
+    """A new flow without a run-as user runs as the signed-in user; the texts and times of the templates are shown."""
+    from relay_core.mcp_tools.flows import flows_save, flows_try, flows_validate
+    values = {'title': 'Own ' + frappe.generate_hash(length=8), 'channel': channel, 'nodes': plain()}
+    try:
+        flows_validate(values)
+        raise AssertionError('Administrator cannot run a flow')
+    except Exception as error:
+        assert 'execution_user' in str(error), error
+    frappe.set_user('flow-runner@example.invalid')
+    try:
+        checked = flows_validate(values)
+        assert checked['execution_user'] == 'flow-runner@example.invalid' and checked['times'][0]['end']['after'], checked
+        assert flows_save(values)['execution_user'] == 'flow-runner@example.invalid'
+        played = flows_try(nodes=values['nodes'], channel=channel, template={'name': 'plain_question', 'language': 'en'}, moves=[{'silence': True}],
+                           row={'body_1': 'Asha'})
+        texts = [line['text'] for line in played['lines'] if line.get('template')]
+        assert texts == ['Dear Asha, your balance is [body_2].', 'Please answer, Asha.'], texts
+    finally:
+        frappe.set_user('Administrator')
+    long = plain()
+    long[0]['timeout'] = {'after': 5, 'unit': 'days', 'outcome': 'Accepted by silence'}
+    title = campaign(channel, flow(channel, long), numbers(1), start=False)['name']
+    assert frappe.db.get_value('Relay Campaign', title, 'reply_window_hours') > 120
+    print('PASS a flow runs as its maker, the trial shows the template texts, and the reply window covers the whole flow')
+
+
 def campaign_without_flow(channel):
     return bulk.create('Plain ' + frappe.generate_hash(length=8), 'plain_question', 'en', channel)['name']
 
@@ -451,7 +492,7 @@ if __name__ == '__main__':
         try:
             number = fixtures()
             for check in (whole_example, own_document, repeated_and_crossing, choice_to_opt_out, limits, pause_and_close, failures,
-                          changed_flow, by_mcp, chat_flows, races):
+                          changed_flow, by_mcp, own_account, chat_flows, races):
                 if len(sys.argv) < 2 or check.__name__ in sys.argv[1:]:
                     check(number)
             print('ALL PASS')

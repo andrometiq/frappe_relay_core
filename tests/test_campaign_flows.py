@@ -1,5 +1,6 @@
 """Set-up rules of a message flow campaign without a site: buttons, the sheet's values, the flow's own templates, channel features."""
 import copy
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from relay_core import campaign_flows, campaign_flow_report as reports  # noqa: E402
 from relay_core.channels import channel  # noqa: E402
+from relay_core.flows import campaign_runs  # noqa: E402
+from relay_core.flows.contracts import definition  # noqa: E402
 from relay_core.flows.examples import EXAMPLES  # noqa: E402
 
 NODES = EXAMPLES['balance_confirmation']['nodes']
@@ -87,7 +90,37 @@ class ChannelTests(unittest.TestCase):
                 self.assertNotIn(word, source, name)
 
 
+class ErrorTests(unittest.TestCase):
+    def test_an_error_names_its_step(self):
+        broken = copy.deepcopy(NODES)
+        broken[0]['choices'][1]['next'] = ''
+        with self.assertRaisesRegex(ValueError, '^Step answer: Each template button must lead'):
+            definition(broken)
+        broken = copy.deepcopy(NODES)
+        broken[2]['choices'] = []
+        with self.assertRaisesRegex(ValueError, '^Step reason: '):
+            definition(broken)
+        broken = copy.deepcopy(NODES)
+        del broken[0]['timeout']
+        with self.assertRaisesRegex(ValueError, '^Step answer needs a time limit'):
+            definition(broken)
+
+
+class LateTests(unittest.TestCase):
+    def test_only_a_question_left_open_makes_a_text_a_late_answer(self):
+        silent, answered = {'_visits': {'answer': 1}}, {'_visits': {'answer': 1}, 'answer': 'Yes'}
+        self.assertTrue(campaign_runs.unanswered(NODES, silent))
+        self.assertFalse(campaign_runs.unanswered(NODES, answered))
+        self.assertTrue(campaign_runs.unanswered(NODES, {'_visits': {'answer': 1, 'reason': 1}, 'answer': 'No'}))
+
+
 class ReportTests(unittest.TestCase):
+    def test_the_document_is_named_as_it_was_sent(self):
+        for value, name in (({'file_url': '/private/files/a91.pdf', 'filename': 'Statement.pdf'}, 'Statement.pdf'),
+                            ('https://files.example.invalid/x/Offer.pdf?key=1', 'Offer.pdf'), (None, '')):
+            self.assertEqual(reports.document_name(json.dumps({'values': {'header_media': value}})), name)
+        self.assertEqual(reports.document_name(None), '')
+
     def test_questions_are_the_waiting_steps_in_order(self):
         self.assertEqual([(row['variable'], row['label'], row['choices']) for row in reports.questions(NODES)],
                          [('answer', 'Answer to the template', True), ('reason', 'Please tell us why the balance is not correct.', True)])

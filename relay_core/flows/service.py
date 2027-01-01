@@ -43,7 +43,9 @@ def validate_flow(doc):
     # Imported flows may name actions their business app has not registered yet; only an enabled flow needs them.
     if doc.enabled and missing_actions(validated):
         frappe.throw('Choose an installed, replay-safe business action')
-    check_actor(doc)
+    try:check_actor(doc)
+    except ValueError as error:
+        raise ValueError(f'{error}. Choose who the flow runs as (execution_user): an enabled Relay Communication Manager who is not a System Manager') from error
     if (doc.business_doctype or not campaign) and not frappe.db.exists('Relay Contact Type',{'business_doctype':doc.business_doctype,'enabled':1}):
         frappe.throw('Choose a configured business type')
     from relay_core.channels import channel as channel_type
@@ -288,6 +290,11 @@ def references(kind,query=''):
     return reference_options(kind,query)
 
 
+def own_identity(doc):
+    """A flow that names nobody runs as the signed-in user, never as anybody else."""
+    if not doc.execution_user:doc.execution_user=frappe.session.user
+
+
 @frappe.whitelist(methods=['POST'])
 def save(values,name=None):
     if name is not None and name != "":
@@ -299,7 +306,7 @@ def save(values,name=None):
     if 'nodes' in values:values=dict(values,nodes=json.dumps(definition(values['nodes'])))
     if 'settings' in values:values=dict(values,settings=json.dumps(waiting.check_settings(values['settings'])))
     doc=frappe.get_doc('Relay Flow',name) if name else frappe.new_doc('Relay Flow')
-    doc.update(values);doc.save()
+    doc.update(values);own_identity(doc);doc.save()
     return read(doc.name)
 
 
@@ -313,7 +320,7 @@ def validate_draft(values,name=None):
     if not isinstance(values,dict) or set(values)-FLOW_FIELDS:frappe.throw('Invalid flow fields')
     doc=frappe.get_doc('Relay Flow',name) if name else frappe.new_doc('Relay Flow')
     if 'settings' in values:values=dict(values,settings=json.dumps(waiting.check_settings(values['settings'])))
-    doc.update(values)
+    doc.update(values);own_identity(doc)
     validate_flow(doc)
     nodes=definition(doc.nodes)
     return {
@@ -331,6 +338,7 @@ def validate_draft(values,name=None):
         'settings':doc.settings,
         # Publishing refuses these; a draft may still have them.
         'problems':flow_problems(doc,nodes),
+        'times':waiting.times(nodes),
     }
 
 

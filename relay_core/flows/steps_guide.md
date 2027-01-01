@@ -1,5 +1,7 @@
 # How to write a flow
 
+A flow for flows_validate and flows_save: `{"title": "Balance confirmation", "channel": "<name from channels_list>", "nodes": [...], "settings": {...}}`. `execution_user` is who the flow runs as. Without it that is you, the signed-in user; the result shows it. It must be a Relay Communication Manager who is not a System Manager.
+
 A flow is a list of steps (`nodes`). Each step has an `id` (small letters, digits, `_`), a `kind` and mostly a `text`. Steps run in order; `next` names another step to go on with.
 
 ## Kinds
@@ -12,7 +14,7 @@ A flow is a list of steps (`nodes`). Each step has an `id` (small letters, digit
 
 ## Waiting steps (`input` and `template`)
 All of this is optional, except that every waiting step of a campaign flow needs a `timeout`.
-- `reminders`: up to 5, `[{"after": 30, "unit": "minutes", "text": "..."}]`. Instead of `text`: `"template": {"name": "...", "language": "en", "values": {}}`; empty values are taken from the campaign message. `unit` is `minutes`, `hours` or `days`. Each time counts from the message before it.
+- `reminders`: up to 5, `[{"after": 30, "unit": "minutes", "text": "..."}]`. Instead of `text`: `"template": {"name": "...", "language": "en", "values": {}}`; empty values are taken from the campaign message. `unit` is `minutes`, `hours` or `days`. Each time counts from the message before it, not from the start. "Remind 2 and 5 hours after sending, end after 24 hours" is written 2, 3 and 19: `"reminders": [{"after": 2, ...}, {"after": 3, ...}], "timeout": {"after": 19, ...}`. flows_validate and flows_try return `times`, counted from sending; check them.
 - `timeout`: when it is over after the last reminder: `{"after": 1, "unit": "hours", "outcome": "Accepted by silence"}` ends the flow with that result, `"next": "step_id"` in place of `outcome` goes to a step.
 - `error_text`: the reply to an answer that does not fit, such as "Please select one of the given options." The flow keeps waiting, and nothing else answers.
 - `wrong`: `{"limit": 3, "outcome": "Unclear answer"}` or `"next"` after that many wrong answers. Without it there is no limit.
@@ -24,7 +26,7 @@ All of this is optional, except that every waiting step of a campaign flow needs
 `{{reason}}` inserts an answer. In a campaign flow `{{row.body_1}}` inserts value 1 of the template's text from the person's row.
 
 ## Settings of the flow
-`{"quiet_from": "21:00", "quiet_to": "08:00"}`: no reminder goes out in these hours, it moves to their end. `late_text` answers a person who replies after the end. Both are off without a value.
+`{"quiet_from": "21:00", "quiet_to": "08:00"}`: no reminder goes out in these hours, it moves to their end. `late_text` answers a person who replies after the end. `"colors": {"Confirmed": "green", "Not confirmed": "orange"}` gives a result its colour in the report: gray, green, orange, red or blue. All are off without a value.
 
 ## The reply window
 Where the channel has one (WhatsApp: 24 hours after the person last wrote), a text reaches only people who wrote inside it. A reminder before the first answer, or a long time after it, must be an approved template. flows_validate names each step where this goes wrong.
@@ -33,5 +35,5 @@ Where the channel has one (WhatsApp: 24 hours after the person last wrote), a te
 1. flows_validate, then flows_try with every button, with silence, and with a wrong answer.
 2. flows_save with a request_key. Show the user the steps in plain words.
 3. flows_publish with action publish, then enable, after the user's yes.
-4. For a campaign: campaigns_create with template, rows, `flow` and `buttons`; then campaigns_validate and campaigns_control as for every campaign. campaigns_read counts the results, campaigns_answers lists the people.
+4. For a campaign: campaigns_create with template, rows, `flow` and `buttons` (its `reply_window_hours` only counts replies and follows the flow's own times); then campaigns_validate and campaigns_control as for every campaign. campaigns_read counts the results, campaigns_answers lists the people.
 5. A campaign keeps the version of the flow it was set up with; a later change does not reach it. Disabling the flow ends its open runs.

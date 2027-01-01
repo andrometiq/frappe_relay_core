@@ -11,7 +11,8 @@ MAX_WAIT = 30 * 86400
 LATE = 600  # A due job may run a few minutes late, so a text needs this much of the reply window left.
 CLOSED = 10 ** 9  # The person wrote once, but longer ago than the reply window.
 NEVER = math.inf  # The person never wrote.
-SETTINGS = {'quiet_from', 'quiet_to', 'late_text'}
+SETTINGS = {'quiet_from', 'quiet_to', 'late_text', 'colors'}
+COLORS = ('gray', 'green', 'orange', 'red', 'blue')
 NEEDS_MESSAGE = {'input': 'ask a question', 'ticket': 'raise a ticket', 'topic': 'save a topic', 'handoff': 'hand over',
                  'ai_skill': 'run an AI skill'}
 CLOCK = re.compile(r'([01]\d|2[0-3]):[0-5]\d')
@@ -27,20 +28,32 @@ def seconds(spec) -> int:
 
 
 def check_settings(value) -> dict:
-    """Flow settings: quiet hours without reminders, and the reply to an answer after the end. Both off when empty."""
+    """Flow settings: quiet hours without reminders, the reply to an answer after the end, and a colour per result. All off when empty."""
     if isinstance(value, str):
         value = json.loads(value or '{}')
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - SETTINGS or any(not isinstance(item, str) for item in value.values()):
+    if not isinstance(value, dict) or set(value) - SETTINGS or any(
+            not isinstance(item, str) for key, item in value.items() if key != 'colors'):
         raise ValueError('Invalid flow settings')
-    value = {key: item.strip() for key, item in value.items() if item.strip()}
+    colors = check_colors(value.get('colors'))
+    value = {key: item.strip() for key, item in value.items() if key != 'colors' and item.strip()}
     start, end = value.get('quiet_from'), value.get('quiet_to')
     if bool(start) != bool(end) or start and (start == end or not CLOCK.fullmatch(start) or not CLOCK.fullmatch(end)):
         raise ValueError('Choose when the quiet hours start and end, such as 21:00 and 08:00')
     if len(value.get('late_text', '')) > 1000:
         raise ValueError('The reply to a late answer must contain at most 1000 characters')
-    return value
+    return {**value, 'colors': colors} if colors else value
+
+
+def check_colors(value) -> dict:
+    """The colour a result has in the report; a result without one is gray."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or len(value) > 50 or any(
+            not isinstance(name, str) or not 0 < len(name.strip()) <= 80 or color not in COLORS for name, color in value.items()):
+        raise ValueError('Choose the colour of each result: ' + ', '.join(COLORS))
+    return {name.strip(): color for name, color in value.items()}
 
 
 def check_delay(spec):
@@ -125,6 +138,10 @@ def check_nodes(nodes):
 def templates(nodes) -> list[dict]:
     """Every template the steps send."""
     return [spec['template'] for node in nodes for spec in (node, *node.get('reminders', [])) if spec.get('template')]
+
+
+def template_key(spec: dict) -> str:
+    return spec['name'] + '|' + spec['language']
 
 
 def limits(node) -> list[dict]:
@@ -212,6 +229,41 @@ def total(node, quiet=0) -> int:
     """The longest time a waiting step waits before its limit."""
     reminders = node.get('reminders', [])
     return sum(seconds(row) + quiet for row in reminders) + (seconds(node['timeout']) + quiet if 'timeout' in node else 0)
+
+
+def longest(nodes, settings: dict) -> int:
+    """Seconds a campaign flow can wait in all, with every waiting step once."""
+    quiet = quiet_length(settings)
+    return sum(total(node, quiet) for node in nodes if node['kind'] in WAITING)
+
+
+def duration(value: int) -> str:
+    """7200 as "2 hours"."""
+    parts, left = [], round(value / 60)
+    for name, size in (('day', 1440), ('hour', 60), ('minute', 1)):
+        count, left = divmod(left, size)
+        if count:
+            parts.append(f'{count} {name}' + ('' if count == 1 else 's'))
+    return ' '.join(parts) or '0 minutes'
+
+
+def times(nodes) -> list[dict]:
+    """When each waiting step writes and stops, counted from the start of that step instead of from the message before.
+    Quiet hours can move a reminder later."""
+    found = []
+    for index, node in enumerate(nodes):
+        if node['kind'] not in WAITING or not (node.get('reminders') or 'timeout' in node):
+            continue
+        elapsed, reminders = 0, []
+        for reminder in node.get('reminders', []):
+            elapsed += seconds(reminder)
+            reminders.append({'seconds': elapsed, 'after': duration(elapsed)})
+        limit = node.get('timeout')
+        end = {'seconds': elapsed + seconds(limit), 'after': duration(elapsed + seconds(limit)),
+               **{key: limit[key] for key in ('outcome', 'next') if limit.get(key)}} if limit else None
+        found.append({'step': node['id'], 'counted_from': 'sending' if node['kind'] == 'template' and not index else 'this question',
+                      'reminders': reminders, 'end': end})
+    return found
 
 
 def window_problems(nodes, settings: dict, features: dict) -> list[str]:
