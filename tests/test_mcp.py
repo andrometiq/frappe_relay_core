@@ -98,14 +98,68 @@ class EndpointTests(unittest.TestCase):
         self.fake.db.rollback.assert_called_once()
 
 
+class ModernProtocolTests(EndpointTests):
+    """2026-07-28: no handshake, the version and client come with each request. The endpoint rules stay the same."""
+    def request(self, method, headers=(), **params):
+        name = params.get('name') or params.get('uri')
+        self.headers.update({'MCP-Protocol-Version': mcp.MODERN, 'Mcp-Method': method, 'Mcp-Name': name}, **dict(headers))
+        meta = {mcp.META + 'protocolVersion': mcp.MODERN, mcp.META + 'clientInfo': {'name': 'agent-b'},
+                mcp.META + 'clientCapabilities': {}, **params.pop('meta', {})}
+        self.body = {'jsonrpc': '2.0', 'id': 7, 'method': method, 'params': {**params, '_meta': meta}}
+        with patch.object(coordination, 'remember_client') as self.remember:
+            status, text = self.call()
+        return status, json.loads(text)
+
+    def test_discover_names_every_version_and_the_instructions(self):
+        status, answer = self.request('server/discover')
+        result = answer['result']
+        self.assertEqual((status, result['resultType'], result['cacheScope']), (200, 'complete', 'private'))
+        self.assertEqual(result['supportedVersions'], ['2026-07-28', '2025-11-25', '2025-06-18'])
+        self.assertEqual(result['_meta'][mcp.META + 'serverInfo']['name'], 'relay-core')
+        self.remember.assert_called_once_with({'name': 'agent-b'})
+
+    def test_list_and_call_work_without_a_handshake(self):
+        status, answer = self.request('tools/list')
+        self.assertEqual((status, answer['result']['resultType']), (200, 'complete'))
+        self.assertIn('ttlMs', answer['result'])
+        status, answer = self.request('tools/call', name='guide_read', arguments={})
+        self.assertEqual((status, answer['result']['isError']), (200, False))
+
+    def test_an_unknown_version_lists_the_served_ones(self):
+        status, answer = self.request('tools/list', meta={mcp.META + 'protocolVersion': '1900-01-01'})
+        self.assertEqual((status, answer['error']['code']), (400, -32022))
+        self.assertIn('2026-07-28', answer['error']['data']['supported'])
+
+    def test_headers_must_repeat_the_body(self):
+        for headers in ({'Mcp-Method': 'ping'}, {'Mcp-Name': 'chat_send_text'}, {'MCP-Protocol-Version': None}):
+            status, answer = self.request('tools/call', headers, name='guide_read')
+            self.assertEqual((status, answer['error']['code']), (400, -32020), headers)
+        status, _ = self.request('tools/call', {'Mcp-Name': '=?base64?Z3VpZGVfcmVhZA==?='}, name='guide_read')
+        self.assertEqual(status, 200)
+
+    def test_removed_and_unknown_methods_are_not_found(self):
+        for method in ('initialize', 'ping', 'prompts/list'):
+            status, answer = self.request(method)
+            self.assertEqual((status, answer['error']['code']), (404, -32601), method)
+        self.assertEqual(self.request('resources/read', uri='relay://x')[1]['error']['code'], -32602)
+
+
 class ProtocolTests(unittest.TestCase):
     def test_initialize_returns_instructions_and_remembers_the_client(self):
         with patch.object(coordination, 'remember_client') as remember:
             result = mcp.dispatch('initialize', {'protocolVersion': '2025-11-25', 'clientInfo': {'name': 'agent-a'}})
         remember.assert_called_once_with({'name': 'agent-a'})
-        self.assertEqual(result['protocolVersion'], '2025-06-18')
+        self.assertEqual(result['protocolVersion'], '2025-11-25')
         self.assertIn('guide_read', result['instructions'])
         self.assertIn('resources', result['capabilities'])
+
+    def test_the_handshake_answers_with_the_requested_version_or_the_nearest(self):
+        for requested, answer in (('2025-06-18', '2025-06-18'), ('2025-11-25', '2025-11-25'), ('2025-03-26', '2025-06-18'),
+                                  ('2026-07-28', '2025-11-25'), (None, '2025-06-18')):
+            self.assertEqual(mcp.negotiated(requested), answer, requested)
+
+    def test_missing_arguments_are_an_empty_object(self):
+        self.assertFalse(mcp.dispatch('tools/call', {'name': 'guide_read', 'arguments': None})['isError'])
 
     def test_tools_list_shows_only_documented_area_tools(self):
         tools = mcp.dispatch('tools/list', {})['tools']
