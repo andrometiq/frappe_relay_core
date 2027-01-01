@@ -97,7 +97,7 @@ These POST methods create a bulk WhatsApp campaign from JSON rows instead of a s
 
 | Method | Arguments |
 | --- | --- |
-| `relay_core.bulk_campaigns.create_with_rows` | `title, rows, message=None, template_name=None, language=None, mapping=None, start=0, channel=None, reply_window_hours=72` |
+| `relay_core.bulk_campaigns.create_with_rows` | `title, rows, message=None, template_name=None, language=None, mapping=None, start=0, channel=None, reply_window_hours=72, flow=None, buttons=None` |
 | `relay_core.bulk_campaigns.append_rows` | `name, rows`; only for a Draft campaign made with rows |
 | `relay_core.bulk_campaigns.read` (GET) | `name, after=None, status=None` |
 
@@ -106,12 +106,25 @@ These POST methods create a bulk WhatsApp campaign from JSON rows instead of a s
 - Without `mapping`, columns match by name as for a sheet: `phone` (or `mobile`, `number`), the template value names, `media_url` for a media message, and `header_media` (or `image url`) for a template media header. Positional template values take the other columns in order.
 - A row with an invalid number, a missing value, a link that is not HTTPS, a number that is already in the campaign, or an opted-out number is Skipped with the reason.
 - Over MCP a request holds at most 1 MiB, so send a long list in more calls.
+- `flow` and `buttons` make it a [message flow campaign](bulk-campaigns.md#message-flow-campaigns), for example `{"Yes": "confirmed", "No": "reason", "Stop": "STOP"}`. Every quick reply button of the template needs a step or `STOP`.
 - `start=1` starts sending after the rows are added. Otherwise start it with `relay_core.bulk_campaigns.control` and `action=start`.
 
 ```json
 {"title": "October offer", "template_name": "winter_offer", "language": "en", "start": 1,
  "rows": [{"phone": "+919876543210", "customer_name": "Asha", "header_media": "https://cdn.example/asha.jpg"}]}
 ```
+
+Message flow campaigns also have these methods. They need a Relay Communication Manager and **Enable flows**.
+
+| Method | Arguments |
+| --- | --- |
+| `relay_core.campaign_flows.choices` (GET) | `name`: the flows this campaign can use, with steps and suggested buttons |
+| `relay_core.campaign_flows.configure` | `name, flow, buttons`; only for a Draft campaign |
+| `relay_core.campaign_flows.control` | `name, action`: `pause`, `resume` or `close` |
+| `relay_core.campaign_flow_report.report` (GET) | `name, outcome=None, variable=None, answer=None, query='', after=0`: 50 people a page |
+| `relay_core.campaign_flow_report.download` (GET) | the same filters; an Excel file |
+| `relay_core.flows.trial.run` | `nodes, settings=None, moves='[]', row=None`: play a flow without sending |
+| `relay_core.flows.examples.directory`, `read` (GET), `add` | the ready examples; `add` saves one as a draft that is off |
 
 ## MCP
 

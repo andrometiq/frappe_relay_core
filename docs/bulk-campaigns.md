@@ -63,7 +63,26 @@ Relay accepts a template button tap only when it quotes the campaign message tha
 
 Each recipient row keeps its poll state in `arguments.poll`: the state (`Asked`, `Chosen`, `Confirmed` or `Opted out`), the option number, and the message and time of the last tap. The campaign page shows, for each option, the confirmed and the not confirmed answers. It also shows the people who opened the poll but did not pick an option, and the opt-outs. The counts update with the existing campaign progress event. A poll has no end time. `campaign_polls.close(name)` closes it: later taps are not recorded and are no longer claimed, so the usual automation and AI answer them like any other message. No new DocTypes or fields are required.
 
+## Message flow campaigns
+
+A message flow campaign sends an approved template with quick reply buttons. A tap on a button leads into a published [flow](whatsapp-flows.md#start-a-flow-from-a-campaign). Choose **Message flow** as the message type. `relay_core/campaign_flows.py` owns the set-up and the claims, `relay_core/flows/campaign_runs.py` the runs, `relay_core/campaign_flow_report.py` the report.
+
+Before sending, choose the flow in the section **Message flow** of the Draft campaign, and for each button the step it leads to, or **Opt the number out**. Relay then checks the flow with this template and sheet: the steps, the values, the reply window, and that each template of the flow is approved and has only buttons the campaign knows. The campaign keeps the version of the flow that is published at this moment. Save the flow again to take a newer version.
+
+- A run opens for each person when the provider reports the template as sent. The first waiting time starts then, and once more when the message is delivered.
+- Reminder templates take their values and header file from the person's own row, unless the flow gives its own.
+- Only the campaign answers a person with an open run: no other flow, AI or automation. STOP words and the opt-out button always win and end the run as **Opted out**.
+- A tap counts for the campaign whose message it quotes. A typed answer counts for the newest open campaign of the number. A run that staff took over does not catch typed answers.
+- **Pause reminders** stops reminders and time limits; answers still count. **End the flow** ends every open run as **Stopped** and cannot be undone. Cancelling the campaign ends its flow too. Disabling the flow stops the open runs of all its campaigns.
+- A step that hands over or makes a ticket needs a contact with a business record and a channel with a company, as in every flow.
+
+The section **Answers** shows the count for each result and answer and the list of people, with filters and an Excel file. `Waiting`, `Not delivered` (the template failed) and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow. The page updates with the existing campaign progress event, without polling.
+
+Measured on a laptop with a simulated Hub and 3,000 people: runs opened in 2.6 s, first reminders queued in 104 s (new numbers need a contact first), one page of the report in 0.01 s, Excel in 0.5 s.
+
 ## Local verification
+
+`tests/test_flow_waiting.py` and `tests/test_campaign_flows.py` cover the rules of message flow campaigns. `tests/integration_campaign_flows_site.py` runs them on a throwaway site with a simulated Hub (set `RELAY_FLOW_TEST_SITE`). `frontend/tests/browser/messageFlows.mjs` checks the screens at desktop and phone width.
 
 `tests/test_campaign_polls.py` covers the poll set-up, button and choice claims, the confirm and change steps, opt-out, counts and the admission order. `tests/test_campaign_zip_validation.py` covers archive limits and unsafe paths, validation evidence, blocked sending, timeout calculation, permissions and Excel safety. Existing campaign tests exercise missing/wrong media, duplicates, opt-outs, send batching, retries and delivery outcomes.
 
