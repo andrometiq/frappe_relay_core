@@ -2,6 +2,7 @@
 import json
 import mimetypes
 import os
+import re
 import stat
 import zipfile
 from collections import defaultdict
@@ -253,7 +254,9 @@ def sent_header(source, campaign):
     from relay_core.bulk_campaigns import RECIPIENT, header_type
     doc = frappe.db.get_value('Relay Campaign', campaign, ['channel', 'column_map', 'arguments'], as_dict=True)
     attachment = json.loads(doc.column_map or '{}').get('header_attachment') if doc else None
-    row = frappe.db.get_value(RECIPIENT, {'name': source.source_key, 'campaign': campaign},
+    # A retried row has a new key, and a reminder or a later template of a flow names its row in its key.
+    flow_row = re.fullmatch(r'(.+)-(?:w\d+-\d+|m\d+)-\d+', source.source_key or '')
+    row = frappe.db.get_value(RECIPIENT, {'campaign': campaign, **({'name': flow_row[1]} if flow_row else {'request_key': source.source_key})},
                               ['destination', 'arguments'], as_dict=True) if attachment else None
     if not row:
         return None

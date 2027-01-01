@@ -412,6 +412,51 @@ def own_account(channel):
     print('PASS a flow runs as its maker, the trial shows the template texts, and the reply window covers the whole flow')
 
 
+def chat_of(number):
+    """What staff read in the chat, oldest first; [] without a chat."""
+    contact = frappe.db.get_value('Relay Contact Endpoint', {'endpoint': number}, 'relay_contact')
+    return frappe.db.sql('''SELECT name, direction, content, status, source_key, provider_id FROM `tabRelay Message` WHERE relay_contact=%s
+        ORDER BY COALESCE(sent_at, creation), name''', contact, as_dict=True) if contact else []
+
+
+def chat_history(channel):
+    """A number without a chat: the message and its PDF join the chat at the first answer or reminder, once, and nothing is sent again."""
+    from relay_core import attachments
+    answers, silent, stops, never = people = numbers(4)
+    files = []
+    for number in people:
+        file = frappe.get_doc({'doctype': 'File', 'file_name': number + '.pdf', 'is_private': 1, 'content': pdf(number)}).insert()
+        files.append({'file_url': file.file_url, 'filename': number + '.pdf'})
+    frappe.db.commit()
+    title = 'Campaign chat ' + answers
+    bulk.create_with_rows(title, [{'phone': number, 'name': 'P' + number[-3:], 'amount': '5'} for number in people],
+        template_name='balance_statement', language='en', channel=channel, flow=flow(channel, plain('balance_reminder')),
+        mapping={'phone': 'phone', 'fields': {'body:1': 'name', 'body:2': 'amount'}, 'header_attachment': {'mode': 'dynamic', 'files': files}},
+        buttons={'Yes': 'confirmed', 'No': 'reason'})
+    settle()
+    bulk.control(title, 'start')
+    settle()
+    delivered()
+    assert not any(chat_of(number) for number in people), 'Sending opens no chat'
+    messages = len(HUB.sent)
+    tap(answers, 'No')
+    tap(answers, 'No')
+    first, no = chat_of(answers)[:2]
+    asked = 'Dear P%s, your balance is 5.'
+    assert (first.direction, first.content, first.status) == ('Outgoing', asked % answers[-3:], 'Delivered') and first.provider_id, first
+    assert no.direction == 'Incoming' and [row.content for row in chat_of(answers)].count(first.content) == 1, chat_of(answers)
+    write(stops, 'STOP')
+    assert [row.content for row in chat_of(stops)][:2] == [asked % stops[-3:], 'STOP'], chat_of(stops)
+    assert not chat_of(silent) and not chat_of(never) and len(HUB.sent) == messages, 'Nothing is sent again'
+    pass_time(31)
+    rows = chat_of(silent)
+    assert [row.content for row in rows] == [asked % silent[-3:], 'Reminder for P%s.' % silent[-3:]], rows
+    for row in rows + [first]:
+        number = answers if row is first else silent
+        assert attachments.read(row.name).data == pdf(number), 'The PDF opens from the chat'
+    print('PASS the message, its PDF and the reminders are in a chat that opened later, in order and once')
+
+
 def campaign_without_flow(channel):
     return bulk.create('Plain ' + frappe.generate_hash(length=8), 'plain_question', 'en', channel)['name']
 
@@ -492,7 +537,7 @@ if __name__ == '__main__':
         try:
             number = fixtures()
             for check in (whole_example, own_document, repeated_and_crossing, choice_to_opt_out, limits, pause_and_close, failures,
-                          changed_flow, by_mcp, own_account, chat_flows, races):
+                          changed_flow, by_mcp, chat_history, own_account, chat_flows, races):
                 if len(sys.argv) < 2 or check.__name__ in sys.argv[1:]:
                     check(number)
             print('ALL PASS')

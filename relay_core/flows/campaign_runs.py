@@ -222,6 +222,17 @@ def adopt(run, message) -> None:
         run.business_doctype, run.business_name = reference(message) or (None, None)
 
 
+def show_sent(run) -> None:
+    """Staff see what the person answers: the campaign message joins a chat that opened after it was sent."""
+    from relay_core.bulk_timeline import catch_up
+    try:
+        catch_up(frappe.get_doc('Relay Campaign', run.campaign), [run.campaign_recipient])
+        frappe.db.commit()
+    except Exception:  # The chat is less complete, but the answer still counts.
+        frappe.db.rollback()
+        frappe.log_error(title='Campaign message could not be shown in the chat')
+
+
 def as_object(value) -> dict:
     if isinstance(value, str):
         try:
@@ -331,6 +342,7 @@ def stop_number(channel: str, number: str) -> None:
         with conversation_lock(key, blocking_timeout=40):
             frappe.db.commit()
             run = frappe.get_doc(RUN, name)
+            show_sent(run)
             if run.status in OPEN and frappe.db.get_value('Relay Campaign', run.campaign, 'channel') == channel:
                 end(run, OPTED_OUT)
             frappe.db.commit()

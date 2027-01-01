@@ -621,6 +621,7 @@ def _process(event):
             event.status='Rejected';event.reason='No active flow';internal_save(event);frappe.db.commit();return
         event.run=run.name;internal_save(event);frappe.db.commit()
     from relay_core.flows import campaign_runs
+    if run.get('campaign') and message:campaign_runs.show_sent(run)
     if run.status not in ('Running','Waiting'):
         if run.get('campaign') and message:campaign_runs.late(run,event,message)
         finish(event);return

@@ -103,7 +103,8 @@ def campaigns_set_flow(name, flow, buttons):
     'use_when': 'the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).',
     'avoid_when': 'you only need the numbers; campaigns_read gives the count per result and per answer in flow.',
     'returns': '{name, questions: [{variable, label}], items: [{person, destination, outcome, answers: {variable: {text, at}}, '
-               'reminders, ended_at, late_answer}], next}. Call again with after = next until it is null.',
+               'reminders, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, '
+               'delivery: status of the message, document: name of its file}], next}. Call again with after = next until it is null.',
     'errors': '"Not found"; "This campaign has no message flow".'})
 def campaigns_answers(name, outcome=None, variable=None, answer=None, query='', after=0, late=False):
     from relay_core.campaign_flow_report import report

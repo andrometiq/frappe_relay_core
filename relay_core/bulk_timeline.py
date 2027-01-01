@@ -26,7 +26,7 @@ def reserve(count):
 
 def record(doc, snapshot, rows, first):
     """Insert the sent message of rows whose number belongs to a Relay Contact; one realtime event.
-    first is what reserve(len(rows)) returned. Its locks come before its first plain read."""
+    first is what reserve(len(rows)) returned. Its locks come before its first plain read. A row sent earlier has `at`."""
     from relay_core.inbox import message_created
     from relay_core.whatsapp_receipts import lock_endpoints
     people = lock_endpoints(doc.channel, sorted({row.destination for row in rows})) if rows else {}
@@ -45,14 +45,51 @@ def record(doc, snapshot, rows, first):
     for index, row in enumerate(rows):
         name = f'{SERIES}{first + index:010d}'
         content = sent_content(doc, snapshot, row.message)
-        values.append((name, now, now, user, user, 0, people[row.destination], doc.channel, 'Outgoing', 'Pending',
+        values.append((name, row.get('at') or now, now, user, user, 0, people[row.destination], doc.channel, 'Outgoing', 'Pending',
                        content['text'], 'text', canonical(content), row.destination, canonical(context),
                        conversation_key(doc.channel, row.destination, context), row.request_key))
-        latest[people[row.destination]] = name
+        latest[people[row.destination]] = name, row.get('at') or now
     frappe.db.bulk_insert('Relay Message', FIELDS, values, ignore_duplicates=True)
     for contact in sorted(latest):
-        message_created(frappe._dict(relay_contact=contact, creation=now, name=latest[contact]))
+        message_created(frappe._dict(relay_contact=contact, creation=latest[contact][1], name=latest[contact][0]))
     changed()
+
+
+def catch_up(campaign, recipients):
+    """The campaign message in chats that opened only after it was sent, at the time it went out and with its present
+    status. Nothing is sent, no chat is opened, and a chat that has the message stays as it is."""
+    from relay_core.bulk_campaigns import RECIPIENT, hub_message
+    rows = frappe.get_all(RECIPIENT, filters={'name': ['in', recipients], 'attempted': 1, 'status': ['in', list(STATUS)]},
+                          fields=['name', 'request_key', 'destination', 'arguments', 'status', 'provider_id', 'reason'], limit_page_length=0)
+    known = set(frappe.get_all('Relay Message', filters={'source_key': ['in', [row.request_key for row in rows] or ['']]},
+                               pluck='source_key', limit_page_length=0))
+    chats = dict(frappe.get_all('Relay Contact Endpoint', filters={'channel': campaign.channel, 'verified': 1,
+                 'endpoint': ['in', [row.destination for row in rows] or ['']]}, fields=['endpoint', 'relay_contact'],
+                 as_list=True, limit_page_length=0))
+    rows = [row for row in rows if row.request_key not in known and row.destination in chats]
+    if not rows:
+        return
+    snapshot, opened = frappe.parse_json(campaign.arguments), dict(frappe.get_all('Relay Flow Run',
+        filters={'campaign_recipient': ['in', [row.name for row in rows]]}, fields=['campaign_recipient', 'creation'], as_list=True, limit_page_length=0))
+    answered = dict(frappe.db.sql('''SELECT relay_contact, MIN(COALESCE(sent_at, creation)) FROM `tabRelay Message`
+        WHERE relay_contact IN %s AND channel=%s AND direction='Incoming' AND COALESCE(sent_at, creation) >= %s GROUP BY 1''',
+        (tuple(chats[row.destination] for row in rows), campaign.channel, campaign.started_at)))
+    second = frappe.utils.datetime.timedelta(seconds=1)
+    for row in rows:
+        reply = answered.get(chats[row.destination]) or frappe.utils.now_datetime()
+        row.at = min(opened.get(row.name) or reply, reply - second)  # Before the answer, also when the phone's clock is ahead.
+        row.message = hub_message(campaign, snapshot, row, kept_header(snapshot, frappe.parse_json(row.arguments)))
+    record(campaign, snapshot, rows, reserve(len(rows)))
+    apply([{'key': row.request_key, 'status': row.status, 'message_id': row.provider_id, 'reason': row.reason} for row in rows])
+
+
+def kept_header(snapshot, arguments):
+    """The header parameter of a row's own file, without an upload; the chat reads the file from the campaign."""
+    item = (arguments.get('values') or {}).get('header_media')
+    if not isinstance(item, dict):
+        return None
+    kind = next(field['media'] for field in snapshot['fields'] if field['key'] == 'header_media')
+    return {'id': (arguments.get('header_upload') or {}).get('id') or '', **({'filename': item['filename']} if kind == 'document' else {})}
 
 
 def sent_content(doc, snapshot, message):

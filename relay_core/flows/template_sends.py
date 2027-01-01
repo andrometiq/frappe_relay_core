@@ -78,7 +78,7 @@ def deliver(items) -> dict[str, bool]:
 
 def deliver_campaign(hub, campaign, group) -> dict[str, bool]:
     from relay_core import bulk_campaigns
-    from relay_core.bulk_timeline import record, reserve
+    from relay_core.bulk_timeline import catch_up, record, reserve
     taken = {}
     snapshot = json.loads(campaign.arguments)
     rows = {row.name: row for row in frappe.get_all(RECIPIENT, filters={'name': ['in', [run.campaign_recipient for run, *_ in group]]},
@@ -96,6 +96,7 @@ def deliver_campaign(hub, campaign, group) -> dict[str, bool]:
     if not ready:
         return taken
     add_to_contacts(campaign.channel, [row.destination for row in ready])
+    catch_up(campaign, [run.campaign_recipient for run, *_ in group])
     first = reserve(len(ready))
     result = hub.call_tool('whatsapp.bulk', hub_arguments(campaign.channel, {
         'messages': [{'key': row.request_key, 'message': row.message} for row in ready]}))
