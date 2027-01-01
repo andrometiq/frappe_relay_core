@@ -44,7 +44,7 @@ function move(kind, rows, index, step) {
     <ErrorMessage :message="error" />
     <section class="workflow-card ticket-settings__list ticket-settings__rules" aria-label="Rules">
       <header><h2 class="font-semibold">Rules</h2></header>
-      <label><span>Open a closed ticket again when the customer writes<small>Counted from the day it was closed.</small></span>
+      <label><span>Open a closed ticket again when the customer writes<small>{{ Number(settings.reopen_days) ? 'Counted from the day it was closed. Its owner is told.' : 'Off: a closed ticket stays closed, also when its customer writes.' }}</small></span>
         <select class="page-select" :value="String(settings.reopen_days)" :disabled="busy" @change="run(() => coreApi('ticket_settings.save_reopen_days', { days: $event.target.value }, true))"><option v-for="option in REOPEN" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
       <label><span>Who takes a ticket without an owner<small>Moving a ticket that has an owner is always for managers.</small></span>
         <select class="page-select" :value="settings.agents_take ? '1' : '0'" :disabled="busy" @change="run(() => coreApi('ticket_settings.save_agents_take', { allowed: $event.target.value }, true))"><option value="1">Everyone</option><option value="0">Managers only</option></select></label>

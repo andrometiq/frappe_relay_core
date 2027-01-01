@@ -5,9 +5,9 @@ from relay_core.business_access import document_name
 STATUS_TYPES = ('Open', 'Closed')
 DOCTYPES = {'status': 'Relay Ticket Status', 'type': 'Relay Ticket Type'}
 TICKET_FIELDS = {'status': 'ticket_status', 'type': 'ticket_type'}
-# Empty is the default; 0 never opens a closed ticket again.
+# 0 and empty never open a closed ticket again: a site that never chose keeps its closed tickets closed.
 REOPEN_DAYS = ('0', '1', '3', '7', '14', '30')
-DEFAULT_REOPEN_DAYS = 3
+NEW_SITE_REOPEN_DAYS = '3'
 DEFAULT_STATUSES = (('Open', 'blue', 10), ('Closed', 'gray', 20))
 
 
@@ -24,6 +24,11 @@ def seed_defaults():
         if not frappe.db.exists(doctype, {'state': label}) and not frappe.db.exists(doctype, label):
             frappe.get_doc({'doctype': doctype, 'label': label, 'state': label, 'colour': colour,
                             'sort_order': order}).insert(ignore_permissions=True)
+
+
+def install_defaults():
+    """The rules of a new site. An update changes nothing on a site that never chose."""
+    frappe.db.set_single_value('Relay Settings', 'ticket_reopen_days', NEW_SITE_REOPEN_DAYS)
 
 
 def status_of(status_type):
@@ -64,8 +69,8 @@ def apply(doc):
 
 
 def reopen_days():
-    """A ticket closed at most this many days ago opens again when its customer writes."""
-    return int(frappe.db.get_single_value('Relay Settings', 'ticket_reopen_days') or DEFAULT_REOPEN_DAYS)
+    """A ticket closed at most this many days ago opens again when its customer writes; 0 is off."""
+    return int(frappe.db.get_single_value('Relay Settings', 'ticket_reopen_days') or 0)
 
 
 def agents_take():

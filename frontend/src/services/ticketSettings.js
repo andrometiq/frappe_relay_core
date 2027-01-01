@@ -1,6 +1,6 @@
 export const COLOURS = ['gray', 'blue', 'green', 'amber', 'red']
 
-export const emptySettings = () => ({ can_manage: false, status_types: [], statuses: [], types: [], reopen_days: 3, agents_take: true })
+export const emptySettings = () => ({ can_manage: false, status_types: [], statuses: [], types: [], reopen_days: 0, agents_take: true })
 
 // Keep saved colour identifiers valid; amber is blue for active work and grey otherwise.
 export function ticketColour(row) {

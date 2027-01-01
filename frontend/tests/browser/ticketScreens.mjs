@@ -166,6 +166,8 @@ const checks = {
     const rules = page.getByRole('region', { name: 'Rules' })
     await rules.locator('select').first().selectOption('7')
     assert.equal((await sent('ticket_settings.save_reopen_days')).days, '7')
+    await rules.locator('select').first().selectOption('0')
+    await rules.getByText('Off: a closed ticket stays closed').waitFor()
     await rules.locator('select').last().selectOption('0')
     assert.equal((await sent('ticket_settings.save_agents_take')).allowed, '0')
     await done()

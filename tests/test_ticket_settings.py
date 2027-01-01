@@ -61,9 +61,12 @@ class TicketSettingsTests(unittest.TestCase):
             self.module.save_agents_take(allowed)
             self.f.db.set_single_value.assert_called_with('Relay Settings', 'ticket_owner_by_managers', stored)
 
-    def test_reopen_days_default_to_three_and_only_a_manager_changes_them(self):
+    def test_reopening_is_off_until_chosen_starts_at_three_days_on_a_new_site_and_only_a_manager_changes_it(self):
         self.f.db.get_single_value = Mock(return_value=None)
-        self.assertEqual(self.module.reopen_days(), 3)
+        self.assertEqual(self.module.reopen_days(), 0)
+        self.f.db.set_single_value = Mock()
+        self.module.install_defaults()
+        self.f.db.set_single_value.assert_called_once_with('Relay Settings', 'ticket_reopen_days', '3')
         self.f.db.get_single_value.return_value = '0'
         self.assertEqual(self.module.reopen_days(), 0)
         self.f.db.set_single_value = Mock()

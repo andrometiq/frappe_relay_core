@@ -6,7 +6,7 @@ app_email = "support@andrometiq.com"
 app_license = "MIT"
 before_install = "relay_core.permissions.install_roles"
 after_migrate = ["relay_core.permissions.after_migrate", "relay_core.ai.capabilities.sync", "relay_core.ai.playbooks.sync"]
-after_install = "relay_core.permissions.after_migrate"
+after_install = ["relay_core.permissions.after_migrate", "relay_core.ticket_settings.install_defaults"]
 on_login = "relay_core.login.use_site_scoped_boot_cache"
 # Runs once the request user is known: only a Relay writer calls a Relay method that changes anything.
 auth_hooks = ["relay_core.permissions.block_unpermitted_writes"]

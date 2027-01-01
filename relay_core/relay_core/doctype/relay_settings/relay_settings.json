@@ -303,7 +303,7 @@
       "label": "Open a closed ticket again within (days)",
       "fieldtype": "Select",
       "options": "\n0\n1\n3\n7\n14\n30",
-      "description": "A customer who writes again within these days opens the closed ticket. Empty is 3 days; 0 never opens it."
+      "description": "A customer who writes again within these days opens the closed ticket. Empty or 0 never opens it."
     },
     {
       "fieldname": "ticket_owner_by_managers",
