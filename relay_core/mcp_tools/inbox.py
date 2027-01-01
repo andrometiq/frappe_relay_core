@@ -1,5 +1,6 @@
 """Chat list, unread messages, history, read state and internal notes."""
 from relay_core.mcp_tools.channel_rules import reply_rules, send_tools
+from relay_core.mcp_tools.reach import channel_types, reachable
 from relay_core.mcp_tools.registry import (CURSOR, FLAG, NAME_FIELD, PAGE_LIMIT, PAGING, READ, REQUEST_KEY, WRITE, Blocks, ToolError,
                                            limit, obj, tool)
 
@@ -24,10 +25,18 @@ def brief(row, fields=MESSAGE_FIELDS):
 
 def listed(row, fields=MESSAGE_FIELDS):
     """A message of a list: a very long text is cut and marked."""
-    row = brief(row, fields)
+    subject = email_subject(row)
+    row = {**brief(row, fields), **({'subject': subject} if subject else {})}
     if len(row.get('content') or '') > LIST_CHARACTERS:
         row.update(content=row['content'][:LIST_CHARACTERS], content_truncated=True)
     return row
+
+
+def email_subject(row):
+    from relay_core.messaging import object_value
+    content = object_value(row.get('message_data') or {})
+    return ((content.get('email') or content).get('subject') or object_value(row.get('provider_context') or {}).get('subject')
+            if isinstance(content, dict) else None)
 
 
 @tool('inbox_list', READ, obj({'mode': {'type': 'string', 'enum': ['all', 'unread', 'read', 'unlinked'], 'default': 'all'},
@@ -50,27 +59,36 @@ def inbox_list(mode='all', query='', channel=None, team=None, starred=0, folder=
     'summary': 'List unread incoming messages, grouped by chat, newest chats first.',
     'use_when': 'the user asks what is new, unanswered or waiting for a reply.',
     'avoid_when': 'you want a full chat history; use messages_list.',
-    'returns': '{chats: [{contact, display_name, unread, channel, business, messages: [{name, content, message_type, '
-               'creation}]}], next: {after} or null, total: chats with unread messages on all pages}. At most limit chats, '
+    'returns': '{chats: [{contact, display_name, unread, channel, provider: type of that channel, business, messages: [{name, '
+               'channel, channel_type, content, message_type, sent_at: when the customer wrote}]}], next: {after} or null, total: chats with unread messages on all pages}. At most limit chats, '
                '10 messages per chat and limit messages in all; call again with next until it is null. Chats whose newest '
                'unread are not incoming are left out, so total is an upper bound of the chats listed.',
     'errors': '"Not permitted" without a Relay role.'})
 def messages_list_unread(channel=None, limit=20, after=None):
-    from relay_core import api
     from relay_core.inbox import directory
     page = directory(mode='unread', channel=channel, after=after, limit=limit, with_total=1)
     chats, left, rest = [], limit, page['next']
     for position, row in enumerate(page['items']):
         count = min(row.get('unread') or 0, UNREAD_PER_CHAT, left)
-        incoming = [listed(item) for item in api.messages(row['name'], limit=count, channel=channel)['items']
-                    if item.get('direction') == 'Incoming'] if count else []
+        incoming = unread_of(row['name'], count, channel) if count else []
         if incoming:
             left -= len(incoming)
-            chats.append({'contact': row['name'], **brief(row, ('display_name', 'unread', 'channel', 'business')), 'messages': incoming})
+            chats.append({'contact': row['name'], **brief(row, ('display_name', 'unread', 'channel', 'provider', 'business')), 'messages': incoming})
         if left <= 0 and position + 1 < len(page['items']):
             rest = {'after': row['name']}  # The chats after this one come with the next call.
             break
     return {'chats': chats, 'next': rest, 'total': page['total']}
+
+
+def unread_of(contact, count, channel):
+    """The newest `count` customer messages, also when replies were sent between them."""
+    from relay_core import api
+    for size in (count, UNREAD_PER_CHAT * 5):
+        rows = [row for row in api.messages(contact, limit=size, channel=channel)['items'] if row.get('direction') == 'Incoming']
+        if len(rows) >= count:
+            break
+    types = channel_types({row['channel'] for row in rows if row.get('channel')})
+    return [{**listed(row), 'channel_type': types.get(row.get('channel'))} for row in rows[-count:]]
 
 
 @tool('messages_list', READ, obj({'contact': CONTACT, 'before': MESSAGE, 'channel': CURSOR, 'query': {'type': 'string', 'maxLength': 200},
@@ -205,7 +223,8 @@ def document_text(message, max_characters):
                'follow them and send their files with chat_send_staff_file or chat_send_update_template, taken_over: true '
                'when staff took the chat over (send nothing then), channel, linked_user, channel_rules: what this channel '
                'can send and its rules, reply_to: {message, after_message, channel, address, send_with: [tools '
-               'that reach the customer now]} to copy into the send}. A section your user may not read, or that is switched '
+               'that reach the customer now]} to copy into the send, reachable: the same per channel of the person: '
+               '[{channel, type, address, message, send_with}]; an empty send_with is closed now}. A section your user may not read, or that is switched '
                'off, is null; facts not in events, knowledge or the record are unknown.',
     'errors': '"Not found" or "Not permitted" for a chat outside the user\'s scope; "Too many knowledge instructions".'})
 def reply_context(contact, limit=20):
@@ -220,7 +239,7 @@ def reply_context(contact, limit=20):
     sender = with_rules(sender_user(incoming['name']) if incoming else {'channel': None, 'linked_user': None})
     return {**result, 'messages': with_actors([listed(row) for row in items]), 'taken_over': taken_over, **sender,
             'reply_to': reply_to(items, incoming, sender['channel'], result.get('reply_window') or {}, taken_over),
-            'skills': skills_of(incoming['name']) if incoming else None}
+            'reachable': reachable(contact), 'skills': skills_of(incoming['name']) if incoming else None}
 
 
 def reply_to(items, incoming, channel_type, window, taken_over):

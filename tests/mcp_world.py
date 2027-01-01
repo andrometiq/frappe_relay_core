@@ -52,7 +52,7 @@ class Hub:
         if operation == 'templates.list':
             return {'data': TEMPLATES}
         if operation == 'capabilities':
-            return {'site': frappe.utils.get_url(), 'operations': ['messages.interactive', 'messages.send', 'templates.send']}
+            return {'site': frappe.utils.get_url(), 'templates': True, 'operations': ['messages.interactive', 'messages.send', 'templates.send']}
         if operation in ('templates.create', 'templates.update', 'templates.delete'):
             return {'id': '9', 'status': 'PENDING', 'success': True}
         if operation in ('messages.media_upload', 'templates.media_upload'):
@@ -73,6 +73,12 @@ class Hub:
         raise AssertionError('The simulated Hub does not know ' + tool)
 
 
+def run_import(method, **kwargs):
+    """Campaign rows are checked in a job; here at the commit that would queue it. Every other job is dropped."""
+    if method == 'relay_core.bulk_campaigns.import_job':
+        frappe.db.after_commit.add(lambda: frappe.get_attr(method)(kwargs['name']))
+
+
 def simulate() -> Hub:
     """Replace the Hub client and the job queue of this process."""
     hub = Hub()
@@ -81,7 +87,7 @@ def simulate() -> Hub:
     except ImportError:  # An older frappe_tools on the bench: no model of the test can hold a conversation.
         sys.modules['frappe_tools.ai.conversation'] = SimpleNamespace(is_conversation_agent=lambda model: False)
     patch('relay_core.whatsapp.client', return_value=hub).start()
-    patch.object(frappe, 'enqueue').start()
+    patch.object(frappe, 'enqueue', side_effect=run_import).start()
     patch.object(frappe, 'publish_realtime').start()
     return hub
 
@@ -127,6 +133,8 @@ def build():
             message(contacts[name], channels[kind], kind, addresses[name][kind], hours, direction, text, number,
                     next(row[1] for row in PEOPLE if row[0] == name))
     rules(channels)
+    from relay_core.whatsapp_templates import sync
+    sync()
     frappe.db.commit()
 
 

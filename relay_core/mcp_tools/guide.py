@@ -75,7 +75,7 @@ GUIDE = """# Relay guide
 1. `messages_list_unread` to see unread incoming messages by chat.
 2. `reply_context` for the chat: the persona to reply as, the contact, the business record, the active events, the knowledge rules, the skills, the recent messages, the channel rules, the reply window and `reply_to`.
 3. Write as the persona and follow the knowledge rules. State only facts from the events, the knowledge, the record or the chat; when the answer is not there, ask a person (`chat_comment_add`) instead of guessing.
-4. Show the text to the user. After the yes: `chat_send_text` with your text, a new request_key, and `message` and `after_message` from `reply_to` (or `chat_send_template` when the window is closed and `send_with` names it). An empty `send_with` means nothing can go out now: staff took the chat over, or the channel's window is closed.
+4. Show the text to the user. After the yes: `chat_send_text` with your text, a new request_key, and `message` and `after_message` from `reply_to` (or `chat_send_template` when the window is closed and `send_with` names it). An empty `send_with` means nothing can go out now: staff took the chat over, or the channel's window is closed. When the user names a channel, or the person uses several, take the `message` and `send_with` of that channel from `reachable`.
 5. Read the `status` of the answer; `send_status` with the returned message id follows delivery later.
 6. `chat_mark_read` to clear the chat's unread count for the user.
 

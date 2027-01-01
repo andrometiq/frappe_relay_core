@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 import relay_core.mcp_tools  # noqa: F401  Registers every tool.
 from relay_core.channels import CHANNELS
-from relay_core.mcp_tools import channel_rules, coordination, inbox, registry, send, teamwork
+from relay_core.mcp_tools import channel_rules, coordination, inbox, reach, registry, send, teamwork
 from relay_core.mcp_tools.registry import ToolError, check, normalized, with_next_step
 
 CON, KEY = 'RELAY-CON-0000000001', 'agent-key-0001'
@@ -124,6 +124,33 @@ class UnreadPagingTests(unittest.TestCase):
     def test_a_page_read_to_its_end_keeps_the_cursor_of_the_list(self):
         self.assertEqual(self.read(2, 20, {'after': 'X'})['next'], {'after': 'X'})
         self.assertIsNone(self.read(1, 20)['next'])
+
+
+    def test_unread_messages_behind_newer_replies_are_found(self):
+        rows = [{'name': message(1), 'direction': 'Incoming'}, *({'name': message(number), 'direction': 'Outgoing'} for number in (2, 3)),
+                {'name': message(4), 'direction': 'Incoming'}]
+        with patch('relay_core.api.messages', side_effect=lambda contact, limit, channel: {'items': rows[-limit:]}):
+            self.assertEqual([row['name'] for row in inbox.unread_of(CON, 2, None)], [message(1), message(4)])
+
+
+class ReachTests(unittest.TestCase):
+    ROWS = [{'channel': 'CH-1', 'type': 'WhatsApp', 'address': '919800000001', 'verified': True},
+            {'channel': 'CH-2', 'type': 'Email', 'address': 'asha@example.test', 'verified': True},
+            {'channel': 'CH-3', 'type': 'Telegram', 'address': '7', 'verified': False}]
+
+    def reach(self, last, is_open):
+        query = Mock(run=Mock(return_value=[{'name': last}] if last else []))
+        with patch.object(reach, 'endpoints_of', return_value=self.ROWS), patch('relay_core.timeline.page_query', return_value=query), \
+                patch('relay_core.service_window.status', return_value={'open': is_open}):
+            return {row['type']: row['send_with'] for row in reach.reachable(CON)}
+
+    def test_each_verified_channel_says_what_gets_through_now(self):
+        self.assertEqual(self.reach(message(1), False), {'WhatsApp': ['chat_send_template'],
+                                                         'Email': ['chat_send_text', 'chat_send_file', 'chat_send_email']})
+        self.assertIn('chat_send_choices', self.reach(message(1), True)['WhatsApp'])
+
+    def test_a_person_who_never_wrote_gets_a_template_or_a_new_email(self):
+        self.assertEqual(self.reach(None, False), {'WhatsApp': ['chat_send_template'], 'Email': ['chat_send_email']})
 
 
 class EmailReplyTests(unittest.TestCase):

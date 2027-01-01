@@ -73,7 +73,7 @@ The older `relay.*` tool names still work but are not listed.
 1. `messages_list_unread` to see unread incoming messages by chat.
 2. `reply_context` for the chat: the persona to reply as, the contact, the business record, the active events, the knowledge rules, the skills, the recent messages, the channel rules, the reply window and `reply_to`.
 3. Write as the persona and follow the knowledge rules. State only facts from the events, the knowledge, the record or the chat; when the answer is not there, ask a person (`chat_comment_add`) instead of guessing.
-4. Show the text to the user. After the yes: `chat_send_text` with your text, a new request_key, and `message` and `after_message` from `reply_to` (or `chat_send_template` when the window is closed and `send_with` names it). An empty `send_with` means nothing can go out now: staff took the chat over, or the channel's window is closed.
+4. Show the text to the user. After the yes: `chat_send_text` with your text, a new request_key, and `message` and `after_message` from `reply_to` (or `chat_send_template` when the window is closed and `send_with` names it). An empty `send_with` means nothing can go out now: staff took the chat over, or the channel's window is closed. When the user names a channel, or the person uses several, take the `message` and `send_with` of that channel from `reachable`.
 5. Read the `status` of the answer; `send_status` with the returned message id follows delivery later.
 6. `chat_mark_read` to clear the chat's unread count for the user.
 
@@ -241,6 +241,16 @@ List the business types the business lets you look up, with what each holds and 
 - **Common errors:** "Not permitted" without a Relay role.
 - **Arguments:** none
 
+### `campaigns_answers` (R)
+
+Read who answered what in a message flow campaign: a page of 50 people with result, answers and times, and the reason.
+
+- **Use when:** the user asks who confirmed, who said no and why, or who stayed silent.
+- **Do not use when:** you only need the numbers; campaigns_read gives the count per result and per answer in flow.
+- **Returns:** {name, questions: [{variable, label}], items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders, ended_at, late_answer}], next}. Call again with after = next until it is null.
+- **Common errors:** "Not found"; "This campaign has no message flow".
+- **Arguments:** `name`, `after`?, `outcome`?, `variable`?, `answer`?, `query`?
+
 ### `campaigns_append` (W)
 
 Add up to 5000 more rows to a Draft campaign made with campaigns_create.
@@ -258,18 +268,28 @@ Start, schedule, unschedule, pause, resume or cancel a campaign. Start and sched
 - **Use when:** the user agreed to the count from campaigns_validate. start/schedule need confirm: true and expected_recipients; resume needs confirm: true.
 - **Do not use when:** you have not run campaigns_validate just before.
 - **Returns:** the campaign as campaigns_read returns it.
-- **Common errors:** "Recipient count changed" when expected_recipients differs; "Campaign is <status>" for a wrong transition; "Validate recipients before sending".
+- **Common errors:** "Recipient count changed" when expected_recipients differs; "Campaign is <status>" for a wrong transition; "Relay is still checking the rows"; "Validate recipients before sending".
 - **Arguments:** `name`, `action`, `scheduled_at`?, `confirm`?, `expected_recipients`?
 
 ### `campaigns_create` (W)
 
-Create a Draft campaign from up to 5000 rows with an approved template (or a text/media message). It never sends.
+Create a Draft campaign from up to 5000 rows with an approved template (or a text/media message). It never sends. The channel needs the feature bulk_campaigns (channels_list); today that is WhatsApp. With flow and buttons, each tap on a button of the template leads into the flow (feature campaign_flows).
 
 - **Use when:** the user wants to message many numbers.
 - **Do not use when:** you message one person; use chat_send_template.
 - **Returns:** the campaign as campaigns_read returns it, status Draft. Its name is the title. Counts fill in a moment later; use campaigns_validate for the recipient count.
-- **Common errors:** "A campaign with this title already exists"; "Template is not approved"; mapping problems name the column.
-- **Arguments:** `title`, `channel`, `rows`, `template_name`?, `language`?, `message`?, `mapping`?, `reply_window_hours`?
+- **Common errors:** "A campaign with this title already exists"; "Template is not approved"; mapping problems name the column; "Choose what each button of the template does" lists the buttons.
+- **Arguments:** `title`, `channel`, `rows`, `template_name`?, `language`?, `message`?, `mapping`?, `reply_window_hours`?, `flow`?, `buttons`?
+
+### `campaigns_flow_control` (S)
+
+Pause, resume or close the flow of a started campaign. pause stops reminders and time limits, answers still count; resume sends reminders again; close ends it for everyone who has not answered and cannot be undone.
+
+- **Use when:** the user asked to hold the reminders, to go on, or to end the flow.
+- **Do not use when:** the template is still going out and you want to stop that; use campaigns_control.
+- **Returns:** the campaign as campaigns_read returns it.
+- **Common errors:** "arguments.confirm must be true"; "The message flow is Paused" for a wrong step; "This campaign has no running message flow".
+- **Arguments:** `name`, `action`, `confirm`
 
 ### `campaigns_list` (R)
 
@@ -287,7 +307,7 @@ Read one campaign's status, counts, issues and a page of 50 recipients.
 
 - **Use when:** following a running campaign or checking its results.
 - **Do not use when:** you are about to start it; use campaigns_validate.
-- **Returns:** {name, status, counts: {total, skipped, queued, sent, delivered, read, failed, replied}, issues, recipients, next}.
+- **Returns:** {name, status, counts: {total, skipped, queued, sent, delivered, read, failed, replied}, issues, recipients, next}. A message flow campaign also has flow: {title, mapping, state, outcomes: [{outcome, count}], questions: [{variable, label, answers: [{answer, count}]}], reminders}.
 - **Common errors:** "Not found" for an unknown name; "This is not a WhatsApp bulk campaign".
 - **Arguments:** `name`, `after`?, `status`?
 
@@ -301,13 +321,23 @@ Send the failed rows of a Completed campaign again. A repeat call changes nothin
 - **Common errors:** "arguments.confirm must be true".
 - **Arguments:** `name`, `confirm`
 
+### `campaigns_set_flow` (W)
+
+Choose another flow, or other buttons, for a Draft message flow campaign. It keeps the version that is published now. It never sends.
+
+- **Use when:** the flow was changed and published after the campaign was created, or a button should lead elsewhere.
+- **Do not use when:** the campaign was created without a flow; create a new one with campaigns_create.
+- **Returns:** the campaign as campaigns_read returns it.
+- **Common errors:** "This is not a message flow campaign"; "Campaign is Running"; "Choose what each button of the template does".
+- **Arguments:** `name`, `flow`, `buttons`
+
 ### `campaigns_validate` (R)
 
-Check a campaign before sending: how many recipients will be sent, skipped rows and their reasons, and for text or media how many numbers are inside the 24-hour window.
+Check a campaign before sending: how many recipients will be sent, skipped rows and their reasons, and for text or media how many numbers are inside the reply window. Large lists are checked in the background: state checking means call again in a few seconds.
 
 - **Use when:** always right before campaigns_control start; show the result to the user.
 - **Do not use when:** the campaign is already running; use campaigns_read.
-- **Returns:** {name, status, ready, recipients (pass as expected_recipients), skipped, issues, error_rows, window}.
+- **Returns:** {name, status, state: checking|not_checked|failed|nobody|needs_flow|ready|started, message: what it means, ready, recipients: rows that will be sent (pass as expected_recipients), skipped, issues, error_rows, window}.
 - **Common errors:** "Not found"; "Not permitted" for non-managers.
 - **Arguments:** `name`
 
@@ -641,6 +671,16 @@ Read the memory build of an event: its state, the published memory text the AI u
 - **Common errors:** "Not found"; "Not permitted".
 - **Arguments:** `name`
 
+### `flows_guide` (R)
+
+Read how the steps of a flow are written: questions, buttons, reminders, time limits, wrong answers and results.
+
+- **Use when:** before you write or change a flow with flows_validate and flows_save.
+- **Do not use when:** you already read it in this session.
+- **Returns:** {guide: text, examples: [{name, title, summary}], example: {title, nodes, settings} when you named one}.
+- **Common errors:** "Choose one of the example flows".
+- **Arguments:** `example`?
+
 ### `flows_list` (R)
 
 List saved conversation flows. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
@@ -653,12 +693,12 @@ List saved conversation flows. limit sets the page size (default 30, max 200). C
 
 ### `flows_publish` (S)
 
-Publish a saved flow, or enable or disable its published version. A live flow answers customers.
+Publish a saved flow, or enable or disable its published version. A live flow answers customers. disable is the safe direction: it sends nothing and ends the open runs, also those of running campaigns.
 
-- **Use when:** the user explicitly asked to make the flow live or to stop it.
+- **Use when:** the user explicitly asked to make the flow live (publish, then enable) or to stop it (disable).
 - **Do not use when:** the draft was not validated.
 - **Returns:** the flow state.
-- **Common errors:** "arguments.confirm must be true"; "Published workflow version is invalid".
+- **Common errors:** "arguments.confirm must be true"; the problems flows_validate lists; "Published workflow version is invalid".
 - **Arguments:** `name`, `action`, `confirm`
 
 ### `flows_read` (R)
@@ -685,11 +725,21 @@ Read pages of runs of one flow.
 
 Save a flow draft. Customers see nothing until it is published and enabled.
 
-- **Use when:** flows_validate passed and the user wants it kept.
+- **Use when:** flows_validate passed and the user wants it kept. Without name it creates a flow: then pass a request_key, so a retry does not create a second one. With name it changes that flow.
 - **Do not use when:** you want it live; then also use flows_publish.
 - **Returns:** the saved flow.
-- **Common errors:** "Invalid flow fields"; "Not permitted".
-- **Arguments:** `values`, `name`?
+- **Common errors:** "Invalid flow fields"; "Request key already belongs to different content"; "Not permitted".
+- **Arguments:** `values`, `name`?, `request_key`?
+
+### `flows_try` (R)
+
+Play a flow with a made-up customer. Nothing is sent, saved or called.
+
+- **Use when:** you want to see every message, reminder and result before publishing; try each button, silence and a wrong answer.
+- **Do not use when:** you only want the rules checked; use flows_validate.
+- **Returns:** {lines: [{from: flow|person|time|note, text, after: seconds from the start, buttons?, template?, reminder?}], status, outcome, step, next_in: seconds until the next reminder or limit, answers}.
+- **Common errors:** the step that does not fit, in plain words; "Pass the name of a saved flow or its nodes".
+- **Arguments:** `name`?, `nodes`?, `settings`?, `moves`?, `row`?
 
 ### `flows_validate` (R)
 
@@ -697,8 +747,8 @@ Check a flow draft without saving it.
 
 - **Use when:** before flows_save.
 - **Do not use when:** the draft is already saved and unchanged.
-- **Returns:** {valid, problems}.
-- **Common errors:** "Invalid flow fields".
+- **Returns:** {valid, problems: what would stop it from being published, such as a text that reaches a person who never wrote}.
+- **Common errors:** "Invalid flow fields"; the step that does not fit, in plain words.
 - **Arguments:** `values`, `name`?
 
 ### `guide_read` (R)
@@ -807,7 +857,7 @@ List unread incoming messages, grouped by chat, newest chats first.
 
 - **Use when:** the user asks what is new, unanswered or waiting for a reply.
 - **Do not use when:** you want a full chat history; use messages_list.
-- **Returns:** {chats: [{contact, display_name, unread, channel, business, messages: [{name, content, message_type, creation}]}], next: {after} or null, total: chats with unread messages on all pages}. At most limit chats, 10 messages per chat and limit messages in all; call again with next until it is null. Chats whose newest unread are not incoming are left out, so total is an upper bound of the chats listed.
+- **Returns:** {chats: [{contact, display_name, unread, channel, provider: type of that channel, business, messages: [{name, channel, channel_type, content, message_type, sent_at: when the customer wrote}]}], next: {after} or null, total: chats with unread messages on all pages}. At most limit chats, 10 messages per chat and limit messages in all; call again with next until it is null. Chats whose newest unread are not incoming are left out, so total is an upper bound of the chats listed.
 - **Common errors:** "Not permitted" without a Relay role.
 - **Arguments:** `channel`?, `limit`?, `after`?
 
@@ -863,9 +913,9 @@ Create or change the persona: the one name and voice every customer reply uses, 
 
 ### `records_list` (R)
 
-Search business records of one type that have Relay chats. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
+Search the business records of one type by name, with or without chats. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
-- **Use when:** finding the record (for example a customer) whose chats you want.
+- **Use when:** finding a record (for example a customer) to read its chats or to link a contact to it.
 - **Do not use when:** you search for a person; use contacts_search.
 - **Returns:** {items: [{name}], next: cursor for after or null, total: records that match on all pages}.
 - **Common errors:** "Not permitted" for a type that is not enabled for the user.
@@ -897,7 +947,7 @@ Everything you need before you reply in one chat: the persona to reply as, the c
 
 - **Use when:** always, right before you write a reply or a template to this chat.
 - **Do not use when:** you only browse chats; use inbox_list or messages_list.
-- **Returns:** {contact, company, business_record: {doctype, name, title, fields: [{label, value}]}, persona: {persona_name, instructions}: write as this, events: [{name, title, description, event_starts_on, event_ends_on, available_to}], knowledge: [{title, instructions}], skills: [{title, mode, instructions, reply_style}] the Relay AI follows in this chat, summary: {as_of, covers_until, this_week, last_week, this_month, facts, open_requests, older: counts of older summaries for memory_read, unsummarised: messages after covers_until}, mood: {mood, reason}, messages: [oldest first], reply_window: {open, ...}, staff_instructions: [{comment, body, author_name, created, files}]: newest Reply with AI notes of staff; follow them and send their files with chat_send_staff_file or chat_send_update_template, taken_over: true when staff took the chat over (send nothing then), channel, linked_user, channel_rules: what this channel can send and its rules, reply_to: {message, after_message, channel, address, send_with: [tools that reach the customer now]} to copy into the send}. A section your user may not read, or that is switched off, is null; facts not in events, knowledge or the record are unknown.
+- **Returns:** {contact, company, business_record: {doctype, name, title, fields: [{label, value}]}, persona: {persona_name, instructions}: write as this, events: [{name, title, description, event_starts_on, event_ends_on, available_to}], knowledge: [{title, instructions}], skills: [{title, mode, instructions, reply_style}] the Relay AI follows in this chat, summary: {as_of, covers_until, this_week, last_week, this_month, facts, open_requests, older: counts of older summaries for memory_read, unsummarised: messages after covers_until}, mood: {mood, reason}, messages: [oldest first], reply_window: {open, ...}, staff_instructions: [{comment, body, author_name, created, files}]: newest Reply with AI notes of staff; follow them and send their files with chat_send_staff_file or chat_send_update_template, taken_over: true when staff took the chat over (send nothing then), channel, linked_user, channel_rules: what this channel can send and its rules, reply_to: {message, after_message, channel, address, send_with: [tools that reach the customer now]} to copy into the send, reachable: the same per channel of the person: [{channel, type, address, message, send_with}]; an empty send_with is closed now}. A section your user may not read, or that is switched off, is null; facts not in events, knowledge or the record are unknown.
 - **Common errors:** "Not found" or "Not permitted" for a chat outside the user's scope; "Too many knowledge instructions".
 - **Arguments:** `contact`, `limit`?
 
@@ -915,7 +965,7 @@ Count the messages of up to 92 days exactly: incoming, outgoing and failed, per 
 
 List the saved replies of the team: texts staff agreed on for common questions, 30 per page.
 
-- **Use when:** the user asks for the saved reply on something, or a common question may already have an agreed answer. Send it with chat_send_text on any channel.
+- **Use when:** the user asks for the saved reply on something, or a common question may already have an agreed answer. Send it with chat_send_text on any channel; keep its facts and fit greeting and sign-off to the persona.
 - **Do not use when:** you need a message for a closed reply window; use templates_list.
 - **Returns:** {items: [{name, title, body, reply_type, language, published}], next: cursor for after or null}.
 - **Common errors:** "Not permitted" without a Relay role.
@@ -1065,7 +1115,7 @@ Change the components of an existing template. Meta reviews it again.
 
 Create a ticket from 1-50 readable messages of one business scope, or of one contact when the chat has no business record.
 
-- **Use when:** a customer request needs follow-up by the team. Set ticket_type to the configured type that fits; tickets_read lists them.
+- **Use when:** a customer request needs follow-up by the team. Set ticket_type to the configured type that fits; tickets_list and tickets_read name them.
 - **Do not use when:** a ticket for these messages exists; check tickets_list.
 - **Returns:** {name, ticket_status}.
 - **Common errors:** "Messages must be a list of 1-50 references"; messages of different business records, or of different contacts when the chat has no business record; an unknown ticket_type, with the valid type names; "Choose an enabled agent", or "Not permitted" when assigned_to cannot reach the ticket.
@@ -1077,7 +1127,7 @@ List tickets, newest first, with the total that match. limit sets the page size 
 
 - **Use when:** the user asks for open, own or matching support tickets, or what to answer next: reply "needed" lists the open tickets whose customer waits for an answer, longest waiting first; "waiting" lists those that wait for the customer. query finds words of the title or text, and a ticket number or a part of one. In a customer chat, pass the chat's contact to see only that customer's tickets (those whose first message is from the contact).
 - **Do not use when:** you know the ticket id; use tickets_read.
-- **Returns:** {items: tickets, each with reply (needed, waiting or empty) and waiting_since, next: {after} or null, total: tickets that match the filters on all pages}.
+- **Returns:** {items: tickets, each with reply (needed, waiting or empty) and waiting_since, next: {after} or null, total: tickets that match the filters on all pages, ticket_types: the valid ticket type names, ticket_statuses: [{name, state: Open or Closed}]}.
 - **Common errors:** "Invalid ticket search"; "Not permitted" without a Relay role.
 - **Arguments:** `query`?, `ticket_status`?, `mine`?, `contact`?, `after`?, `limit`?, `reply`?
 

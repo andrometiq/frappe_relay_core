@@ -53,8 +53,8 @@ def records_types():
 
 @tool('records_list', READ, obj({'doctype': NAME_FIELD, 'query': {'type': 'string', 'maxLength': 80}, 'after': CURSOR,
                                  'limit': PAGE_LIMIT}, ('doctype',)), {
-    'summary': 'Search business records of one type that have Relay chats. ' + PAGING,
-    'use_when': 'finding the record (for example a customer) whose chats you want.',
+    'summary': 'Search the business records of one type by name, with or without chats. ' + PAGING,
+    'use_when': 'finding a record (for example a customer) to read its chats or to link a contact to it.',
     'avoid_when': 'you search for a person; use contacts_search.',
     'returns': '{items: [{name}], next: cursor for after or null, total: records that match on all pages}.',
     'errors': '"Not permitted" for a type that is not enabled for the user.'})

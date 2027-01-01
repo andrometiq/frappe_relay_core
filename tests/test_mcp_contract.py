@@ -1,5 +1,6 @@
 """The public MCP contract: no tool, argument, type or safety class disappears, nothing optional becomes required, and every
 schema works in clients with strict schema rules. Additions are free; record them with `python tests/test_mcp_contract.py`."""
+import inspect
 import json
 import re
 import sys
@@ -81,6 +82,15 @@ class ContractTests(unittest.TestCase):
 
 
 class PortableSchemaTests(unittest.TestCase):
+    def test_every_handler_takes_every_argument_its_schema_offers(self):
+        refused = []
+        for entry in registry.listed():
+            taken = inspect.signature(entry.handler).parameters
+            offered = set(entry.schema['properties']) - ({'after_message'} if entry.chat else set())  # The coordination layer reads it.
+            if not any(item.kind is item.VAR_KEYWORD for item in taken.values()):
+                refused += [f'{entry.name}.{name}' for name in sorted(offered - set(taken))]
+        self.assertEqual(refused, [])
+
     def test_every_schema_level_keeps_to_what_strict_clients_take(self):
         for entry in registry.listed():
             self.assertRegex(entry.name, r'^[a-z][a-z0-9_]{1,63}$')

@@ -67,7 +67,7 @@ def chat_automation_set(contact, paused):
                                        'after': CURSOR}), {
     'summary': 'List the saved replies of the team: texts staff agreed on for common questions, 30 per page.',
     'use_when': 'the user asks for the saved reply on something, or a common question may already have an agreed answer. Send it '
-                'with chat_send_text on any channel.',
+                'with chat_send_text on any channel; keep its facts and fit greeting and sign-off to the persona.',
     'avoid_when': 'you need a message for a closed reply window; use templates_list.',
     'returns': '{items: [{name, title, body, reply_type, language, published}], next: cursor for after or null}.',
     'errors': '"Not permitted" without a Relay role.'})

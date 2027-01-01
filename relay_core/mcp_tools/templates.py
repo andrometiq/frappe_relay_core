@@ -29,6 +29,8 @@ def templates_list(channel=None, status=None):
     page = directory(channel)
     if status:
         page['data'] = [row for row in page['data'] if row.get('status') == status]
+    if not page['sync'].get('synced_at'):
+        page['sync']['note'] = 'Not synced since the last restart: an empty or short list proves nothing. Call again in a minute.'
     return page
 
 

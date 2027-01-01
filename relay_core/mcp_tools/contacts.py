@@ -1,5 +1,6 @@
 """Contact search, profile and business links."""
 from relay_core.mcp_tools.inbox import CONTACT
+from relay_core.mcp_tools.reach import endpoints_of
 from relay_core.mcp_tools.registry import CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, WRITE, obj, tool
 from relay_core.mcp_tools.send import CHANNEL, NUMBER
 
@@ -48,18 +49,6 @@ def with_chats(rows):
 def contacts_read(contact):
     from relay_core.api import contact_profile
     return {**contact_profile(contact), 'endpoints': endpoints_of(contact)}
-
-
-def endpoints_of(contact):
-    """The addresses of a readable chat on the channels the user may read."""
-    import frappe
-    rows = frappe.get_all('Relay Contact Endpoint', filters={'relay_contact': contact}, fields=['channel', 'endpoint', 'verified'],
-                          limit_page_length=100)
-    types = {row.name: row.channel for row in frappe.get_list(
-        'Relay Channel', filters={'name': ['in', [row.channel for row in rows]]}, fields=['name', 'channel'],
-        limit_page_length=0)} if rows else {}
-    return [{'channel': row.channel, 'type': types[row.channel], 'address': row.endpoint, 'verified': bool(row.verified)}
-            for row in rows if row.channel in types]
 
 
 @tool('contacts_create', WRITE, obj({'name': {'type': 'string', 'minLength': 1, 'maxLength': 140,

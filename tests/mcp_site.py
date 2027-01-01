@@ -38,7 +38,7 @@ class Mcp:
 
     def post(self, role, method, params=None, **headers):
         body = {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params or {}}
-        return self.client.post(URL, json=body, headers={'Authorization': self.tokens[role], 'Accept': 'application/json', **headers})
+        return self.client.post(URL, base_url='http://' + SITE, json=body, headers={'Authorization': self.tokens[role], 'Accept': 'application/json', **headers})
 
     def call(self, role, tool, arguments):
         """(is an error, the answer) of one tool."""
@@ -94,7 +94,7 @@ def arguments(role, chats, channels) -> dict:
         'contacts_create': {'name': 'Gita ' + role, 'phone': '9198' + str(abs(hash(key)) % 10**8).zfill(8), 'channel': whatsapp},
         'contacts_set_links': {'contact': person, 'links': [{'doctype': 'Customer', 'name': 'Lotus Stores'}]},
         'contacts_set_primary': {'contact': person, 'doctype': 'Customer', 'name': 'Lotus Stores'},
-        'tickets_create': {'subject': 'Missing pieces ' + key, 'messages': [telegram]},
+        'tickets_create': {'subject': 'Missing pieces ' + key, 'messages': [telegram], 'request_key': key + 'ticket'},
         'campaigns_list': {}, 'campaigns_create': {'title': 'News ' + key, 'channel': whatsapp, 'template_name': 'shop_news', 'language': 'en',
                                                    'rows': [{'phone': '919800000001', '1': 'Asha'}]},
         'campaigns_read': {'name': 'News ' + key}, 'campaigns_validate': {'name': 'News ' + key},
@@ -205,7 +205,7 @@ def main():
             given = worlds[role].get(name)
             failed, answer = mcp.call(role, name, given if given is not None else guess(entry.schema, message))
             table.setdefault(name, {})[role] = ('no' if failed else 'ok', answer, given is not None, name in shown)
-            if failed and ('failed' in answer.lower() and 'log' in answer.lower() or 'Traceback' in answer):
+            if failed and (registry.GENERIC_ERROR in answer or answer.startswith('500')):
                 crashes.append((role, name, answer))
     problems = [f'{name} crashed for {role}: {answer}' for role, name, answer in crashes] + behaviour(mcp, chats, channels)
     for name, row in table.items():
