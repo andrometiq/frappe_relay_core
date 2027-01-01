@@ -109,7 +109,7 @@ The older `relay.*` tool names still work but are not listed.
 3. `flows_validate`: its `times` say when each reminder goes out and when it ends; show the user these. Then `flows_try` for each button, for silence and for a wrong answer, with `channel`, the campaign's `template` and a `row`: without the channel the template texts stay empty.
 4. `flows_save`, and after the user's yes `flows_publish` with action publish and then enable.
 5. `campaigns_create` with the template, the rows, `flow` and what each button does in `buttons`; then `campaigns_validate` and `campaigns_control` as in Run a campaign.
-6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
+6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. Silence counts only for people who got the message: "Not delivered" means it was still not delivered at the time limit, "Reminder not sent" that no reminder could be sent; never count these as accepted. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
 
 **Set up an event, knowledge and a skill from the owner's description**
 1. `events_list`, `knowledge_list` and `skills_list` to find what exists; change an existing record instead of adding a duplicate.
@@ -257,7 +257,7 @@ Read who answered what in a message flow campaign: a page of 50 people with resu
 
 - **Use when:** the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).
 - **Do not use when:** you only need the numbers; campaigns_read gives the count per result and per answer in flow.
-- **Returns:** {name, questions: [{variable, label}], items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, delivery: status of the message, document: name of its file}], next}. Call again with after = next until it is null.
+- **Returns:** {name, questions: [{variable, label}], columns: {name of a value: its column in the sheet}, items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders: sent, reminders_refused: not sent, reason: why it stopped or what failed, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, delivery: status of the message, document: name of its file}], next}. Call again with after = next until it is null.
 - **Common errors:** "Not found"; "This campaign has no message flow".
 - **Arguments:** `name`, `after`?, `outcome`?, `variable`?, `answer`?, `query`?, `late`?
 
@@ -278,7 +278,7 @@ Start, schedule, unschedule, pause, resume or cancel a campaign. Start and sched
 - **Use when:** the user agreed to the count from campaigns_validate. start/schedule need confirm: true and expected_recipients; resume needs confirm: true.
 - **Do not use when:** you have not run campaigns_validate just before.
 - **Returns:** the campaign as campaigns_read returns it.
-- **Common errors:** "Recipient count changed" when expected_recipients differs; "Campaign is <status>" for a wrong transition; "Relay is still checking the rows"; "Validate recipients before sending".
+- **Common errors:** "Pass expected_recipients" when it is missing; "Recipient count changed" when it differs; "Campaign is <status>" for a wrong transition; "Relay is still checking the rows"; "Validate recipients before sending".
 - **Arguments:** `name`, `action`, `scheduled_at`?, `confirm`?, `expected_recipients`?
 
 ### `campaigns_create` (W)
@@ -289,7 +289,7 @@ Create a Draft campaign from up to 5000 rows with an approved template (or a tex
 - **Do not use when:** you message one person; use chat_send_template.
 - **Returns:** the campaign as campaigns_read returns it, status Draft. Its name is the title. Counts fill in a moment later; use campaigns_validate for the recipient count.
 - **Common errors:** "A campaign with this title already exists"; "Template is not approved"; mapping problems name the column; "Choose what each button of the template does" lists the buttons.
-- **Arguments:** `title`, `channel`, `rows`, `template_name`?, `language`?, `message`?, `mapping`?, `reply_window_hours`?, `flow`?, `buttons`?
+- **Arguments:** `title`, `channel`, `rows`, `template_name`?, `language`?, `message`?, `mapping`?, `reply_window_hours`?, `flow`?, `buttons`?, `request_key`?
 
 ### `campaigns_flow_control` (S)
 

@@ -604,6 +604,28 @@ class FileSendTests(unittest.TestCase):
         self.assertIn('at most', check(entry.schema, dict(self.ARGUMENTS, message=MSG, content_base64='A' * 6_990_512)))
 
 
+class CampaignCreateTests(unittest.TestCase):
+    ARGUMENTS = {'title': 'Promo', 'channel': CH, 'rows': [{'phone': '91'}], 'template_name': 'hello', 'language': 'en'}
+
+    def test_a_request_key_is_optional_and_stays_out_of_the_campaign(self):
+        entry = registry.TOOLS['campaigns_create']
+        self.assertTrue(entry.once)
+        self.assertEqual(entry.schema['required'], ['title', 'channel', 'rows'])
+        with patch('relay_core.bulk_campaigns.create_with_rows', return_value={}) as create:
+            entry.handler(**self.ARGUMENTS, request_key=KEY)
+        self.assertNotIn('request_key', create.call_args.kwargs)
+
+    def test_a_create_at_the_same_moment_says_that_the_title_exists(self):
+        handler = registry.TOOLS['campaigns_create'].handler
+        with patch('relay_core.bulk_campaigns.create_with_rows', side_effect=frappe.QueryDeadlockError), patch('frappe.db') as database:
+            with self.assertRaisesRegex(registry.ToolError, 'already exists'):
+                handler(**self.ARGUMENTS)
+            database.rollback.assert_called_once()
+            database.exists.return_value = None
+            with self.assertRaises(frappe.QueryDeadlockError):  # Another conflict keeps its own way.
+                handler(**self.ARGUMENTS)
+
+
 class CampaignGuardTests(unittest.TestCase):
     def setUp(self):
         import relay_core.bulk_campaigns as bulk
@@ -632,6 +654,8 @@ class CampaignGuardTests(unittest.TestCase):
             self.handler(action='start', expected_recipients=10)
         with self.assertRaisesRegex(registry.ToolError, 'now has 10 recipients'):
             self.handler(action='start', confirm=True, expected_recipients=11)
+        with self.assertRaisesRegex(registry.ToolError, 'Pass expected_recipients: 10'):
+            self.handler(action='start', confirm=True)
         self.control.assert_not_called()
         self.handler(action='start', confirm=True, expected_recipients=10)
         self.control.assert_called_once_with('Promo', 'start', scheduled_at=None)

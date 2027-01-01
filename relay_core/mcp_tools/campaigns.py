@@ -76,9 +76,15 @@ def campaigns_create(title, channel, rows, template_name=None, language=None, me
     from relay_core.bulk_campaigns import create_with_rows
     if buttons and not flow:
         raise ToolError('buttons needs flow: the flow that the buttons lead into')
-    return create_with_rows(title, rows, message=message, template_name=template_name, language=language, mapping=mapping,
-                            start=0, channel=channel, reply_window_hours=reply_window_hours,
-                            **({'flow': flow, 'buttons': buttons or {}} if flow else {}))
+    try:
+        return create_with_rows(title, rows, message=message, template_name=template_name, language=language, mapping=mapping,
+                                start=0, channel=channel, reply_window_hours=reply_window_hours,
+                                **({'flow': flow, 'buttons': buttons or {}} if flow else {}))
+    except frappe.QueryDeadlockError:  # The same title was created at this moment; the database takes only the first.
+        frappe.db.rollback()
+        if not frappe.db.exists('Relay Campaign', title.strip()):
+            raise
+        raise ToolError('A campaign with this title already exists: it was created at this moment. Read it with campaigns_read') from None
 
 
 @tool('campaigns_set_flow', WRITE, obj({'name': NAME_FIELD, 'flow': FLOW, 'buttons': BUTTONS}, ('name', 'flow', 'buttons')), {
