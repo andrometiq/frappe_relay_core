@@ -617,7 +617,8 @@ class CampaignCreateTests(unittest.TestCase):
 
     def test_a_create_at_the_same_moment_says_that_the_title_exists(self):
         handler = registry.TOOLS['campaigns_create'].handler
-        with patch('relay_core.bulk_campaigns.create_with_rows', side_effect=frappe.QueryDeadlockError), patch('frappe.db') as database:
+        database = Mock()
+        with patch('relay_core.bulk_campaigns.create_with_rows', side_effect=frappe.QueryDeadlockError), patch('frappe.db', database):
             with self.assertRaisesRegex(registry.ToolError, 'already exists'):
                 handler(**self.ARGUMENTS)
             database.rollback.assert_called_once()
