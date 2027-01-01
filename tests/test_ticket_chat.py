@@ -267,10 +267,17 @@ class HistoryTests(unittest.TestCase):
                 ticket_chat.read('TKT-00001')
 
     def test_only_people_are_named_as_senders(self):
-        with site() as s:
-            s.get_all.return_value = [Row(request_key='a', owner='asha@x'), Row(request_key='b', owner='Administrator')]
-            self.assertEqual(ticket_chat.sent_by(['a', 'b']), {'a': 'asha@x'})
+        origin = lambda user, automatic=False: {'user': user, 'automatic': automatic, 'run': None}
+        found = {'a': origin('asha@x'), 'b': origin('Administrator'), 'c': origin('asha@x', True), 'd': origin(None)}
+        with patch('relay_core.message_display.origins', return_value=found) as origins, \
+                patch.object(ticket_chat, 'person', side_effect=lambda user: 'Asha' if user else ''):
+            self.assertEqual(ticket_chat.sent_by(list(found)), {
+                'a': {'author': 'asha@x', 'author_name': 'Asha'}, 'b': {'author': None, 'author_name': ''},
+                'c': {'author': None, 'author_name': 'Automation'}, 'd': {'author': None, 'author_name': ''}},
+                'A flow that runs as Asha is not Asha')
+            origins.reset_mock()
             self.assertEqual(ticket_chat.sent_by([]), {})
+            origins.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -49,21 +49,25 @@ def messages(ticket, until=None):
         later = later & ((Coalesce(message.business_name, '') == '')
                          | ((message.business_doctype == ticket.business_doctype) & (message.business_name == ticket.business_name)))
     query = frappe.qb.get_query('Relay Message', filters={'relay_contact': first.relay_contact, 'channel': first.channel},
-                                fields=['name', 'direction', 'content', 'sent_at', 'creation', 'status', 'source_key', 'message_type'],
+                                fields=['name', 'direction', 'content', 'sent_at', 'creation', 'status', 'message_type'],
                                 ignore_permissions=False, order_by='', limit=PAGE + 1).where(message.name.isin(linked) | later)
     rows = query.orderby(time, order=Order.desc).orderby(message.name, order=Order.desc).run(as_dict=True)
     page = rows[:PAGE][::-1]
-    senders = sent_by([row.source_key for row in page if row.direction == 'Outgoing' and row.source_key])
+    senders = sent_by([row.name for row in page if row.direction == 'Outgoing'])
     return [{'message': row.name, 'direction': row.direction, 'content': customer_text(row.content), 'creation': row.sent_at or row.creation,
-             'status': row.status, 'message_type': row.message_type, 'author': senders.get(row.source_key),
-             'author_name': person(senders.get(row.source_key))} for row in page], len(rows) > PAGE
+             'status': row.status, 'message_type': row.message_type,
+             **senders.get(row.name, {'author': None, 'author_name': ''})} for row in page], len(rows) > PAGE
 
 
-def sent_by(keys):
-    """{source key: user} of the messages that a person sent; Administrator is Relay itself."""
-    rows = frappe.get_all('Relay Message Action', filters={'request_key': ['in', keys]}, fields=['request_key', 'owner'],
-                          limit_page_length=0) if keys else []
-    return {row.request_key: row.owner for row in rows if row.owner != 'Administrator'}
+def sent_by(names):
+    """{message: its `author` and `author_name`} of outgoing messages, named as in the chat: what a flow, a campaign or the AI
+    sent is Automation, also when it runs as a person. Administrator is Relay itself and gets no name."""
+    from relay_core.message_display import origins
+    found = {}
+    for name, origin in (origins(names) if names else {}).items():
+        user = None if origin['automatic'] or origin['user'] == 'Administrator' else origin['user']
+        found[name] = {'author': user, 'author_name': 'Automation' if origin['automatic'] else person(user)}
+    return found
 
 
 def person(user):

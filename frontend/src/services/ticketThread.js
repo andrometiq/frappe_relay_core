@@ -64,7 +64,7 @@ export function ticketConversation(messages = [], comments = [], customer = 'Con
   const { senders, hidden } = responseSenders(messages, comments)
   const entries = [
     ...messages.map(row => {
-      const incoming = row.direction === 'Incoming', sender = row.author ? { user: row.author, name: row.author_name } : senders.get(row.message)
+      const incoming = row.direction === 'Incoming', sender = row.author_name ? { user: row.author, name: row.author_name } : senders.get(row.message)
       return { key: row.message, kind: 'message', mine: !incoming, user: sender?.user || '', author: incoming ? customer : sender?.name || 'Team', failed: !incoming && row.status === 'Failed',
         text: row.content || '', cut: (row.content || '').length >= MESSAGE_LIMIT, creation: row.creation, href: '#/messages?message=' + encodeURIComponent(row.message) }
     }),

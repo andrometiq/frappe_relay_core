@@ -22,6 +22,8 @@ test('the server\'s note about a sent reply names the sender and does not show t
   assert.equal(ticketConversation([], [note]).length, 1, 'Without its message the note stays')
   assert.equal(ticketConversation([{ ...sent, status: 'Failed' }])[0].failed, true)
   assert.equal(ticketConversation([sent])[0].author, 'Team')
+  const automatic = ticketConversation([{ ...sent, author: null, author_name: 'Automation' }])[0]
+  assert.deepEqual([automatic.author, automatic.user], ['Automation', ''], 'A flow is not a person')
 })
 
 test('a change of the ticket is one plain line', () => {
