@@ -202,6 +202,8 @@ class DeliveryScopeTests(unittest.TestCase):
 class HubAwayTests(unittest.TestCase):
     """Hub gave no answer to a send, and its journal does not know the message afterwards."""
 
+    may_repeat, window = True, True
+
     def reconcile(self, payload, status='Uncertain', lookup=None):
         action = _dict(name='action', request_key='key', status=status, operation='text', owner='staff',
                        payload=json.dumps({'tool': 'whatsapp.execute', 'arguments': {'to': 'peer'}, 'content': {}, **payload}))
@@ -214,7 +216,8 @@ class HubAwayTests(unittest.TestCase):
                 patch.object(messaging, 'hub_arguments', side_effect=lambda channel, values: values), \
                 patch.object(messaging, 'action_target', return_value=(source, channel, {})), \
                 patch.object(messaging, 'admission_scope', return_value=(source, channel, {})), \
-                patch.object(messaging, 'require_reply_window'), patch.object(messaging, 'delivery_fence'), \
+                patch.object(messaging, 'require_reply_window'), patch('relay_core.service_window.status', return_value={'open': self.window}), patch.object(messaging, 'delivery_fence'), \
+                patch.object(messaging, 'internal_save'), patch.object(messaging.frappe, 'db', Mock()), patch('relay_core.campaign_polls.may_repeat', return_value=self.may_repeat), \
                 patch.object(messaging, 'finish', side_effect=lambda *args: args[-1]):
             return messaging.reconcile('action')
 
@@ -223,6 +226,19 @@ class HubAwayTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.assertEqual(self.reconcile({'flow_run': {'name': 'run'}}, status), {'messages': [{'id': 'wamid'}]})
                 self.hub.call_tool.assert_called_with('whatsapp.execute', {'to': 'peer', 'request_key': 'key'})
+
+    def test_a_poll_question_hub_never_took_goes_again_with_its_key(self):
+        for status in ('Uncertain', 'Dispatching'):
+            with self.subTest(status=status):
+                self.assertEqual(self.reconcile({'campaign_poll': 'MSG-1'}, status), {'messages': [{'id': 'wamid'}]})
+                self.hub.call_tool.assert_called_with('whatsapp.execute', {'to': 'peer', 'request_key': 'key'})
+
+    def test_a_poll_question_that_is_out_of_date_ends_unsent(self):
+        for may_repeat, window in ((False, True), (True, False)):
+            with self.subTest(may_repeat=may_repeat, window=window):
+                self.may_repeat, self.window = may_repeat, window
+                self.assertEqual(self.reconcile({'campaign_poll': 'MSG-1'})['status'], 'Rejected')
+                self.assertEqual(self.hub.call_tool.call_count, 1)  # Only the lookup.
 
     def test_staff_and_ai_messages_are_never_sent_again(self):
         for payload in ({}, {'automation_run': 'run'}):

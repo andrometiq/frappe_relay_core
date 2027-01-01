@@ -925,17 +925,22 @@ def reconcile(action):
     # Older actions were sent directly and cannot be looked up in the Hub journal.
     if not isinstance(payload.get('content'), dict):
         return {'action': doc.name, 'status': doc.status, 'message': doc.outbound_message, **({'error': action_error(doc)} if action_error(doc) else {})}
-    flow = bool(payload.get('flow_run'))
-    receipt = delivery_receipt(doc, channel, flow=flow)
-    if receipt is None and (doc.status == 'Dispatching' or flow):
-        # Only a successful empty lookup proves admission can safely resume. A flow's message also goes again after Hub
-        # was away: Hub keeps its key, so it never goes out twice; otherwise the person waits for days.
+    step = bool(payload.get('flow_run') or payload.get('campaign_poll'))
+    receipt = delivery_receipt(doc, channel, flow=step)
+    if receipt is None and (doc.status == 'Dispatching' or step):
+        # Only a successful empty lookup proves admission can safely resume. A message of a flow or a poll also goes again
+        # after Hub was away: Hub keeps its key, so it never goes out twice; otherwise the person waits for days.
         try:
             source, channel, context = admission_scope(doc)
+            if payload.get('campaign_poll'):
+                from relay_core.campaign_polls import may_repeat
+                from relay_core.service_window import status
+                if not may_repeat(source) or not status(source.relay_contact, channel.name, source.sender_endpoint)['open']:
+                    raise ValueError('The poll went on without this reply')
         except DeliverySuppressed:
             return suppress_delivery(doc)
         except (ValueError, frappe.PermissionError, frappe.DoesNotExistError):
-            if not payload.get('flow_run'): raise
+            if not step: raise
             doc.status = 'Rejected'; internal_save(doc); frappe.db.commit()
             return {'action': doc.name, 'status': doc.status, 'message': None}
         if channel.channel == 'WhatsApp' and context.get('group_id'): raise ValueError('WhatsApp group sending is unavailable in v1')

@@ -195,6 +195,25 @@ class PollSiteTests(unittest.TestCase):
         self.assertEqual((args, kwargs['message'], kwargs['user'], kwargs['enqueue_after_commit']),
                          (('relay_core.campaign_polls.send_reply',), 'MSG-1', 'manager@example.com', True))
 
+    def test_only_the_reply_to_the_last_answered_tap_may_go_out_again(self):
+        first, second = self.tap('Interested'), self.tap('Interested', name='MSG-3')
+        campaign_polls.on_message(first)
+        asked = self.state()['at']
+        self.assertTrue(campaign_polls.may_repeat(first))
+        campaign_polls.on_message(second)  # The same state, but the person is asked again by this tap.
+        self.assertEqual((campaign_polls.may_repeat(first), campaign_polls.may_repeat(second)), (False, True))
+        self.assertEqual((self.state()['at'], self.changed), (asked, ['Poll launch']))
+        campaign_polls.on_message(self.pick(f'cpoll:{ROW}:0'))
+        self.assertFalse(campaign_polls.may_repeat(second))
+        campaign_polls.on_message(self.tap('Opt out', name='MSG-4'))
+        self.assertFalse(campaign_polls.may_repeat(self.pick(f'cpoll:{ROW}:0')))
+
+    def test_a_closed_poll_repeats_nothing(self):
+        campaign_polls.on_message(self.tap('Interested'))
+        row = self.site.rows('Relay Campaign', {'name': 'Poll launch'})[0]
+        row.arguments = json.dumps(snapshot({**POLL, 'closed': 1}))
+        self.assertFalse(campaign_polls.may_repeat(self.tap('Interested')))
+
     def test_counts_per_option_waiting_and_opted_out(self):
         rows = [_dict(state='Confirmed', choice='1', count=4), _dict(state='Chosen', choice='1', count=2),
                 _dict(state='Confirmed', choice='0', count=1), _dict(state='Asked', choice='null', count=3),

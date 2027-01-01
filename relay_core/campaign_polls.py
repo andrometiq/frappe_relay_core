@@ -192,14 +192,26 @@ def on_message(doc, method=None):
     if step.step == 'out':
         from relay_core.opt_out import set_choice
         set_choice(doc.channel, doc.sender_endpoint, True)
-    if state != arguments.get('poll'):
-        arguments['poll'] = {**state, 'message': doc.name, 'at': str(doc.sent_at or doc.creation)}
+    is_new = state != arguments.get('poll')
+    if is_new or reply:  # The message of the latest reply: only that one may go out again after an outage.
+        arguments['poll'] = {**state, 'message': doc.name, **({'at': str(doc.sent_at or doc.creation)} if is_new else {})}
         frappe.db.set_value(RECIPIENT, step.recipient, 'arguments', canonical(arguments), update_modified=False)
+    if is_new:
         from relay_core.bulk_updates import changed
         changed(step.campaign)
     if reply:
         frappe.enqueue('relay_core.campaign_polls.send_reply', message=doc.name, kind=reply[0], data=reply[1],
                        user=step.user, queue='short', enqueue_after_commit=True)
+
+
+def may_repeat(message) -> bool:
+    """Whether the reply to this tap, which Hub never took, may still go out: the poll takes answers, the person did not
+    opt out, and no later tap got its own reply."""
+    step = claim(message)
+    if not step:
+        return False
+    state = json.loads(frappe.db.get_value(RECIPIENT, step.recipient, 'arguments') or '{}').get('poll') or {}
+    return state.get('message') == message.name and state.get('state') != OPTED_OUT
 
 
 def send_reply(message, kind, data, user):
