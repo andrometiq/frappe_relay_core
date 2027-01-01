@@ -465,9 +465,15 @@ def chat_history(channel):
 
 def clocks(channel):
     """The database's clock may be in another time zone than the site's: every wait keeps its length and every shown time is right."""
-    for zone in ('-11:00', '+00:00', '+13:00'):
+    frappe.db.set_single_value('System Settings', 'time_zone', 'Asia/Kolkata')  # With +00:00 the pair of the real server.
+    frappe.db.commit()
+    frappe.clear_cache()
+    assert frappe.utils.get_system_timezone() == 'Asia/Kolkata'
+    for zone in ('+00:00', '-11:00', '+13:00'):
         frappe.db.sql('SET time_zone=%s', zone)
         try:
+            ahead = (frappe.db.sql('SELECT NOW()')[0][0] - frappe.utils.now_datetime()).total_seconds() / 3600
+            assert round(ahead, 1) == {'+00:00': -5.5, '-11:00': -16.5, '+13:00': 7.5}[zone], (zone, ahead)
             quiet, lost = numbers(2)
             title = campaign(channel, flow(channel, plain()), [quiet, lost])
             now = frappe.utils.now_datetime()
@@ -500,7 +506,7 @@ def clocks(channel):
             assert reply and abs((reply - frappe.utils.now_datetime()).total_seconds()) < 60, (zone, reply)
         finally:
             frappe.db.sql('SET time_zone=SYSTEM')
-    print('PASS a database clock 16 hours behind, 5 hours behind and 7 hours ahead of the site: same waits, right times')
+    print('PASS a database clock in UTC with the site in Asia/Kolkata, and one 16 hours behind and 7 hours ahead: same waits, right times')
 
 
 def one_bad_batch(channel):
@@ -515,7 +521,14 @@ def one_bad_batch(channel):
         if broken & {run.destination for run, *_ in group}:
             raise KeyError('Synthetic bad row')
         return real(hub, doc, group)
-    with patch.object(template_sends, 'deliver_campaign', side_effect=deliver):
+    sync, lost = campaign_runs.sync, []
+
+    def follow(name):
+        if name == titles[2] and not lost:
+            lost.append(name)
+            raise KeyError('Synthetic campaign that cannot be followed')
+        return sync(name)
+    with patch.object(template_sends, 'deliver_campaign', side_effect=deliver), patch.object(campaign_runs, 'sync', side_effect=follow):
         pass_time(31)
         assert all(len(HUB.templates(number)) == 2 for number in (*good, mixed[0], mixed[2])), 'The others go out in the same minute'
         assert {run_of(titles[0], number).tries for number in bad} == {1} and outcome(titles[0], bad[0]) == ('Waiting', '')
@@ -652,6 +665,68 @@ def person_needed(channel):
     print('PASS a person without a business record gets a ticket before the promise; without a ticket there is no promise and staff are told')
 
 
+def staff_writes(channel):
+    """After a person of the team wrote, a typed text gets no wrong-answer text and does not count; taps, answers and reminders go on."""
+    from relay_core import messaging
+    nodes = plain()
+    nodes[0]['wrong'] = {'limit': 2, 'outcome': 'Unclear answer'}
+    thanks, silent, alone = people = numbers(3)
+    title = campaign(channel, flow(channel, nodes), people)
+    delivered()
+
+    def staff(number, text):
+        source = frappe.get_last_doc('Relay Message', filters={'sender_endpoint': number, 'direction': 'Incoming'}).name
+        with patch.object(messaging, 'require_reply_window'):
+            assert messaging.send_one(source, 'text', {'text': text}, 'staff-' + frappe.generate_hash(length=12))['status'] == 'Submitted'
+        frappe.db.commit()
+    for number in people:
+        write(number, 'Hello, who is this?')
+        assert HUB.texts(number) == [WRONG], HUB.texts(number)
+    for number in (thanks, silent):
+        staff(number, 'This is Ravi from accounts.')
+        for text in ('Thank you Ravi', 'I will look at it'):
+            write(number, text)
+        assert HUB.texts(number) == [WRONG, 'This is Ravi from accounts.'] and outcome(title, number) == ('Waiting', ''), HUB.texts(number)
+    write(alone, 'Hm')
+    assert outcome(title, alone) == ('Completed', 'Unclear answer'), 'Without staff the limit counts as before'
+    pass_time(31)
+    assert all(HUB.templates(number)[-1] == 'text_reminder' for number in (thanks, silent)), 'Reminders go on'
+    tap(thanks, 'No')
+    write(thanks, 'Something else')
+    assert HUB.texts(thanks)[-1] != 'This is Ravi from accounts.' and len(HUB.texts(thanks)) == 4, HUB.texts(thanks)
+    choose(thanks, 'Amount is wrong')
+    assert outcome(title, thanks) == ('Completed', 'Not confirmed')
+    pass_time(61)
+    pass_time(61)
+    assert outcome(title, silent) == ('Completed', 'Accepted by silence')
+    print('PASS a text to staff gets no wrong-answer text; taps, answers, reminders and the limit go on')
+
+
+def poll_rush(channel):
+    """Many people tap a poll button together: every reply goes out, once, also when the jobs meet in the database."""
+    from relay_core import campaign_polls
+    CONF.update({key: frappe.conf.get(key) for key in ('relay_hub_account', 'relay_hub_url', 'relay_hub_token', 'relay_callback_secret')})
+    met, rollback = [], type(frappe.local.db).rollback
+    for _ in range(4):
+        people = numbers(8)
+        for number in people:
+            write(number, 'Hi')
+        names = [frappe.db.get_value('Relay Message', {'sender_endpoint': number, 'direction': 'Incoming'}, 'name') for number in people]
+        frappe.db.commit()
+
+        def noted(*args, **kwargs):
+            met.append(1)
+            return rollback(*args, **kwargs)
+        with patch.object(type(frappe.local.db), 'rollback', noted):
+            problems = threads(*[lambda name=name: campaign_polls.send_reply(name, 'text', {'text': 'Question ' + name}, 'flow-runner@example.invalid')
+                                 for name in names])
+        frappe.db.commit()
+        assert not problems, problems
+        assert [HUB.texts(number) for number in people] == [['Question ' + name] for name in names]
+        assert all(frappe.db.count('Relay Message', {'sender_endpoint': number, 'direction': 'Outgoing', 'automatic': 1}) == 1 for number in people)
+    print(f'PASS 32 poll replies by 8 workers at once: each goes out once ({len(met)} met in the database and were repeated)')
+
+
 def sheet_names(channel):
     """The report, its search and the Excel file use the sheet's names of people and columns."""
     from io import BytesIO
@@ -758,7 +833,7 @@ if __name__ == '__main__':
             number = fixtures()
             for check in (whole_example, own_document, repeated_and_crossing, choice_to_opt_out, limits, pause_and_close, failures,
                           changed_flow, by_mcp, chat_history, own_account, clocks, one_bad_batch, real_silence, channel_off, quiet_and_pause,
-                          person_needed, sheet_names, chat_flows, races):
+                          person_needed, staff_writes, poll_rush, sheet_names, chat_flows, races):
                 if len(sys.argv) < 2 or check.__name__ in sys.argv[1:]:
                     check(number)
             print('ALL PASS')

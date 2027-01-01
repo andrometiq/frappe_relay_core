@@ -58,7 +58,7 @@ A step that waits for an answer has these settings. All are optional and off, so
 |---|---|
 | Reminders, up to 5 | Each has a waiting time (1 minute to 30 days) counted from the message before it, and a text. In a campaign flow it can be an approved template |
 | Stop waiting | After the last reminder and one more waiting time, the flow goes to a step or ends with a result, such as `Accepted by silence` |
-| Reply to an answer that does not fit | The flow keeps waiting. Nothing else answers the person meanwhile |
+| Reply to an answer that does not fit | The flow keeps waiting. Nothing else answers the person meanwhile. After a person of the team wrote in the chat, a typed text that does not fit gets no reply and is not counted as wrong; a tap or a fitting answer still counts and the reminders go on |
 | Limit wrong answers | After 1–20 wrong answers the flow goes to a step or ends with a result |
 | Result in the report | On **End the flow** and **Hand over to a person**: the word the report counts. You choose the words |
 | No reminders from / until | For the whole flow. A reminder inside these hours goes out at their end, and so does a time limit that leads to a step, also when its job runs late. A time limit that only ends the flow does not wait |

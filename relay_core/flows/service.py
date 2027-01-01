@@ -645,6 +645,16 @@ def arm(run,node,settings):
     run.status='Waiting';run.reminders=0;run.tries=0;run.waiting_since=now;run.due_at=waiting.next_due(node,settings,now,0)
 
 
+def staff_wrote(run,message):
+    """Whether a typed text may answer a person of the team, who wrote in this chat after the flow's question."""
+    from relay_core.flows.campaign_runs import as_object
+    from relay_core.message_display import origins
+    if as_object(message.get('message_data')).get('selection_id') or not run.get('waiting_since'):return False
+    rows=frappe.get_all('Relay Message',filters={'relay_contact':message.relay_contact,'channel':message.channel,'direction':'Outgoing',
+        'automatic':0,'status':['!=','Failed'],'creation':['>',run.waiting_since]},pluck='name',order_by='creation desc',limit_page_length=20)
+    return any(not origin['automatic'] for origin in origins(rows).values()) if rows else False
+
+
 def wrong_answer(run,event,nodes,values):
     """Count a wrong answer once per message. True when the step's limit sends the run to another step or to its end."""
     node=nodes[run.step];limit=node.get('wrong')
@@ -716,6 +726,8 @@ def _process(event):
         except campaign_runs.Repeated:
             finish(event);return
         except ValueError as error:
+            if staff_wrote(run,message):  # The text may be for them; the question stays open.
+                internal_save(run);finish(event);return
             if wrong_answer(run,event,nodes,values):
                 if run.status=='Running':return _steps(event,run,message,nodes,values,settings)
                 return

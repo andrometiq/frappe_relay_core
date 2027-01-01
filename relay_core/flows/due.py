@@ -45,7 +45,7 @@ def settle_all(deadline: float) -> bool:
     """True when the time ran out with runs left."""
     for name in frappe.get_all('Relay Campaign', filters={'flow_state': ['in', ['Open', 'Paused']],
                                'started_at': ['is', 'set']}, pluck='name', order_by='started_at desc', limit_page_length=50):
-        campaign_runs.sync(name)
+        follow(name)
     while time.monotonic() < deadline:
         rows = due_runs()
         if not rows:
@@ -53,6 +53,18 @@ def settle_all(deadline: float) -> bool:
         if not settle(rows):
             return False  # Hub is unreachable; the next minute tries again with the same keys.
     return True
+
+
+def follow(name: str) -> None:
+    """A campaign that cannot be followed now does not hold the others; the next minute tries it again."""
+    try:
+        campaign_runs.sync(name)
+    except frappe.QueryDeadlockError:
+        frappe.db.rollback()
+    except Exception:
+        frappe.db.rollback()
+        frappe.log_error(title='Flow campaign could not be followed')
+        frappe.db.commit()
 
 
 def due_runs() -> list:

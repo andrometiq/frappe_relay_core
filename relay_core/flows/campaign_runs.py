@@ -11,6 +11,7 @@ from relay_core.automation.provenance import context_of
 from relay_core.automation.service import check_actor, internal_save
 from relay_core.flows import waiting
 from relay_core.flows.contracts import definition
+from relay_core.inbound import retry_callback
 
 RUN, RECIPIENT = 'Relay Flow Run', 'Relay Campaign Recipient'
 PREFIX = 'RELAY-FR-'
@@ -360,6 +361,7 @@ def unanswered(nodes, values: dict) -> bool:
     return any(node['kind'] in waiting.WAITING and node['id'] in visits and node['variable'] not in values for node in nodes)
 
 
+@retry_callback
 def stop_number(channel: str, number: str) -> None:
     """End every open campaign run of a number that opted out. Queued by the opt-out message."""
     for name in frappe.get_all(RUN, filters={'destination': number, 'status': ['in', OPEN], 'campaign': ['is', 'set']}, pluck='name'):
@@ -373,6 +375,7 @@ def stop_number(channel: str, number: str) -> None:
             frappe.db.commit()
 
 
+@retry_callback
 def close_runs(campaign: str) -> None:
     """End every open run of a closed or cancelled campaign, in short transactions."""
     while True:
