@@ -138,22 +138,26 @@ def thread_unread(key):
 
 
 def unread_by_chat(keys):
-    """thread_unread of several chats in one query: {(doctype, name): {(relay_contact, channel, endpoint): (count, first, newest)}}."""
-    if not keys:
-        return {}
-    parts, values = [], {}
-    for index, key in enumerate(keys):
-        where, params = chat_condition(key)
-        for name in params:
-            where = where.replace(f'%({name})s', f'%({name}_{index})s')
-        parts.append(f'({where})')
-        values.update({f'{name}_{index}': value for name, value in params.items()})
-    # Each message's chat: its business record, else its contact, as chat_condition splits them.
-    chat = [f"IF(COALESCE(m.business_name, '')='', '{CONTACT}', m.business_doctype)",
-            "IF(COALESCE(m.business_name, '')='', m.relay_contact, m.business_name)"]
+    """thread_unread of several chats: {(doctype, name): {(relay_contact, channel, endpoint): (count, first, newest)}}.
+
+    One query for the record chats and one for the contact chats. Each reads its own index; together in one OR they read
+    the whole message table."""
     result = {}
-    for row in unread_threads(' OR '.join(parts), values, chat):
-        result.setdefault((row[0], row[1]), {})[tuple(row[2:5])] = tuple(row[5:])
+    for chats in ([key for key in keys if key[0] != CONTACT], [key for key in keys if key[0] == CONTACT]):
+        if not chats:
+            continue
+        parts, values = [], {}
+        for index, key in enumerate(chats):
+            where, params = chat_condition(key)
+            for name in params:
+                where = where.replace(f'%({name})s', f'%({name}_{index})s')
+            parts.append(f'({where})')
+            values.update({f'{name}_{index}': value for name, value in params.items()})
+        # Each message's chat: its business record, else its contact, as chat_condition splits them.
+        chat = [f"IF(COALESCE(m.business_name, '')='', '{CONTACT}', m.business_doctype)",
+                "IF(COALESCE(m.business_name, '')='', m.relay_contact, m.business_name)"]
+        for row in unread_threads(' OR '.join(parts), values, chat):
+            result.setdefault((row[0], row[1]), {})[tuple(row[2:5])] = tuple(row[5:])
     return result
 
 

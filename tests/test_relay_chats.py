@@ -107,17 +107,20 @@ class RelayChatTests(unittest.TestCase):
                              'A rebuild uses the same rule and adds each thread to its chat')
         self.assertEqual(len(shared.call_args.kwargs['key']), 2)
 
-    def test_the_unread_threads_of_many_chats_come_from_one_query(self):
-        self.fake.db.sql.return_value = [('Customer', 'C1', 'R1', 'CH-1', '911', 2, 'M-5', 'M-8'),
-                                          ('Relay Contact', 'R7', 'R7', 'CH-2', '933', 1, 'M-2', 'M-2')]
-        result = relay_chats.unread_by_chat([('Customer', 'C1'), ('Relay Contact', 'R7')])
+    def test_the_unread_threads_of_many_chats_come_from_one_query_per_kind_of_chat(self):
+        record = [('Customer', 'C1', 'R1', 'CH-1', '911', 2, 'M-5', 'M-8')]
+        contact = [('Relay Contact', 'R7', 'R7', 'CH-2', '933', 1, 'M-2', 'M-2')]
+        self.fake.db.sql.side_effect = [record, contact]
+        result = relay_chats.unread_by_chat([('Customer', 'C1'), ('Relay Contact', 'R7'), ('Customer', 'C2')])
         self.assertEqual(result, {('Customer', 'C1'): {('R1', 'CH-1', '911'): (2, 'M-5', 'M-8')},
                                   ('Relay Contact', 'R7'): {('R7', 'CH-2', '933'): (1, 'M-2', 'M-2')}})
-        self.assertEqual(self.fake.db.sql.call_count, 1)
-        statement, values = self.fake.db.sql.call_args.args
-        self.assertEqual(values, {'doctype_0': 'Customer', 'name_0': 'C1', 'contact_1': 'R7'})
-        self.assertIn('(m.business_doctype=%(doctype_0)s AND m.business_name=%(name_0)s) OR (m.relay_contact=%(contact_1)s', statement)
-        self.assertIn("IF(COALESCE(m.business_name, '')='', 'Relay Contact', m.business_doctype)", statement)
+        (records, record_values), (contacts, contact_values) = [call.args for call in self.fake.db.sql.call_args_list]
+        self.assertEqual(record_values, {'doctype_0': 'Customer', 'name_0': 'C1', 'doctype_1': 'Customer', 'name_1': 'C2'})
+        self.assertEqual(contact_values, {'contact_0': 'R7'})
+        self.assertIn('(m.business_doctype=%(doctype_0)s AND m.business_name=%(name_0)s) OR (m.business_doctype=%(doctype_1)s', records)
+        self.assertNotIn('%(contact', records, 'Records and contacts in one OR would read the whole table')
+        self.assertIn("IF(COALESCE(m.business_name, '')='', 'Relay Contact', m.business_doctype)", records)
+        self.assertIn('(m.relay_contact=%(contact_0)s', contacts)
         self.fake.db.sql.reset_mock()
         self.assertEqual(relay_chats.unread_by_chat([]), {})
         self.fake.db.sql.assert_not_called()
