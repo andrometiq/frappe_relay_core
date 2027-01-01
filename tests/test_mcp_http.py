@@ -103,6 +103,27 @@ class MCPHTTPTests(MCPSite):
         self.assertEqual(self.post(body, dict(token, Origin='https://browser.test')).status_code, 403)
         self.assertEqual(self.post(body, token).json()['result'], {})
 
+    def oauth_header(self, actor, seconds=3600):
+        import frappe
+        client = frappe.get_doc({'doctype': 'OAuth Client', 'app_name': 'MCP test', 'scopes': 'all', 'user': actor,
+                                 'redirect_uris': 'https://client.test/callback',
+                                 'default_redirect_uri': 'https://client.test/callback'}).insert(ignore_permissions=True)
+        token = secrets.token_hex(16)
+        frappe.get_doc({'doctype': 'OAuth Bearer Token', 'access_token': token, 'client': client.name, 'user': actor,
+                        'scopes': 'all', 'status': 'Active', 'expires_in': seconds,
+                        'expiration_time': frappe.utils.add_to_date(None, seconds=seconds)}).insert(ignore_permissions=True)
+        frappe.db.commit()
+        return {'Authorization': 'Bearer ' + token}
+
+    def test_oauth_sign_in_has_the_rights_of_its_user(self):
+        body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
+        signed_in = self.oauth_header(self.operator)
+        self.assertEqual(self.post(body, signed_in).json(), self.post(body, {'Authorization': self.tokens[self.operator]}).json())
+        self.assertEqual(self.post(body, dict(signed_in, Origin='https://browser.test')).status_code, 403)
+        self.assertEqual(self.post(body, self.oauth_header(self.outsider)).status_code, 403)
+        self.assertEqual(self.post(body, self.oauth_header(self.operator, seconds=-60)).status_code, 401)
+        self.assertEqual(self.post(body, {'Authorization': 'Bearer unknown'}).status_code, 401)
+
     def test_user_without_relay_role_is_refused(self):
         response = self.post({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, {'Authorization': self.tokens[self.outsider]})
         self.assertEqual(response.status_code, 403)

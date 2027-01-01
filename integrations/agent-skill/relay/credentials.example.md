@@ -9,7 +9,7 @@ Copy this file, fill in the placeholders and keep the copy private. Never commit
 | Protocol | JSON-RPC 2.0 over HTTP POST (MCP Streamable HTTP) |
 | Auth header | `Authorization: token <api_key>:<api_secret>` |
 
-The endpoint refuses browser requests and cookie logins. Use the token header only.
+The endpoint refuses browser requests and cookie logins. Use the token header, or let a client that supports OAuth sign in, such as a connector in the Claude app.
 
 ## 1. Make the API key (Relay admin)
 
