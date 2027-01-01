@@ -4,6 +4,7 @@ Set SITES_PATH and RELAY_MCP_TEST_SITE. The Hub is simulated (mcp_world), nothin
 import json
 import os
 import re
+import secrets
 import sys
 from pathlib import Path
 
@@ -130,6 +131,48 @@ def guess(schema, message):
     return {name: value(name, schema['properties'][name]) for name in schema.get('required', ())}
 
 
+def sign_in(mcp, address, scope=None):
+    """The whole OAuth way of an AI connector: register, ask the signed-in user, trade the code; returns the access token."""
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+
+    from frappe.utils.password import update_password
+    user, password = world.user('agent'), frappe.generate_hash(length=20)
+    update_password(user, password)
+    frappe.db.commit()
+    browser, base = Client(mcp.application), {'base_url': 'http://' + SITE}
+    method = '/api/method/frappe.integrations.oauth2.'
+    client = browser.post(method + 'register_client', json={'client_name': 'Connector', 'redirect_uris': [address],
+                          'token_endpoint_auth_method': 'none', **({'scope': scope} if scope else {})}, **base).json
+    browser.post('/api/method/login', data={'usr': user, 'pwd': password}, **base)
+    verifier = secrets.token_urlsafe(48)
+    ask = {'client_id': client['client_id'], 'redirect_uri': address, 'response_type': 'code', 'state': 'state-1',
+           'scope': client['scope'], 'resource': 'http://' + SITE, 'code_challenge_method': 'S256',
+           'code_challenge': base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()}
+    page = browser.get(method + 'authorize', query_string=ask, **base)
+    csrf = re.search(r'csrf_token["\' ]*[:=]\s*["\']([0-9a-f]{20,})', page.text)
+    approved = browser.post(method + 'approve', query_string=ask, headers={'X-Frappe-CSRF-Token': csrf[1]} if csrf else {}, **base)
+    code = parse_qs(urlsplit(approved.headers['Location']).query)['code'][0]
+    return Client(mcp.application).post(method + 'get_token', data={'grant_type': 'authorization_code', 'code': code, 'redirect_uri': address,
+                                        'client_id': client['client_id'], 'code_verifier': verifier}, **base).json['access_token']
+
+
+def sign_ins(mcp) -> list[str]:
+    failures = []
+    frappe.db.set_single_value('OAuth Settings', {'enable_dynamic_client_registration': 1, 'show_protected_resource_metadata': 1,
+                                                  'show_auth_server_metadata': 1})
+    for address, status in (('https://claude.ai/api/mcp/auth_callback', 200), ('https://chatgpt.com/connector/oauth/AbC-1', 200),
+                            ('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1', 200),
+                            ('https://client.test/callback', 401), ('http://localhost:3118/callback', 401)):
+        token = sign_in(mcp, address)
+        answer = mcp.post('agent', 'tools/list', Authorization='Bearer ' + token)
+        if answer.status_code != status or (status == 401 and 'resource_metadata=' not in answer.headers.get('WWW-Authenticate', '')) or (
+                status == 200 and {tool['name'] for tool in answer.json['result']['tools']} != mcp.tools('agent')):
+            failures.append(f'sign-in of {address}: {answer.status_code} {answer.text[:200]}')
+    return failures
+
+
 def behaviour(mcp, chats, channels) -> list[str]:
     """What only the real site shows; returns the failures."""
     chat, whatsapp, failures = chats['Asha Raman'], channels['WhatsApp'], []
@@ -209,7 +252,7 @@ def main():
             table.setdefault(name, {})[role] = ('no' if failed else 'ok', answer, given is not None, name in shown)
             if failed and (registry.GENERIC_ERROR in answer or answer.startswith('500')):
                 crashes.append((role, name, answer))
-    problems = [f'{name} crashed for {role}: {answer}' for role, name, answer in crashes] + behaviour(mcp, chats, channels)
+    problems = [f'{name} crashed for {role}: {answer}' for role, name, answer in crashes] + behaviour(mcp, chats, channels) + sign_ins(mcp)
     for name, row in table.items():
         given = row['manager'][2]
         if name.startswith('chat_send') and row['manager'][0] == 'ok' and row['manager'][1]['status'] != 'Submitted':

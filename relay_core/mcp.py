@@ -7,6 +7,7 @@ import json
 
 import frappe
 
+from relay_core.mcp_sign_in import is_mcp_token
 from relay_core.mcp_tools import guide, registry
 from relay_core.permissions import require_access
 
@@ -158,9 +159,12 @@ def endpoint(**kwargs):
     if frappe.request.method == 'GET':
         return respond('This MCP server has no event stream', 405)
     # Frappe validates this token before dispatch; reject cookie-only browser use.
-    scheme = (frappe.get_request_header('Authorization') or '').partition(' ')[0].lower()
+    scheme, _, token = (frappe.get_request_header('Authorization') or '').partition(' ')
+    scheme = scheme.lower()
     if frappe.session.user == 'Guest' or scheme not in AUTH_SCHEMES:
         return respond('API key or OAuth sign-in required', 401)
+    if scheme == 'bearer' and not is_mcp_token(token):
+        return respond('This sign-in was made for another application. Connect an AI client to this address, or use an API key', 401)
     if frappe.get_request_header('Origin'):
         return respond('Browser access is not permitted', 403)
     require_access()

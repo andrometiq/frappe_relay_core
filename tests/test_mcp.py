@@ -18,6 +18,7 @@ def setUpModule():
 
 class EndpointTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(mcp, 'is_mcp_token', side_effect=lambda token: token == 'access-token'))
         self.headers = {'Authorization': 'token key:secret'}
         self.body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}
         self.fake = types.SimpleNamespace(session=types.SimpleNamespace(user='agent@x.test'), get_request_header=self.headers.get,
@@ -54,7 +55,7 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(self.call()[0], 413, length)
 
     def test_api_key_and_oauth_logins_only(self):
-        for header, status in (('token key:secret', 200), ('Bearer access-token', 200), ('bearer access-token', 200),
+        for header, status in (('token key:secret', 200), ('Bearer access-token', 200), ('bearer access-token', 200), ('Bearer of-another-client', 401), ('Bearer', 401),
                                ('Basic a2V5OnNlY3JldA==', 401), ('Bearerx access-token', 401), ('', 401)):
             self.headers['Authorization'] = header
             self.assertEqual(self.call()[0], status, header)
