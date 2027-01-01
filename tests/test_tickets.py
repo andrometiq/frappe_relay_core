@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import Mock, call, patch
 
+import relay_core.inbound  # noqa: F401
 import relay_core.ticket_chat  # noqa: F401  Loads with the real frappe, before the tests replace it.
 import relay_core.ticket_refs  # noqa: F401
 
@@ -721,7 +722,7 @@ class StandaloneTicketTests(unittest.TestCase):
             doc['save'] = lambda: (self.module.validate_ticket(doc), stored.update(assigned_to=doc.assigned_to))
             return doc
         self.f.get_doc.side_effect = get_doc
-        self.module.read = lambda name: Record(stored)
+        self.module.read, self.module.can_take = lambda name: Record(stored), self.can_take
 
         def require_access(*args, manage=False, **kwargs):
             if manage and not self.manager: raise PermissionError('Only communication managers')
@@ -741,6 +742,24 @@ class StandaloneTicketTests(unittest.TestCase):
             with self.subTest(user=user), self.assertRaisesRegex(ValueError, 'Bala Kumaran already has this ticket'):
                 self.module.take('TKT-00005')
         self.assertEqual(stored['assigned_to'], 'bala@example.invalid')
+
+    def test_a_ticket_that_changed_since_the_request_began_is_read_again(self):
+        """MariaDB refuses the row lock of the second person (1020) instead of showing the new owner."""
+        stored = self.saved_ticket()
+        self.f.db.rollback = Mock()
+        self.f.QueryDeadlockError = type('QueryDeadlockError', (Exception,), {})
+        self.f.session.user, read, conflicts = 'asha@example.invalid', self.f.get_doc.side_effect, []
+
+        def conflict_once(*args, **kwargs):
+            if not conflicts:
+                conflicts.append(1)
+                stored['assigned_to'] = 'bala@example.invalid'
+                raise self.f.QueryDeadlockError(1020, 'Record has changed since last read')
+            return read(*args, **kwargs)
+        self.f.get_doc.side_effect = conflict_once
+        with patch('relay_core.inbound.frappe', self.f), self.assertRaisesRegex(ValueError, 'Bala Kumaran already has this ticket'):
+            self.module.take('TKT-00005')
+        self.f.db.rollback.assert_called_once_with()
 
     def test_only_a_manager_moves_a_ticket_and_the_setting_keeps_taking_for_managers(self):
         stored = self.saved_ticket(owner='bala@example.invalid')

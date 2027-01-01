@@ -6,6 +6,8 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+import relay_core.inbound  # noqa: F401  Loads with the real frappe, before the tests replace it.
+
 
 class TicketTagTests(unittest.TestCase):
     def setUp(self):

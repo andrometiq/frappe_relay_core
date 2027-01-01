@@ -8,6 +8,7 @@ import frappe
 from relay_core import ai_features, ticket_chat, ticket_refs, ticket_settings
 from relay_core.permissions import require_access, readable_contact
 from relay_core.api import page_size, validate_reference
+from relay_core.inbound import retry_callback
 
 _episode_transition = ContextVar('relay_episode_transition', default=None)
 LIST_FIELDS = ['name', 'subject', 'ticket_status', 'ticket_type', 'assigned_to', 'owner', 'creation', 'modified',
@@ -52,6 +53,7 @@ def hold_episode(name, *, claim=False):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def claim(name):
     validate_reference(name, 'TKT')
     doc = hold_episode(name, claim=True)
@@ -60,6 +62,7 @@ def claim(name):
 
 @frappe.whitelist(methods=['POST'])
 @ai_features.required
+@retry_callback
 def resume_ai(name):
     require_access()
     validate_reference(name, 'TKT')
@@ -78,6 +81,7 @@ def resume_ai(name):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def close_and_release(name):
     """Move the ticket to the first Closed status; an active AI episode is released too."""
     require_access()
@@ -656,6 +660,7 @@ def insert_ticket(values):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def update_status(name, status):
     require_access()
     validate_reference(name, 'TKT')
@@ -666,6 +671,7 @@ def update_status(name, status):
     return {'name': doc.name, 'ticket_status': doc.ticket_status}
 
 
+@retry_callback
 def update_type(name, ticket_type):
     require_access()
     validate_reference(name, 'TKT')
@@ -942,6 +948,7 @@ def _linked_page(linked, after, limit):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def assign(name, user=''):
     from relay_core.permissions import can_manage
     if user and user == frappe.session.user and not can_manage():
@@ -956,8 +963,10 @@ def assign(name, user=''):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def take(name):
-    """Make the user the owner of a ticket that has none. The row lock lets one of two people win; the other reads who did."""
+    """Make the user the owner of a ticket that has none. The row lock lets one of two people win; the other
+    starts again with the current ticket and reads who did."""
     require_access()
     validate_reference(name, 'TKT')
     doc = frappe.get_doc('Relay Ticket', name, for_update=True)
@@ -966,6 +975,8 @@ def take(name):
     if doc.assigned_to and doc.assigned_to != user:
         frappe.throw(f'{frappe.utils.get_fullname(doc.assigned_to)} already has this ticket. Only a manager can move it.')
     if not doc.assigned_to:
+        if not can_take(doc):
+            frappe.throw('Only a manager can give this ticket an owner', frappe.PermissionError)
         doc.assigned_to = user
         doc.save()
     return read(name)

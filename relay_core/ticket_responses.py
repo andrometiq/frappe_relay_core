@@ -3,6 +3,7 @@ import hashlib
 import frappe
 from relay_core import messaging, service_window
 from relay_core.api import validate_reference
+from relay_core.inbound import retry_callback
 from relay_core.permissions import require_access
 
 KINDS = ('text', 'template')
@@ -103,6 +104,7 @@ def send_template(source, channel, data, request_key):
                                    source.get('business_doctype'), source.get('business_name'))
 
 
+@retry_callback  # The message is sent and committed; only this note starts again.
 def record(name, message, label):
     """Link the sent message to the ticket as its other messages are linked, and add a ticket comment once.
 
