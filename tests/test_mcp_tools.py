@@ -338,6 +338,8 @@ class WrappedCallTests(unittest.TestCase):
         target.assert_called_once_with('TKT-00001', 'Same as TKT-00042', mentions=['b@example.test'])
         with self.assertRaises(registry.ToolError):
             registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='close', mentions=['b@example.test'])
+        _, (target,) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'take'}, [('relay_core.tickets', 'take', {})])
+        target.assert_called_once_with('TKT-00001')
         _, (_, target) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'reopen'},
                                   [('relay_core.ticket_settings', 'status_of', 'Open'), ('relay_core.tickets', 'update_status', {})])
         target.assert_called_once_with('TKT-00001', 'Open')
