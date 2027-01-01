@@ -8,8 +8,9 @@ STEPS_GUIDE = Path(__file__).parents[1] / 'flows' / 'steps_guide.md'
 STEPS = {'type': 'array', 'items': {'type': 'object'}, 'minItems': 1, 'maxItems': 100,
          'description': 'The steps in order; flows_guide explains every kind.'}
 SETTINGS = {'type': 'object', 'description': 'Optional {quiet_from: "21:00", quiet_to: "08:00", late_text: "reply to an answer '
-                                             'after the end"}. Leave it out for none.'}
-VALUES = {'type': 'object', 'description': 'The flow: {title, channel, execution_user, nodes: [steps], settings?, and for a flow '
+                                             'after the end", colors: {"Confirmed": "green"}}. Leave it out for none.'}
+VALUES = {'type': 'object', 'description': 'The flow: {title, channel, nodes: [steps], settings?, execution_user? (who it runs as; without it you, '
+                                           'the signed-in user), and for a flow '
                                            'that starts from a chat command "/orders", keywords or template_button}. A flow for a campaign has none of these '
                                            'three; its first step has kind template. flows_guide explains the steps and has a full '
                                            'example. When you change a flow, send only the fields that change.'}
@@ -33,21 +34,28 @@ def flows_guide(example=None):
 
 
 @tool('flows_try', READ, obj({'name': NAME_FIELD, 'nodes': STEPS, 'settings': SETTINGS, 'moves': MOVES,
-                              'row': {'type': 'object', 'description': 'Optional values of a campaign row, such as {"body_1": "Asha Traders"}.'}}), {
+                              'row': {'type': 'object', 'description': 'Optional values of a campaign row, such as {"body_1": "Asha Traders"}.'},
+                              'channel': {'type': 'string', 'maxLength': 140, 'description': 'With nodes: the channel whose templates the flow '
+                                          'sends, so that their texts are shown. A saved flow has its own.'},
+                              'template': obj({'name': NAME_FIELD, 'language': NAME_FIELD}, ('name', 'language'))}), {
     'summary': 'Play a flow with a made-up customer. Nothing is sent, saved or called.',
     'use_when': 'you want to see every message, reminder and result before publishing; try each button, silence and a wrong answer.',
-    'avoid_when': 'you only want the rules checked; use flows_validate.',
+    'avoid_when': 'you only want the rules checked; use flows_validate. Pass template, the campaign template you plan to send, to see its text '
+                  'as the first message.',
     'returns': '{lines: [{from: flow|person|time|note, text, after: seconds from the start, buttons?, template?, reminder?}], status, '
-               'outcome, step, next_in: seconds until the next reminder or limit, answers}.',
+               'outcome, step, next_in: seconds until the next reminder or limit, answers, times: for each waiting step when each reminder goes out '
+               'and when it ends, counted from sending or from its question}.',
     'errors': 'the step that does not fit, in plain words; "Pass the name of a saved flow or its nodes".'})
-def flows_try(name=None, nodes=None, settings=None, moves=(), row=None):
+def flows_try(name=None, nodes=None, settings=None, moves=(), row=None, channel=None, template=None):
     from relay_core.flows import service, trial
     if not name and not nodes:
         raise ToolError('Pass the name of a saved flow or its nodes')
-    if name and (nodes is None or settings is None):
+    if name and (nodes is None or settings is None or channel is None):
         saved = service.read(name)
         nodes, settings = nodes or saved['nodes'], saved['settings'] if settings is None else settings
-    return trial.run(nodes, settings=settings, moves=list(moves), row=row)
+        channel = channel or saved.get('channel')
+    return trial.run(nodes, settings=settings, moves=list(moves), row=row,
+                     **({'texts': trial.known_texts(channel, nodes, template)} if channel else {}))
 
 
 @tool('flows_list', READ, obj({'query': {'type': 'string', 'maxLength': 140}, 'after': CURSOR, 'limit': PAGE_LIMIT}), {
@@ -88,7 +96,9 @@ def flows_runs(flow, after=None):
     'summary': 'Check a flow draft without saving it.',
     'use_when': 'before flows_save.',
     'avoid_when': 'the draft is already saved and unchanged.',
-    'returns': '{valid, problems: what would stop it from being published, such as a text that reaches a person who never wrote}.',
+    'returns': '{valid, execution_user: who the flow runs as, problems: what would stop it from being published, such as a text that reaches a '
+               'person who never wrote, times: [{step, counted_from: sending|this question, reminders: [{after: "2 hours", seconds}], end}]}. '
+               'Show the user these times, not the ones in the steps.',
     'errors': '"Invalid flow fields"; the step that does not fit, in plain words.'})
 def flows_validate(values, name=None):
     from relay_core.flows import service

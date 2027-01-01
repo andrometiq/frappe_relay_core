@@ -56,7 +56,9 @@ def campaigns_read(name, after=None, status=None):
                                                   'field: column}, fixed: {field: value}}, such as {"phone": "Mobile", '
                                                   '"fields": {"body:1": "Shop"}, "fixed": {"body:2": "31 December"}}. Without it the phone column is found '
                                                   'by name (phone, mobile, whatsapp, number) and template values by column name '
-                                                  'or left to right.'}, 'reply_window_hours': {'type': 'integer', 'minimum': 1, 'maximum': 720},
+                                                  'or left to right.'}, 'reply_window_hours': {'type': 'integer', 'minimum': 1, 'maximum': 720, 'description':
+                                                  'How long after the start a message counts as a reply in the campaign counts, 72 without it. It does not end a '
+                                                  'flow: with a flow it grows by itself to the longest time the flow waits.'},
                                       'flow': FLOW, 'buttons': BUTTONS},
                                      ('title', 'channel', 'rows')), {
     'summary': 'Create a Draft campaign from up to 5000 rows with an approved template (or a text/media message). It never sends. '
@@ -95,18 +97,19 @@ def campaigns_set_flow(name, flow, buttons):
                                       'variable': {'type': 'string', 'maxLength': 40, 'description': 'The question an answer belongs to; '
                                                    'use it together with answer.'},
                                       'answer': {'type': 'string', 'maxLength': 1000, 'description': 'Only people who gave this answer to the question.'},
-                                      'query': {'type': 'string', 'maxLength': 140, 'description': 'Part of a name or number.'}}, ('name',)), {
+                                      'query': {'type': 'string', 'maxLength': 140, 'description': 'Part of a name or number.'},
+                                      'late': {'type': 'boolean', 'description': 'true: only people who answered after the end, differently from their result.'}}, ('name',)), {
     'summary': 'Read who answered what in a message flow campaign: a page of 50 people with result, answers and times, and the reason.',
-    'use_when': 'the user asks who confirmed, who said no and why, or who stayed silent.',
+    'use_when': 'the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).',
     'avoid_when': 'you only need the numbers; campaigns_read gives the count per result and per answer in flow.',
     'returns': '{name, questions: [{variable, label}], items: [{person, destination, outcome, answers: {variable: {text, at}}, '
                'reminders, ended_at, late_answer}], next}. Call again with after = next until it is null.',
     'errors': '"Not found"; "This campaign has no message flow".'})
-def campaigns_answers(name, outcome=None, variable=None, answer=None, query='', after=0):
+def campaigns_answers(name, outcome=None, variable=None, answer=None, query='', after=0, late=False):
     from relay_core.campaign_flow_report import report
     if bool(variable) != bool(answer):
         raise ToolError('Pass variable and answer together: the question and the answer given to it')
-    return report(name, outcome=outcome, variable=variable, answer=answer, query=query, after=after)
+    return report(name, outcome=outcome, variable=variable, answer=answer, query=query, after=after, late=late)
 
 
 @tool('campaigns_flow_control', SEND, obj({'name': NAME_FIELD, 'action': {'type': 'string', 'enum': list(FLOW_ACTIONS)}, 'confirm': CONFIRM},

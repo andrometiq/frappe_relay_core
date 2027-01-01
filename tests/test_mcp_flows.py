@@ -2,6 +2,7 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -51,10 +52,11 @@ class TextTests(unittest.TestCase):
 
 class GuideTests(unittest.TestCase):
     def test_the_guide_explains_every_kind_and_setting(self):
-        with patch('relay_core.flows.examples.require'):
+        with patch('relay_core.flows.examples.require'), patch('frappe.session', SimpleNamespace(user='office@example.invalid')):
             result = tool('flows_guide').handler(example='balance_confirmation')
-        for word in (*KINDS, 'reminders', 'timeout', 'wrong', 'error_text', 'outcome', 'quiet_from', 'late_text', 'request_key'):
+        for word in (*KINDS, 'reminders', 'timeout', 'wrong', 'error_text', 'outcome', 'quiet_from', 'late_text', 'colors', 'request_key', 'execution_user', '2, 3 and 19'):
             self.assertIn(f'{word}', result['guide'])
+        self.assertEqual(result['example']['execution_user'], 'office@example.invalid')
         self.assertEqual(result['example']['nodes'], EXAMPLES['balance_confirmation']['nodes'])
         self.assertEqual([row['name'] for row in result['examples']], list(EXAMPLES))
 
