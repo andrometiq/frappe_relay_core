@@ -8,6 +8,8 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import Mock, call, patch
 
+import relay_core.ticket_chat  # noqa: F401  Loads with the real frappe, before the tests replace it.
+import relay_core.ticket_refs  # noqa: F401
 
 class TicketTests(unittest.TestCase):
     def setUp(self):
@@ -35,6 +37,8 @@ class TicketTests(unittest.TestCase):
         self.contact_titles, self.module.contact_titles = self.module.contact_titles, Mock()
         self.group_tickets = self.module.group_tickets
         self.module.ticket_settings = Mock()
+        self.module.ticket_chat = Mock()
+        self.module.ticket_chat.open_chats.return_value = {}
         self.module.ticket_settings.is_closed.side_effect = lambda doc: doc.get('ticket_status') == 'Closed'
         self.module.ticket_settings.status_of.side_effect = lambda status_type: status_type
         self.message = types.SimpleNamespace(name='RELAY-MSG-0000000001',relay_contact='RELAY-CON-0000000001',channel='RELAY-CH-0000000001',check_permission=Mock(), apply_fieldlevel_read_permissions=Mock())
@@ -365,6 +369,23 @@ class TicketTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.module.directory(**bad)
 
+    def test_needed_replies_page_in_waiting_order_and_waiting_tickets_by_age(self):
+        names = ['TKT-00005', 'TKT-00002', 'TKT-00009']
+        self.module.ticket_chat.by_reply.return_value = names
+        rows = lambda doctype, pluck=None, **kwargs: names[::-1] if pluck else [Record(name=name) for name in sorted(names)
+                                                                                if name in kwargs['filters']['name'][1]]
+        self.f.get_list = Mock(side_effect=rows)
+        page = self.module.directory(reply='needed', limit=2)
+        self.assertEqual([row.name for row in page['items']], names[:2])
+        self.assertEqual(page['next'], {'after': 'TKT-00002'})
+        self.assertEqual(listed(self.f.get_list.call_args_list[0])['name'], ['in', sorted(names)])
+        page = self.module.directory(reply='needed', limit=2, after='TKT-00002')
+        self.assertEqual(([row.name for row in page['items']], page['next']), (['TKT-00009'], None))
+        self.f.get_list = Mock(return_value=[])
+        self.module.directory(reply='waiting')
+        self.assertEqual(self.f.get_list.call_args.kwargs['order_by'], 'creation desc')
+        self.module.ticket_chat.add_reply_state.assert_called_with([])
+
     def test_staff_lists_hide_episodes_ai_still_owns(self):
         owned = self.module.STAFF_TICKETS
         self.assertEqual(self.module.staff_filters({}), [owned])
@@ -418,9 +439,11 @@ class TicketTests(unittest.TestCase):
         oldest = [Record(name='TKT-00001', subject='Old', creation='2026-10-01')]
         self.f.get_list = Mock(side_effect=[groups, [Record(tickets=5)], recent, oldest, [Record(tickets=1)]])
         self.module.mentioned_tickets = Mock(return_value=['TKT-00009'])
+        self.module.ticket_chat.open_chats.return_value = {'TKT-00001': '2026-10-01', 'TKT-00002': None, 'TKT-00003': None}
         result = self.module.dashboard()
         self.module.require_access.assert_called_once_with()
-        self.assertEqual(result['totals'], {'open': 9, 'assigned': 6, 'unassigned': 3, 'resolved_today': 5, 'mentioned': 1})
+        self.assertEqual(result['totals'], {'open': 9, 'assigned': 6, 'unassigned': 3, 'resolved_today': 5, 'mentioned': 1,
+                                            'needs_reply': 1, 'waiting': 2})
         self.assertEqual(result['oldest_open'].name, 'TKT-00001')
         self.assertEqual(result['recent'], recent)
         self.assertEqual(result['assignees'], [{'assigned_to': 'a@example.invalid', 'tickets': 6}, {'assigned_to': '', 'tickets': 3}])

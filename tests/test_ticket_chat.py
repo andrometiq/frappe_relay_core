@@ -1,0 +1,223 @@
+"""The chat behind a ticket: who waits for an answer, reopening and the change log. The queries run on SQLite."""
+from contextlib import contextmanager
+import json
+import re
+import sqlite3
+import types
+import unittest
+from datetime import datetime
+from unittest.mock import Mock, patch
+
+from relay_core import ticket_chat, ticket_settings
+
+SCHEMA = """
+CREATE TABLE `tabRelay Ticket` (name, ticket_status, business_name, modified);
+CREATE TABLE `tabRelay Ticket Message` (parent, parenttype, idx, message);
+CREATE TABLE `tabRelay Message` (name, relay_contact, channel, direction, message_type, status, provider_id, sent_at, creation);
+CREATE TABLE `tabRelay Campaign Recipient` (provider_id);
+"""
+
+
+class Row(dict):
+    __getattr__ = dict.get
+
+    def __setattr__(self, key, value):
+        self[key] = value
+
+
+class Site:
+    """Frappe's database calls over SQLite, and the document calls as mocks."""
+    PermissionError = PermissionError
+
+    class QueryDeadlockError(Exception):
+        pass
+
+    def __init__(self):
+        self.data = sqlite3.connect(':memory:')
+        self.data.row_factory = sqlite3.Row
+        self.data.executescript(SCHEMA)
+        self.conf = types.SimpleNamespace(db_type='postgres')
+        self.session = types.SimpleNamespace(user='hub@example.invalid')
+        self.users = []
+        self.db = types.SimpleNamespace(sql=self.sql, savepoint=Mock(), rollback=Mock(), get_value=Mock())
+        self.utils = types.SimpleNamespace(get_datetime=lambda value: datetime.fromisoformat(str(value)), now_datetime=lambda: datetime(2027, 1, 10, 12),
+                                           add_days=lambda date, days: date.replace(day=date.day + days), get_fullname=lambda user: user.split('@')[0].title())
+        self.parse_json, self.log_error, self.get_traceback = json.loads, Mock(), Mock(return_value='')
+        self.get_all, self.get_doc = Mock(return_value=[]), Mock()
+
+    def throw(self, message, exception=ValueError):
+        raise exception(message)
+
+    def set_user(self, user):
+        self.session.user = user
+        self.users.append(user)
+
+    def sql(self, query, values, as_dict=True):
+        for key, value in values.items():
+            if isinstance(value, tuple):
+                query = query.replace(f'%({key})s', '(' + ','.join(repr(item) for item in value) + ')')
+        values = {key: str(value) for key, value in values.items() if not isinstance(value, tuple)}
+        return [Row(row) for row in self.data.execute(re.sub(r'%\((\w+)\)s', r':\1', query), values)]
+
+    def ticket(self, name, *, chat='C1', status='Open', business='', channel='WA', modified='2027-01-10 09:00:00', at='2027-01-10 08:00:00'):
+        first = self.message(chat, 'Incoming', at, channel=channel)
+        self.data.execute('INSERT INTO `tabRelay Ticket` VALUES (?,?,?,?)', (name, status, business, modified))
+        self.data.execute("INSERT INTO `tabRelay Ticket Message` VALUES (?, 'Relay Ticket', 1, ?)", (name, first))
+
+    def message(self, chat, direction, at, *, channel='WA', kind='text', status='Delivered', provider_id=''):
+        name = f"M-{self.data.execute('SELECT COUNT(*) FROM `tabRelay Message`').fetchone()[0]:04}"
+        self.data.execute('INSERT INTO `tabRelay Message` VALUES (?,?,?,?,?,?,?,?,?)', (name, chat, channel, direction, kind, status, provider_id, None, at))
+        return name
+
+
+@contextmanager
+def site():
+    fake = Site()
+    with patch.object(ticket_chat, 'frappe', fake), patch('relay_core.timeline.frappe', fake), \
+            patch('relay_core.ticket_dashboard.permitted_tickets', return_value="SELECT name FROM `tabRelay Ticket` WHERE name<>'HIDDEN'"), \
+            patch('relay_core.tickets._status_names', side_effect=lambda state: {'Open': ['Open', 'Started'], 'Closed': ['Done']}[state]), \
+            patch.object(ticket_settings, 'is_closed', side_effect=lambda row: row.ticket_status == 'Done'), \
+            patch.object(ticket_settings, 'status_of', side_effect=lambda state: state), \
+            patch.object(ticket_settings, 'reopen_days', return_value=3):
+        yield fake
+
+
+class WaitingTests(unittest.TestCase):
+    def test_a_ticket_waits_since_the_first_message_after_the_last_answer(self):
+        with site() as s:
+            s.ticket('T1')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 08:00:00'})
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None})
+            s.message('C1', 'Incoming', '2027-01-10 09:00:00')
+            s.message('C1', 'Incoming', '2027-01-10 09:10:00')
+            self.assertEqual(ticket_chat.open_chats(['T1']), {'T1': '2027-01-10 09:00:00'})
+
+    def test_a_failed_send_or_a_campaign_is_no_answer_and_a_reaction_asks_for_none(self):
+        with site() as s:
+            s.ticket('T1')
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00', status='Failed')
+            s.message('C1', 'Outgoing', '2027-01-10 08:40:00', provider_id='camp-1')
+            s.data.execute("INSERT INTO `tabRelay Campaign Recipient` VALUES ('camp-1')")
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 08:00:00'})
+            s.message('C1', 'Outgoing', '2027-01-10 08:50:00')
+            s.message('C1', 'Incoming', '2027-01-10 09:00:00', kind='reaction')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None})
+
+    def test_other_chats_channels_closed_and_unreadable_tickets_do_not_count(self):
+        with site() as s:
+            s.ticket('T1')
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00')
+            s.message('C2', 'Incoming', '2027-01-10 09:00:00')
+            s.message('C1', 'Incoming', '2027-01-10 09:00:00', channel='TG')
+            s.ticket('T2', chat='C3', status='Done')
+            s.ticket('HIDDEN', chat='C4')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None})
+            self.assertEqual(ticket_chat.open_chats([]), {})
+
+    def test_needed_lists_the_longest_waiting_first_and_waiting_the_answered(self):
+        with site() as s:
+            s.ticket('T1', chat='C1', at='2027-01-10 08:00:00')
+            s.ticket('T2', chat='C2', at='2027-01-09 08:00:00')
+            s.ticket('T3', chat='C3')
+            s.message('C3', 'Outgoing', '2027-01-10 09:00:00')
+            self.assertEqual(ticket_chat.by_reply('needed'), ['T2', 'T1'])
+            self.assertEqual(ticket_chat.by_reply('waiting'), ['T3'])
+            with self.assertRaises(ValueError):
+                ticket_chat.by_reply('late')
+            rows = [Row(name='T1'), Row(name='T3'), Row(name='T9')]
+            ticket_chat.add_reply_state(rows)
+            self.assertEqual([row.reply for row in rows], ['needed', 'waiting', ''])
+
+
+class ReopenTests(unittest.TestCase):
+    def reopen(self, s, *, closed='2027-01-09 10:00:00', conversation=None, ai=False, **message):
+        doc = Row(name='M-9', relay_contact='C1', channel='WA', direction='Incoming', message_type='text', **message)
+        self.ticket = Row(name='T1', ticket_status='Done', assigned_to='asha@example.invalid', conversation_key=conversation, modified=closed,
+                          flags=types.SimpleNamespace(), save=Mock())
+        s.get_doc.return_value = self.ticket
+        s.get_all.return_value = [Row(owner='bala@example.invalid', creation=closed, data='{"changed":[["ticket_status","Open","Done"]]}')]
+        with patch('relay_core.ticket_tags.notify') as self.notify, patch('relay_core.ai_features.is_enabled', return_value=ai):
+            return ticket_chat.reopen(doc)
+
+    def test_a_new_message_opens_the_recently_closed_ticket_and_tells_its_owner(self):
+        with site() as s:
+            s.ticket('T1', status='Done')
+            self.assertEqual(self.reopen(s), 'T1')
+            self.assertEqual(self.ticket.ticket_status, 'Open')
+            self.assertEqual(self.ticket.flags.updater_reference['label'], 'Customer wrote again')
+            self.ticket.save.assert_called_once_with()
+            self.assertEqual(self.notify.call_args.args[1:3], (['asha@example.invalid'], 'Alert'))
+            self.assertEqual(s.users, ['Administrator', 'hub@example.invalid'])
+
+    def test_an_older_closing_another_open_ticket_or_zero_days_opens_nothing(self):
+        with site() as s:
+            s.ticket('T1', status='Done')
+            self.assertIsNone(self.reopen(s, closed='2027-01-05 10:00:00'), 'Edited lately but closed five days ago')
+            with patch.object(ticket_settings, 'reopen_days', return_value=0):
+                self.assertIsNone(self.reopen(s))
+            s.ticket('T2', status='Started')
+            self.assertIsNone(self.reopen(s))
+            self.ticket.save.assert_not_called()
+
+    def test_an_episode_of_the_ai_and_a_ticket_of_another_record_stay_closed(self):
+        with site() as s:
+            s.ticket('T1', status='Done', business='CUST-1')
+            self.assertIsNone(self.reopen(s, conversation='key', ai=True))
+            self.assertEqual(self.reopen(s, conversation='key', ai=False), 'T1')
+            self.assertIsNone(self.reopen(s, business_name='CUST-2'))
+
+    def test_a_failure_never_stops_the_inbound_message(self):
+        with site() as s, patch.object(ticket_chat, 'is_answer', return_value=True), patch.object(ticket_chat, 'reopen', side_effect=ValueError('no')) as opened:
+            ticket_chat.on_message(Row(name='M-9'))
+            s.db.rollback.assert_called_once_with(save_point='ticket_reopen')
+            s.log_error.assert_called_once()
+            opened.side_effect = s.QueryDeadlockError
+            with self.assertRaises(s.QueryDeadlockError):
+                ticket_chat.on_message(Row(name='M-9'))
+
+    def test_imports_groups_reactions_opt_out_words_and_poll_taps_are_no_answer(self):
+        message = dict(name='M-9', relay_contact='C1', direction='Incoming', message_type='text')
+        with patch('relay_core.opt_out.is_keyword', side_effect=lambda doc: doc.content == 'STOP'), \
+                patch('relay_core.campaign_polls.claims', side_effect=lambda doc: doc.content == 'poll'):
+            self.assertTrue(ticket_chat.is_answer(Row(message, content='Thanks')))
+            for change in (dict(direction='Outgoing'), dict(legacy_source='old'), dict(legacy_triage=1), dict(message_type='reaction'),
+                           dict(content='STOP'), dict(content='poll'), dict(provider_context='{"group_id": "g"}')):
+                with self.subTest(change=change):
+                    self.assertFalse(ticket_chat.is_answer(Row({**message, **change})))
+
+
+class HistoryTests(unittest.TestCase):
+    def test_changes_are_oldest_first_with_names_and_the_reason_of_an_automatic_one(self):
+        with site() as s:
+            s.get_all.return_value = [
+                Row(owner='Administrator', creation='3', data='{"changed":[["ticket_status","Done","Open"]],"updater_reference":{"label":"Customer wrote again"}}'),
+                Row(owner='asha@x', creation='2', data='{"changed":[["ticket_status","Open","Done"],["brief","a","b"]]}'),
+                Row(owner='asha@x', creation='1', data='{"changed":[["assigned_to",null,"bala@x"]]}')]
+            rows = ticket_chat.history('T1')
+        self.assertEqual([(row['field'], row['old'], row['new'], row['by_name'], row['reason']) for row in rows], [
+            ('assigned_to', '', 'Bala', 'Asha', ''), ('ticket_status', 'Open', 'Done', 'Asha', ''),
+            ('ticket_status', 'Done', 'Open', '', 'Customer wrote again')])
+
+    def test_read_checks_the_ticket_and_a_closed_one_waits_for_nobody(self):
+        with site() as s, patch.object(ticket_chat, 'require_access') as access, patch.object(ticket_chat, 'messages', return_value=([], False)) as messages:
+            ticket = Row(name='TKT-00001', ticket_status='Done', modified='9', check_permission=Mock(), messages=[])
+            s.get_doc.return_value = ticket
+            s.get_all.return_value = [Row(owner='asha@x', creation='2', data='{"changed":[["ticket_status","Open","Done"]]}')]
+            result = ticket_chat.read('TKT-00001')
+            self.assertIsNone(result['waiting_since'])
+            messages.assert_called_once_with(ticket, '2')
+            access.assert_called_once_with()
+            ticket.check_permission.side_effect = PermissionError
+            with self.assertRaises(PermissionError):
+                ticket_chat.read('TKT-00001')
+
+    def test_only_people_are_named_as_senders(self):
+        with site() as s:
+            s.get_all.return_value = [Row(request_key='a', owner='asha@x'), Row(request_key='b', owner='Administrator')]
+            self.assertEqual(ticket_chat.sent_by(['a', 'b']), {'a': 'asha@x'})
+            self.assertEqual(ticket_chat.sent_by([]), {})
+
+
+if __name__ == '__main__':
+    unittest.main()

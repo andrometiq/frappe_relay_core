@@ -5,7 +5,7 @@ import re
 import json
 from contextvars import ContextVar
 import frappe
-from relay_core import ai_features, ticket_settings
+from relay_core import ai_features, ticket_chat, ticket_refs, ticket_settings
 from relay_core.permissions import require_access, readable_contact
 from relay_core.api import page_size, validate_reference
 
@@ -1044,15 +1044,17 @@ def mentioned_tickets():
 def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=None, ticket_type=None,
               exclude_assignees=None, business_type=None, state=None, assigned=None, unlinked=None,
               resolved_today=None, mentioned=None, contact=None, limit=30, with_total=0, group=None,
-              created_after=None, created_before=None, resolved_after=None, resolved_before=None):
+              created_after=None, created_before=None, resolved_after=None, resolved_before=None, reply=None):
     """Newest tickets first, `limit` (at most 200) per page; `after` continues below the given ticket.
 
-    Every word of `query` is in the subject or the brief. `ticket_status` is one status or a JSON list of them.
+    Every word of `query` is in the subject or the brief, or is a ticket number or a part of one. `ticket_status` is one status or a JSON list of them.
     `state` limits to statuses of that type unless `ticket_status` is given; `resolved_today` is
     tickets closed today; `mentioned` is tickets that mention the user; `contact` is the tickets of that Relay Contact.
     `group` keeps the records of `business_type` whose first grouping field has that value ('' is not set).
     `created_after`/`created_before` bound the creation time; `resolved_after` and `resolved_before` keep the tickets
     resolved in that time, as resolved_between finds them.
+    `reply` keeps the open tickets that wait for the team ('needed', longest waiting first) or for the customer
+    ('waiting'). Each ticket has that state as `reply` and the customer's first unanswered message as `waiting_since`.
     `with_total` adds `total`, the tickets that match the filters on every page."""
     require_access()
     if not isinstance(query, str) or len(query) > 80:
@@ -1075,9 +1077,7 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         filters['ticket_status'] = ['in', _status_names(state) or ['']]
     if ticket_status:
         filters['ticket_status'] = status_filter(ticket_status)
-    words = query.split()[:8]
-    groups = [[['subject', 'like', pattern], 'or', ['brief', 'like', pattern]]
-              for pattern in ('%' + word.replace('%', '\\%').replace('_', '\\_') + '%' for word in words)]
+    groups = ticket_refs.word_filters(query, ('subject', 'brief'))
     groups += creation_window(created_after, created_before)
     for field, value in (('assigned_to', assigned_to), ('ticket_type', ticket_type)):
         if value is not None:
@@ -1105,6 +1105,9 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         scopes.append(resolved_between(*resolved))
     if group is not None:
         scopes.append(group_tickets(business_type, group, filters.get('ticket_status'), created_after, created_before))
+    waiting = ticket_chat.by_reply(reply) if reply else []
+    if reply:
+        scopes.append(waiting)
     for scope in scopes:
         names = set(scope)
         if 'name' in filters:
@@ -1117,17 +1120,33 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         created = frappe.db.get_value('Relay Ticket', after, 'creation')
         if not created:
             frappe.throw('Invalid ticket cursor')
-        filters['creation'] = ['<', created]
-    rows = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=LIST_FIELDS,
-                           order_by='creation desc', page_length=limit + 1)
+        if reply != 'needed':
+            filters['creation'] = ['<', created]
+    if reply == 'needed':
+        rows = longest_waiting(waiting, staff_filters(filters, *groups), after, limit)
+    else:
+        rows = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=LIST_FIELDS,
+                               order_by='creation desc', page_length=limit + 1)
     page = rows[:limit]
     from relay_core.business_groups import ticket_values
     columns = ticket_values(page, business_type)
     contact_titles(page)
+    ticket_chat.add_reply_state(page)
     result = {'items': page, 'next': {'after': page[-1].name} if len(rows) > limit else None, 'group_fields': columns}
     if total is not None:
         result['total'] = total
     return result
+
+
+def longest_waiting(waiting, filters, after, limit):
+    """One more than `limit` matching tickets in the order of `waiting`, below the ticket `after`. A ticket answered since
+    the last page is no longer in the order, so the next page starts at the top again and the list skips known rows."""
+    matching = set(frappe.get_list('Relay Ticket', filters=filters, pluck='name', limit_page_length=0))
+    names = [name for name in waiting if name in matching]
+    names = names[names.index(after) + 1 if after in names else 0:][:limit + 1]
+    rows = {row.name: row for row in frappe.get_list('Relay Ticket', filters={'name': ['in', names or ['']]}, fields=LIST_FIELDS,
+                                                     limit_page_length=0)}
+    return [rows[name] for name in names if name in rows]
 
 
 def status_filter(value):
@@ -1234,6 +1253,7 @@ def dashboard():
     mentioned = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', open_statuses or ['']],
                                 'name': ['in', mentioned_tickets() or ['']]}),
                                 fields=[{'COUNT': 'name', 'as': 'tickets'}], order_by='')
+    chats = ticket_chat.open_chats()
     return {
         'totals': {
             'open': sum(row.tickets for row in open_groups),
@@ -1241,6 +1261,8 @@ def dashboard():
             'unassigned': sum(row.tickets for row in open_groups if not row.assigned_to),
             'resolved_today': resolved[0].tickets if resolved else 0,
             'mentioned': mentioned[0].tickets if mentioned else 0,
+            'needs_reply': sum(1 for since in chats.values() if since),
+            'waiting': sum(1 for since in chats.values() if not since),
         },
         'oldest_open': oldest[0] if oldest else None,
         'statuses': _counted(groups, 'ticket_status'),
