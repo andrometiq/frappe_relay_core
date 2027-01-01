@@ -35,6 +35,8 @@ GUIDE = """# Relay guide
 | A file to a customer | `chat_send_file` (bytes) on any channel; `chat_send_media` (HTTPS link) on WhatsApp |
 | To write to someone without a chat, or after the window closed | `chat_send_template` with a phone number; `chat_start` with a Frappe Contact and its business record |
 | One message to many people | `campaigns_create`, `campaigns_validate`, `campaigns_control`; never a loop of single sends |
+| To ask many people something and collect the answers, with reminders | `flows_guide`, then the workflow "Ask many people and collect the answers" |
+| Who answered what in such a campaign | `campaigns_answers`; only the numbers: `campaigns_read` |
 | To tell a colleague something | `chat_comment_add` with mentions; the customer never sees it |
 | To hand a chat to someone | `chat_assign` |
 | A support case | `tickets_list`, `tickets_create`, `tickets_update` |
@@ -102,6 +104,14 @@ GUIDE = """# Relay guide
 3. `campaigns_control` with action start, `confirm: true` and `expected_recipients` from step 2.
 4. `campaigns_read` to follow the counts; pause, resume or cancel with `campaigns_control`.
 5. `campaigns_retry_failed` with `confirm: true` once a completed campaign has failed rows.
+
+**Ask many people and collect the answers** (a message flow campaign, such as a balance confirmation)
+1. `templates_list`: an approved template with the question and a quick reply button per answer, such as Yes and No. Without one, create it first (see Create a template) and wait for the approval.
+2. `flows_guide` with the example that comes closest, such as `balance_confirmation`. Change its texts, buttons, reminders and time limits to what the user wants.
+3. `flows_validate`, then `flows_try` for each button, for silence and for a wrong answer. Show the user the messages and when they go out.
+4. `flows_save`, and after the user's yes `flows_publish` with action publish and then enable.
+5. `campaigns_create` with the template, the rows, `flow` and what each button does in `buttons`; then `campaigns_validate` and `campaigns_control` as in Run a campaign.
+6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. `campaigns_flow_control` holds the reminders or ends the flow.
 
 **Set up an event, knowledge and a skill from the owner's description**
 1. `events_list`, `knowledge_list` and `skills_list` to find what exists; change an existing record instead of adding a duplicate.
