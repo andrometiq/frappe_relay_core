@@ -28,9 +28,13 @@ def ticket_chat(name):
 
 
 def kinds(channel, window):
-    if channel.channel != 'WhatsApp':
-        return ['text']
-    return ['text', 'template'] if window['open'] else ['template']
+    """What the chat's channel takes now: a text while its reply window is open, and its approved templates."""
+    return (['text'] if window['open'] else []) + (['template'] if features(channel)['templates'] else [])
+
+
+def features(channel):
+    from relay_core.channels import channel as channel_type
+    return channel_type(channel.channel).features
 
 
 @frappe.whitelist(methods=['GET'])
@@ -39,9 +43,9 @@ def options(name):
     from relay_core.tickets import customer_text
     _, source, channel = ticket_chat(name)
     window = (service_window.status(source.relay_contact, channel.name, source.sender_endpoint)
-              if channel.channel == 'WhatsApp' else {'open': True})
+              if features(channel)['reply_window_hours'] else {'open': True})
     return {'provider': channel.channel, 'channel': channel.name, 'label': channel.label or channel.title,
-            'window': window, 'kinds': kinds(channel, window),
+            'window': window, 'window_hours': features(channel)['reply_window_hours'], 'kinds': kinds(channel, window),
             'customer_message': customer_text(source.content) if source.direction == 'Incoming' else ''}
 
 
@@ -53,7 +57,7 @@ def send(name, kind, data, request_key):
     ticket, source, channel = ticket_chat(name)
     data = messaging.object_value(data)
     if kind not in kinds(channel, {'open': True}):
-        frappe.throw('Choose a text or, on WhatsApp, an approved template')
+        frappe.throw('Choose a text, or an approved template on a channel that has templates')
     if kind == 'template':
         result = send_template(source, channel, data, request_key)
         label = 'template ' + data['name']

@@ -101,6 +101,13 @@ class TicketResponseTests(unittest.TestCase):
             self.module.send('TKT-00001', 'template', {'name': 'missing', 'language': 'en'}, 'key-2')
         self.starts.send.assert_not_called()
 
+    def test_each_channel_offers_what_it_supports(self):
+        for name, kinds, hours in (('WhatsApp', ['template'], 24), ('Telegram', ['text'], None), ('Email', ['text'], None)):
+            with self.subTest(channel=name):
+                self.channel.channel = name
+                options = self.module.options('TKT-00001')
+                self.assertEqual((options['provider'], options['kinds'], options['window_hours']), (name, kinds, hours))
+
     def test_an_approved_template_goes_through_the_chat_endpoint_and_names_the_template(self):
         self.f.db.get_value.side_effect = lambda doctype, *args, **kw: 'END-1' if doctype == 'Relay Contact Endpoint' else 'Order update'
         data = {'name': 'order_update', 'language': 'en', 'components': []}
