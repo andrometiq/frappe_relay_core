@@ -111,7 +111,7 @@ GUIDE = """# Relay guide
 3. `flows_validate` with your own user as `execution_user` (`settings_read` gives it), then `flows_try` for each button, for silence and for a wrong answer. Show the user the messages and when they go out.
 4. `flows_save`, and after the user's yes `flows_publish` with action publish and then enable.
 5. `campaigns_create` with the template, the rows, `flow` and what each button does in `buttons`; then `campaigns_validate` and `campaigns_control` as in Run a campaign.
-6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. `campaigns_flow_control` holds the reminders or ends the flow.
+6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
 
 **Set up an event, knowledge and a skill from the owner's description**
 1. `events_list`, `knowledge_list` and `skills_list` to find what exists; change an existing record instead of adding a duplicate.

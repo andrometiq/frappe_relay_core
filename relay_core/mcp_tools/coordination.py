@@ -22,6 +22,7 @@ SENT = 'relay-mcp-sent:'
 SENT_SECONDS = 86400
 SAVED = 'relay-mcp-saved:'
 LOCK_SECONDS = 120
+AUTOMATIC = ('automation_run', 'flow_run', 'handoff_notice', 'campaign_poll')
 SUBJECT = 'MCP '
 MAX_CLAIM_MINUTES = 30
 CONTACT_ID = re.compile(r'^RELAY-CON-[0-9]{10}$')
@@ -379,7 +380,7 @@ def actors(messages):
     if not names:
         return {}
     sends = frappe.get_all('Relay Message Action', filters={'outbound_message': ['in', names]},
-                           fields=['name', 'outbound_message', 'owner'])
+                           fields=['name', 'outbound_message', 'owner', 'payload'])
     logged = {row.link_name: json.loads(row.content or '{}').get('client', '') for row in frappe.get_all(
         'Activity Log', filters={'link_doctype': 'Relay Message Action', 'link_name': ['in', [row.name for row in sends]]},
         fields=['link_name', 'content'])} if sends else {}
@@ -392,7 +393,13 @@ def describe(send, logged):
         return {'sent_by': None, 'via': 'system'}
     if send.name in logged:
         return {'sent_by': send.owner, 'via': 'mcp', 'client': logged[send.name]}
-    return {'sent_by': send.owner, 'via': 'automation' if send.owner in ('Administrator', 'Guest') else 'staff'}
+    return {'sent_by': send.owner, 'via': 'automation' if send.owner in ('Administrator', 'Guest') or is_automatic(send) else 'staff'}
+
+
+def is_automatic(send):
+    """The Relay AI and flows send as a user of their own; the payload of the send names their run."""
+    payload = json.loads(send.get('payload') or '{}')
+    return any(payload.get(mark) for mark in AUTOMATIC)
 
 
 def with_actors(rows):
