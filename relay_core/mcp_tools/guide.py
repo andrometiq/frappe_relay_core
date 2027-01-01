@@ -108,7 +108,7 @@ GUIDE = """# Relay guide
 **Ask many people and collect the answers** (a message flow campaign, such as a balance confirmation)
 1. `templates_list`: an approved template with the question and a quick reply button per answer, such as Yes and No. Without one, create it first (see Create a template) and wait for the approval.
 2. `flows_guide` with the example that comes closest, such as `balance_confirmation`. Change its texts, buttons, reminders and time limits to what the user wants. Each time counts from the message before: reminders 2 and 5 hours after the start and the end at 24 hours are 2, 3 and 19.
-3. `flows_validate` with your own user as `execution_user` (`settings_read` gives it), then `flows_try` for each button, for silence and for a wrong answer. Show the user the messages and when they go out.
+3. `flows_validate`: its `times` say when each reminder goes out and when it ends; show the user these. Then `flows_try` for each button, for silence and for a wrong answer, with `channel`, the campaign's `template` and a `row`: without the channel the template texts stay empty.
 4. `flows_save`, and after the user's yes `flows_publish` with action publish and then enable.
 5. `campaigns_create` with the template, the rows, `flow` and what each button does in `buttons`; then `campaigns_validate` and `campaigns_control` as in Run a campaign.
 6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.

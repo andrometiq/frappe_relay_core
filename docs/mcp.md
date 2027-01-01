@@ -106,7 +106,7 @@ The older `relay.*` tool names still work but are not listed.
 **Ask many people and collect the answers** (a message flow campaign, such as a balance confirmation)
 1. `templates_list`: an approved template with the question and a quick reply button per answer, such as Yes and No. Without one, create it first (see Create a template) and wait for the approval.
 2. `flows_guide` with the example that comes closest, such as `balance_confirmation`. Change its texts, buttons, reminders and time limits to what the user wants. Each time counts from the message before: reminders 2 and 5 hours after the start and the end at 24 hours are 2, 3 and 19.
-3. `flows_validate` with your own user as `execution_user` (`settings_read` gives it), then `flows_try` for each button, for silence and for a wrong answer. Show the user the messages and when they go out.
+3. `flows_validate`: its `times` say when each reminder goes out and when it ends; show the user these. Then `flows_try` for each button, for silence and for a wrong answer, with `channel`, the campaign's `template` and a `row`: without the channel the template texts stay empty.
 4. `flows_save`, and after the user's yes `flows_publish` with action publish and then enable.
 5. `campaigns_create` with the template, the rows, `flow` and what each button does in `buttons`; then `campaigns_validate` and `campaigns_control` as in Run a campaign.
 6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
@@ -255,11 +255,11 @@ List the business types the business lets you look up, with what each holds and 
 
 Read who answered what in a message flow campaign: a page of 50 people with result, answers and times, and the reason.
 
-- **Use when:** the user asks who confirmed, who said no and why, or who stayed silent.
+- **Use when:** the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).
 - **Do not use when:** you only need the numbers; campaigns_read gives the count per result and per answer in flow.
 - **Returns:** {name, questions: [{variable, label}], items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders, ended_at, late_answer}], next}. Call again with after = next until it is null.
 - **Common errors:** "Not found"; "This campaign has no message flow".
-- **Arguments:** `name`, `after`?, `outcome`?, `variable`?, `answer`?, `query`?
+- **Arguments:** `name`, `after`?, `outcome`?, `variable`?, `answer`?, `query`?, `late`?
 
 ### `campaigns_append` (W)
 
@@ -746,10 +746,10 @@ Save a flow draft. Customers see nothing until it is published and enabled.
 Play a flow with a made-up customer. Nothing is sent, saved or called.
 
 - **Use when:** you want to see every message, reminder and result before publishing; try each button, silence and a wrong answer.
-- **Do not use when:** you only want the rules checked; use flows_validate.
-- **Returns:** {lines: [{from: flow|person|time|note, text, after: seconds from the start, buttons?, template?, reminder?}], status, outcome, step, next_in: seconds until the next reminder or limit, answers}.
+- **Do not use when:** you only want the rules checked; use flows_validate. Pass template, the campaign template you plan to send, to see its text as the first message.
+- **Returns:** {lines: [{from: flow|person|time|note, text, after: seconds from the start, buttons?, template?, reminder?}], status, outcome, step, next_in: seconds until the next reminder or limit, answers, times: for each waiting step when each reminder goes out and when it ends, counted from sending or from its question}.
 - **Common errors:** the step that does not fit, in plain words; "Pass the name of a saved flow or its nodes".
-- **Arguments:** `name`?, `nodes`?, `settings`?, `moves`?, `row`?
+- **Arguments:** `name`?, `nodes`?, `settings`?, `moves`?, `row`?, `channel`?, `template`?
 
 ### `flows_validate` (R)
 
@@ -757,7 +757,7 @@ Check a flow draft without saving it.
 
 - **Use when:** before flows_save.
 - **Do not use when:** the draft is already saved and unchanged.
-- **Returns:** {valid, problems: what would stop it from being published, such as a text that reaches a person who never wrote}.
+- **Returns:** {valid, execution_user: who the flow runs as, problems: what would stop it from being published, such as a text that reaches a person who never wrote, times: [{step, counted_from: sending|this question, reminders: [{after: "2 hours", seconds}], end}]}. Show the user these times, not the ones in the steps.
 - **Common errors:** "Invalid flow fields"; the step that does not fit, in plain words.
 - **Arguments:** `values`, `name`?
 
