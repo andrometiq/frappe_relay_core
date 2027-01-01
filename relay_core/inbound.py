@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import random
 import re
 import time
 from contextvars import ContextVar
@@ -14,6 +15,7 @@ from relay_core.permissions import require_access
 MAX_CALLBACK_BYTES = 6 * 1024 * 1024
 
 
+TRIES = 8  # Of one callback that meets other writes in the database.
 callback_write = ContextVar('relay_authenticated_callback', default=False)
 
 
@@ -28,14 +30,14 @@ def retry_callback(method):
     """
     @wraps(method)
     def receive(*args, **kwargs):
-        for attempt in range(5):
+        for attempt in range(TRIES):
             try:
                 return method(*args, **kwargs)
             except frappe.QueryDeadlockError:
                 frappe.db.rollback()
-                if attempt == 4:
+                if attempt == TRIES - 1:
                     raise
-                time.sleep(.01 * (attempt + 1))
+                time.sleep(random.uniform(.01, .05) * (attempt + 1))  # Apart, or the same callbacks meet again.
     return receive
 
 

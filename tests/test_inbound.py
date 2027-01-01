@@ -9,6 +9,9 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+from relay_core import permissions, settings  # noqa: F401 - loaded with the real frappe, before the test's own one.
+
+
 class CallbackTests(unittest.TestCase):
     def setUp(self):
         spec=importlib.util.spec_from_file_location('inbound_test',Path('relay_core/inbound.py'))
@@ -43,7 +46,7 @@ class CallbackTests(unittest.TestCase):
     def test_callback_retries_are_bounded_and_other_errors_propagate(self):
         class Conflict(Exception):
             pass
-        for failure, attempts in ((Conflict(1213), 5), (ValueError('invalid signature'), 1)):
+        for failure, attempts in ((Conflict(1213), self.api.TRIES), (ValueError('invalid signature'), 1)):
             db = Mock()
             callback = Mock(side_effect=failure)
             with patch.object(self.api, 'frappe', types.SimpleNamespace(db=db, QueryDeadlockError=Conflict)), \
@@ -51,7 +54,7 @@ class CallbackTests(unittest.TestCase):
                 with self.assertRaises(type(failure)):
                     self.api.retry_callback(callback)()
             self.assertEqual(callback.call_count, attempts)
-            self.assertEqual(db.rollback.call_count, 5 if isinstance(failure, Conflict) else 0)
+            self.assertEqual(db.rollback.call_count, self.api.TRIES if isinstance(failure, Conflict) else 0)
             db.commit.assert_not_called()
 
     def test_compact_status_boundaries_and_identity(self):
