@@ -6,7 +6,7 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --relay-font:Inter,"Segoe UI",system-ui,sans-serif;
+  --relay-font:Inter,"Segoe UI","Noto Sans Tamil","Nirmala UI",system-ui,sans-serif;
   --relay-wall:#f9f9fb;
   --relay-mica:#f9f9fb;--relay-layer:#fff;--relay-layer-strong:#f0f0f3;--relay-panel:#fcfcfd;
   --relay-hover:#f0f0f3;--relay-select:#e8e8ec;--relay-stroke:#e8e8ec;--relay-stroke-strong:#d9d9e0;
