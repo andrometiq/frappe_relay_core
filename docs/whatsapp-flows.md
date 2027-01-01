@@ -44,8 +44,8 @@ A flow starts when the customer sends one of these:
 | Assign | Assigns the conversation to a team and/or user through Relay Conversation Assignment; assignment alone does not take human ownership |
 | Run a business action (Advanced) | Calls an action that an app registers in the `relay_flow_actions` hook, with JSON arguments. `{"var": "name"}` passes an answer. The result can be saved under a name |
 | Wait (Advanced) | Continues after 1 second to 24 hours |
-| Raise a ticket, Save a topic | Updates the admission ticket’s subject/brief, or saves a conversation topic |
-| Hand over to a person | Sends its Message, holds the admission ticket for staff and stops the flow |
+| Raise a ticket, Save a topic | Updates the admission ticket’s subject/brief, or saves a conversation topic. A person without a business record, or a channel without a company, gets an ordinary ticket: one per run, owned by the team of the record, the AI hand-over owner of the site or the run-as user |
+| Hand over to a person | Makes the ticket as above, then sends its Message, holds the ticket for staff and stops the flow. When no ticket can be made, the person gets no Message, the run ends, and the hand-over owner and the run-as user get a notice |
 | End the flow | Sends an optional final message |
 
 Each step goes to the following step, or to the step named in **Then go to**. A loop is allowed only when it stops at a question. **Repeat limit** stops a step after a number of visits (default 20). Single choices use up to 3 WhatsApp reply buttons or a list of up to 10 options when the Hub advertises `messages.interactive` in its capability operations. The Hub lists it in `operations` of its `capabilities` reply; Core reads that reply once per prompt visit (cached for 60 seconds). Otherwise choices use numbered text; the customer can reply with a number, label or stable value. Long labels, optional choices and multiple-choice questions also use numbered text. Delivery format is pinned per prompt visit so retries cannot change its idempotency payload.
@@ -61,7 +61,7 @@ A step that waits for an answer has these settings. All are optional and off, so
 | Reply to an answer that does not fit | The flow keeps waiting. Nothing else answers the person meanwhile |
 | Limit wrong answers | After 1–20 wrong answers the flow goes to a step or ends with a result |
 | Result in the report | On **End the flow** and **Hand over to a person**: the word the report counts. You choose the words |
-| No reminders from / until | For the whole flow. A reminder inside these hours goes out at their end. A time limit that only ends the flow does not wait |
+| No reminders from / until | For the whole flow. A reminder inside these hours goes out at their end, and so does a time limit that leads to a step, also when its job runs late. A time limit that only ends the flow does not wait |
 | Reply to an answer after the flow has ended | For the whole flow. Empty: no reply, but the report shows the late answer |
 | Colour of a result | For the whole flow (`colors` in the settings: gray, green, orange, red, blue). A result without one is gray |
 

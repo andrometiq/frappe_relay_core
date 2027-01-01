@@ -125,6 +125,7 @@ Message flow campaigns also have these methods. They need a Relay Communication 
 | `relay_core.campaign_flow_report.download` (GET) | the same filters; an Excel file |
 | `relay_core.campaign_flow_report.document` (GET) | `name, row`: the file that went to the person of a sheet row |
 | `relay_core.flows.trial.run` | `nodes, settings=None, moves='[]', row=None, texts=None`: play a flow without sending |
+| `relay_core.flows.service.defaults` (GET) | `execution_user`, `channel`, `campaign_channel` for a new flow; empty when there is no single choice |
 | `relay_core.flows.examples.directory`, `read` (GET), `add` | the ready examples; `add` saves one as a draft that is off |
 
 ## MCP

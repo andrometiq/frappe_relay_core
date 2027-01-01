@@ -74,9 +74,24 @@ Before sending, choose the flow in the section **Message flow** of the Draft cam
 - Only the campaign answers a person with an open run: no other flow, AI or automation. STOP words and the opt-out button always win and end the run as **Opted out**.
 - A tap counts for the campaign whose message it quotes. A typed answer counts for the newest open campaign of the number. A run that staff took over does not catch typed answers.
 - **Pause reminders** stops reminders and time limits; answers still count. **End the flow** ends every open run as **Stopped** and cannot be undone. Cancelling the campaign ends its flow too. Disabling the flow stops the open runs of all its campaigns.
-- A step that hands over or makes a ticket needs a contact with a business record and a channel with a company, as in every flow.
+- Resuming the campaign also resumes its flow, unless somebody paused the flow itself.
+- While the channel is off, the runs wait, for 3 days at most. When it is on again, they wait 10 more minutes, so that answers held by Hub come first.
+- When Hub cannot be reached, every reminder is tried again with the same key. A reminder that fails for another reason is tried 8 times in about 2 hours, without holding the others; then its run ends as **Stopped** with the reason.
+- Waiting times do not depend on the time zone of the database server.
 
-The section **Answers** shows the count for each result and answer and the list of people, with filters and an Excel file. `Waiting`, `Not delivered` (the template failed) and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. The page updates with the existing campaign progress event, without polling.
+The section **Answers** shows the count for each result and answer and the list of people, with filters and an Excel file. `Waiting`, `Not delivered`, `Reminder not sent`, `Stopped`, `Opted out` and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. The page updates with the existing campaign progress event, without polling.
+
+Silence counts only when the question reached the person:
+
+| At the time limit | Result |
+|---|---|
+| The campaign message is delivered or read, or the person wrote | The result or the step of the time limit |
+| The campaign message failed, or is still only sent | `Not delivered` |
+| The step has reminders and none of them could be sent | `Reminder not sent` |
+
+A reminder that Hub or the provider refused is shown for its person as not sent and is not in the count of sent reminders. A person whose run was stopped has the reason beside the name.
+
+The report names a person as in the contacts. A number without a name there gets the name from the sheet: the first column called Name, Customer name, Party, Shop or similar. The Excel file uses the column names of the sheet for the values.
 
 A number without a chat gets one with its first answer or its first reminder. Relay then adds the campaign message with its file to that chat, at the time it was sent. Nothing is sent again, and a person who gets no reminder and never answers gets no chat. A campaign from a sheet creates the contacts at the upload, as before.
 
