@@ -99,14 +99,19 @@ def delivery_snapshot(payload, source, context):
                                       for row in delivery_episodes(source, context)]
 
 
+def is_campaign_flow(payload):
+    marker = payload.get('flow_run')
+    return isinstance(marker, dict) and bool(marker.get('campaign'))
+
+
 def delivery_fence(action, source, context):
     payload = object_value(action.payload)
     # Lifecycle notices are not AI work. Keep their automatic provenance for
     # retry/ownership checks, but staff takeover must not suppress the notice.
     if payload.get('business_event') and not (payload.get('automation_run') or payload.get('flow_run')):
         return
-    if not automatic_delivery(payload) or payload.get('campaign_poll'):
-        return  # A poll step answers the person's own tap, so staff ownership does not stop it.
+    if not automatic_delivery(payload) or payload.get('campaign_poll') or is_campaign_flow(payload):
+        return  # A campaign poll or flow answers the person's own tap, so staff ownership does not stop it.
     if payload.get('handoff_notice'):
         from relay_core.ai.handoff import authorize_notice
         authorize_notice(action, source)
@@ -618,7 +623,7 @@ def automation_scope(action, source, *, recovery=True):
             raise ValueError('Flow provenance changed')
         actor = frappe.session.user
         try:
-            flow_scope(run, source, handoff=marker.get('handoff', False))
+            flow_scope(run, source, handoff=marker.get('handoff', False), **({'late': True} if marker.get('late') else {}))
         finally:
             frappe.set_user(actor)
     if payload.get('automation_run'):

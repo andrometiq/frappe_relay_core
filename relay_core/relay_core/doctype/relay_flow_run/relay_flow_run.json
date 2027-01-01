@@ -18,7 +18,19 @@
     "step",
     "values",
     "reason",
-    "generation"
+    "generation",
+    "campaign",
+    "campaign_recipient",
+    "destination",
+    "waiting_since",
+    "clock",
+    "due_at",
+    "reminders",
+    "reminders_sent",
+    "outcome",
+    "ended_at",
+    "late_at",
+    "late_answer"
   ],
   "fields": [
     {
@@ -45,22 +57,19 @@
       "fieldname": "start_message",
       "label": "Start Message",
       "fieldtype": "Link",
-      "options": "Relay Message",
-      "reqd": 1
+      "options": "Relay Message"
     },
     {
       "fieldname": "last_message",
       "label": "Last Message",
       "fieldtype": "Link",
-      "options": "Relay Message",
-      "reqd": 1
+      "options": "Relay Message"
     },
     {
       "fieldname": "relay_contact",
       "label": "Relay Contact",
       "fieldtype": "Link",
-      "options": "Relay Contact",
-      "reqd": 1
+      "options": "Relay Contact"
     },
     {
       "fieldname": "business_doctype",
@@ -104,6 +113,68 @@
       "fieldname": "generation",
       "label": "Generation",
       "fieldtype": "Int"
+    },
+    {
+      "fieldname": "campaign",
+      "fieldtype": "Link",
+      "label": "Campaign",
+      "options": "Relay Campaign"
+    },
+    {
+      "fieldname": "campaign_recipient",
+      "fieldtype": "Link",
+      "label": "Campaign recipient",
+      "options": "Relay Campaign Recipient"
+    },
+    {
+      "fieldname": "destination",
+      "fieldtype": "Data",
+      "label": "Number"
+    },
+    {
+      "fieldname": "waiting_since",
+      "fieldtype": "Datetime",
+      "label": "Waiting since"
+    },
+    {
+      "fieldname": "clock",
+      "fieldtype": "Data",
+      "label": "Clock starts at"
+    },
+    {
+      "fieldname": "due_at",
+      "fieldtype": "Datetime",
+      "label": "Next reminder or limit"
+    },
+    {
+      "fieldname": "reminders",
+      "fieldtype": "Int",
+      "label": "Reminders of this step"
+    },
+    {
+      "fieldname": "reminders_sent",
+      "fieldtype": "Int",
+      "label": "Reminders sent"
+    },
+    {
+      "fieldname": "outcome",
+      "fieldtype": "Data",
+      "label": "Outcome"
+    },
+    {
+      "fieldname": "ended_at",
+      "fieldtype": "Datetime",
+      "label": "Ended at"
+    },
+    {
+      "fieldname": "late_at",
+      "fieldtype": "Datetime",
+      "label": "Late answer at"
+    },
+    {
+      "fieldname": "late_answer",
+      "fieldtype": "Small Text",
+      "label": "Late answer"
     }
   ],
   "permissions": [
@@ -115,5 +186,6 @@
       "print": 1
     }
   ],
-  "track_changes": 1
+  "track_changes": 1,
+  "modified": "2027-01-02 12:00:00.000000"
 }

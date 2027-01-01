@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import time
 import frappe
 from relay_core.business_access import document_name
 from relay_core.automation.queue import QUEUE, after_message_commit
@@ -9,10 +10,11 @@ from relay_core.permissions import require_access, readable_contact, can_manage
 from relay_core.automation.service import internal_save, check_actor, message_hash
 from relay_core.automation.provenance import context_of, conversation_key
 from relay_core import features, locks
-from relay_core.flows.contracts import DEFAULT_VISITS, LAST_INPUT, definition, parse_input, prompt, render, matches
+from relay_core.flows import waiting
+from relay_core.flows.contracts import DEFAULT_VISITS, LAST_INPUT, definition, next_step, parse_input, prompt, render, matches
 
 COMMAND = r'/[a-z][a-z0-9_]{0,31}'
-FLOW_FIELDS = {'title', 'command', 'keywords', 'channel', 'execution_user', 'business_doctype', 'enabled', 'nodes', 'template_button'}
+FLOW_FIELDS = {'title', 'command', 'keywords', 'channel', 'execution_user', 'business_doctype', 'enabled', 'nodes', 'template_button', 'settings'}
 KEYWORD_CACHE = 'relay_flow_keywords'
 EXIT_WORDS = {'exit', '/exit', 'cancel', '/cancel', 'stop', '/stop'}
 RUN_DAYS = 7
@@ -30,17 +32,23 @@ def validate_flow(doc):
     if doc.command and (not isinstance(doc.command,str) or not re.fullmatch(COMMAND,doc.command)):
         frappe.throw('Choose a slash command such as /support')
     doc.keywords='\n'.join(keywords(doc.get('keywords')))
-    if not (doc.command or doc.keywords or doc.get('template_button')):
-        frappe.throw('Choose a slash command, a keyword or a template button that starts the flow')
     validated=definition(doc.nodes)
+    campaign=waiting.is_campaign(validated)
+    if campaign and (doc.command or doc.keywords or doc.get('template_button')):
+        frappe.throw('This flow starts from a campaign, so it has no command, keyword or template button')
+    if not (campaign or doc.command or doc.keywords or doc.get('template_button')):
+        frappe.throw('Choose a slash command, a keyword or a template button that starts the flow')
+    doc.settings=json.dumps(waiting.check_settings(doc.get('settings')))
     # Imported flows may name actions their business app has not registered yet; only an enabled flow needs them.
     if doc.enabled and missing_actions(validated):
         frappe.throw('Choose an installed, replay-safe business action')
     check_actor(doc)
-    if not frappe.db.exists('Relay Contact Type',{'business_doctype':doc.business_doctype,'enabled':1}):
+    if (doc.business_doctype or not campaign) and not frappe.db.exists('Relay Contact Type',{'business_doctype':doc.business_doctype,'enabled':1}):
         frappe.throw('Choose a configured business type')
+    from relay_core.channels import channel as channel_type
     channel=frappe.get_doc('Relay Channel',doc.channel);channel.check_permission('read')
     if channel.channel not in ('WhatsApp','Telegram','Email') or not channel.enabled:frappe.throw('Choose an enabled channel')
+    if campaign and not channel_type(channel.channel).features['campaign_flows']:frappe.throw(f'{channel.channel} campaigns cannot start a message flow yet')
     doc.trigger_key=digest(doc.channel,doc.command) if doc.command else None
     check_keywords(doc)
     button=doc.get('template_button') or ''
@@ -59,6 +67,8 @@ def validate_compatibility(doc, nodes):
     channel = frappe.get_doc('Relay Channel', doc.channel)
     if doc.get('template_button') and channel.channel != 'WhatsApp':
         frappe.throw('Template button triggers require WhatsApp')
+    if problems := flow_problems(doc, nodes, channel.channel):
+        frappe.throw('<br>'.join(frappe.utils.escape_html(problem) for problem in problems))
     actions = definitions(context='flow')
     for node in nodes:
         if node['kind'] == 'ai_skill':
@@ -74,6 +84,20 @@ def validate_compatibility(doc, nodes):
                 frappe.throw('Email content questions must accept text')
 
 
+def flow_problems(doc, nodes, kind=None):
+    """Plain sentences for what the flow's channel would refuse; publishing needs none of them."""
+    from relay_core.channels import channel as channel_type
+    features = channel_type(kind or frappe.db.get_value('Relay Channel', doc.channel, 'channel')).features
+    return waiting.window_problems(nodes, waiting.check_settings(doc.get('settings')), features) + missing_templates(nodes)
+
+
+def missing_templates(nodes):
+    """Sentences for templates the steps send that are not approved in Relay's copy of the template list."""
+    wanted = {(spec['name'], spec['language']) for spec in waiting.templates(nodes)}
+    return [f'Template {name} ({language}) is not approved.' for name, language in sorted(wanted)
+            if not frappe.db.exists('Relay WhatsApp Template', {'template_name': name, 'language': language, 'status': 'APPROVED'})]
+
+
 def input_value(message, node):
     data = message.get('message_data') or {}
     if isinstance(data, str):
@@ -86,7 +110,8 @@ def input_value(message, node):
 def send_prompt(run, event, source, channel, node, values, key):
     from relay_core.flows.contracts import choice_options
     data = None
-    if channel.channel == 'WhatsApp' and node['input_type'] == 'choice' and not node.get('optional'):
+    from relay_core.channels import channel as channel_type
+    if channel_type(channel.channel).features['choice_buttons'] and node['input_type'] == 'choice' and not node.get('optional'):
         options = choice_options(node['choices'])
         body = render(node['text'], values)
         if len(options) <= 10 and len(body) <= 1024 and all(len(row['label']) <= (20 if len(options) <= 3 else 24) for row in options):
@@ -98,6 +123,9 @@ def send_prompt(run, event, source, channel, node, values, key):
                 run.values = json.dumps(values)
                 internal_save(run)
             if modes[key]:
+                if run.get('campaign'):
+                    from relay_core.flows.campaign_runs import choice_values
+                    options = choice_values(run, options, values.get('_visits', {}).get(node['id'], 1))
                 data = {'body': body, 'choices': options, 'button': node.get('button') or 'Choose'}
     send(run, event, source, channel, prompt(node, values), key, choices=data)
 
@@ -208,14 +236,17 @@ def read(name):
     require_access(manage=True)
     features.require('flows')
     doc=frappe.get_doc('Relay Flow',name);doc.check_permission('read')
-    result={key:doc.get(key) for key in ('name','title','command','keywords','channel','execution_user','business_doctype','enabled','nodes','published_version','template_button','legacy_key')}
+    result={key:doc.get(key) for key in ('name','title','command','keywords','channel','execution_user','business_doctype','enabled','nodes','published_version','template_button','legacy_key','settings')}
     result['published_nodes']=None
-    result['missing_actions']=missing_actions(definition(doc.nodes))
+    nodes=definition(doc.nodes)
+    result['missing_actions']=missing_actions(nodes)
+    result['campaign']=waiting.is_campaign(nodes)
+    result['problems']=flow_problems(doc,nodes)
     if doc.published_version:
         version=frappe.get_doc('Relay Flow Version',doc.published_version)
         if version.flow!=doc.name:frappe.throw('Published workflow version is invalid')
         result['published_nodes']=version.nodes
-        result['published_settings']={key:version.get(key) for key in ('channel','execution_user','business_doctype','command','keywords','template_button')}
+        result['published_settings']={key:version.get(key) for key in ('channel','execution_user','business_doctype','command','keywords','template_button','settings')}
     return result
 
 
@@ -265,6 +296,7 @@ def save(values,name=None):
     if isinstance(values,str):values=frappe.parse_json(values)
     if not isinstance(values,dict) or set(values)-FLOW_FIELDS:frappe.throw('Invalid flow fields')
     if 'nodes' in values:values=dict(values,nodes=json.dumps(definition(values['nodes'])))
+    if 'settings' in values:values=dict(values,settings=json.dumps(waiting.check_settings(values['settings'])))
     doc=frappe.get_doc('Relay Flow',name) if name else frappe.new_doc('Relay Flow')
     doc.update(values);doc.save()
     return read(doc.name)
@@ -279,8 +311,10 @@ def validate_draft(values,name=None):
     if isinstance(values,str):values=frappe.parse_json(values)
     if not isinstance(values,dict) or set(values)-FLOW_FIELDS:frappe.throw('Invalid flow fields')
     doc=frappe.get_doc('Relay Flow',name) if name else frappe.new_doc('Relay Flow')
+    if 'settings' in values:values=dict(values,settings=json.dumps(waiting.check_settings(values['settings'])))
     doc.update(values)
     validate_flow(doc)
+    nodes=definition(doc.nodes)
     return {
         'valid':True,
         'name':doc.name if name else None,
@@ -291,8 +325,11 @@ def validate_draft(values,name=None):
         'execution_user':doc.execution_user,
         'business_doctype':doc.business_doctype,
         'enabled':int(doc.enabled or 0),
-        'nodes':definition(doc.nodes),
+        'nodes':nodes,
         'template_button':doc.get('template_button') or '',
+        'settings':doc.settings,
+        # Publishing refuses these; a draft may still have them.
+        'problems':flow_problems(doc,nodes),
     }
 
 
@@ -304,7 +341,7 @@ def publish(name):
     with locks.lock('relay-flow-publish-'+name,timeout=15,blocking_timeout=3):
         doc=frappe.get_doc('Relay Flow',name);doc.check_permission('write')
         validate_compatibility(doc, definition(doc.nodes))
-        data={key:doc.get(key) for key in ('nodes','channel','execution_user','business_doctype','template_button','command','keywords')}
+        data={key:doc.get(key) for key in ('nodes','channel','execution_user','business_doctype','template_button','command','keywords','settings')}
         version=frappe.get_doc({'doctype':'Relay Flow Version','flow':doc.name,**data,
                               'definition_hash':digest(json.dumps(data,sort_keys=True))})
         internal_save(version,new=True);doc.published_version=version.name
@@ -403,7 +440,10 @@ def enqueue(message):
     return {'event':frappe.db.get_value('Relay Flow Event',{'message':message},'name')}
 
 
-def scope(run,message, *, handoff=False):
+def scope(run,message, *, handoff=False, late=False):
+    if run.get('campaign'):
+        from relay_core.flows.campaign_runs import scope as campaign_scope
+        return campaign_scope(run,message,handoff=handoff,late=late)
     statuses = ('Handoff',) if handoff else ('Running', 'Waiting')
     if run.status not in statuses:
         raise ValueError('Flow is no longer active')
@@ -444,10 +484,25 @@ def scope(run,message, *, handoff=False):
     return version,source,channel
 
 
-def send(run,event,source,channel,text,key,choices=None):
+def run_nodes(run,version):
+    """The version's steps; a campaign run answers with the buttons of its campaign's template."""
+    nodes=definition(version.nodes)
+    if run.get('campaign'):
+        from relay_core.flows.campaign_runs import setup, with_buttons
+        nodes=with_buttons(nodes,setup(run.campaign)['buttons'])
+    return nodes
+
+
+def send(run,event,source,channel,text,key,choices=None,late=False):
     from relay_core.messaging import send as message_send, outgoing_flow
+    if run.get('campaign') and not late:
+        from relay_core.service_window import accepts_text
+        # The publish check prevents this; a late job still must not end the flow over a text the channel refuses.
+        if not accepts_text(source,channel):return
     marker = {'name': run.name, 'version': run.version, 'generation': int(run.generation or 0)}
     if run.status == 'Handoff': marker['handoff'] = True
+    if run.get('campaign'): marker['campaign'] = run.campaign
+    if late: marker['late'] = True
     token = outgoing_flow.set(marker)
     try:
         if channel.channel=='Email':
@@ -477,11 +532,6 @@ class StepLimit(ValueError):
     pass
 
 
-def next_step(nodes,index):
-    target=nodes[index].get('next')
-    return next(i for i,node in enumerate(nodes) if node['id']==target) if target else index+1
-
-
 def visit(run,nodes,values,index):
     """Move the run to a step and count the visit; a loop stops at the step's repeat limit."""
     run.step=index
@@ -499,13 +549,45 @@ def step_key(run,node,values):
     return 'flow-'+run.name+'-'+node['id']+('-'+str(count) if count>1 else '')
 
 
+def complete(run,outcome=''):
+    run.status='Completed';run.outcome=outcome;run.due_at=None;run.ended_at=frappe.utils.now_datetime()
+    internal_save(run)
+    from relay_core.flows.campaign_runs import notify
+    notify(run)
+
+
+def arm(run,node,settings):
+    """The run waits at this step: note since when, and when its first reminder or its limit is due."""
+    now=frappe.utils.now_datetime()
+    run.status='Waiting';run.reminders=0;run.waiting_since=now;run.due_at=waiting.next_due(node,settings,now,0)
+
+
+def wrong_answer(run,event,nodes,values):
+    """Count a wrong answer once per message. True when the step's limit sends the run to another step or to its end."""
+    node=nodes[run.step];limit=node.get('wrong')
+    if not limit:return False
+    counts=values.setdefault('_wrong',{});place=step_key(run,node,values)
+    if values.get('_wrong_event')!=event.name:
+        counts[place]=counts.get(place,0)+1;values['_wrong_event']=event.name
+        run.values=json.dumps(values);internal_save(run);frappe.db.commit()
+    if counts[place]<limit['limit']:return False
+    if limit.get('outcome'):
+        complete(run,limit['outcome']);finish(event)
+        return True
+    visit(run,nodes,values,waiting.position(nodes,limit['next']))
+    run.status='Running';run.due_at=None;event.input_applied=1
+    internal_save(run);internal_save(event);frappe.db.commit()
+    return True
+
+
 def finish(event):
     event.status='Complete';event.reason='';internal_save(event);frappe.db.commit()
 
 
 def _process(event):
-    message=frappe.get_doc('Relay Message',event.message)
-    if message_hash(message)!=event.message_hash:raise ValueError('Input changed after it was queued')
+    # A time limit that leads to a step has no message.
+    message=frappe.get_doc('Relay Message',event.message) if event.message else None
+    if message and message_hash(message)!=event.message_hash:raise ValueError('Input changed after it was queued')
     if event.run:
         run=frappe.get_doc('Relay Flow Run',event.run)
     else:
@@ -529,35 +611,54 @@ def _process(event):
         else:
             event.status='Rejected';event.reason='No active flow';internal_save(event);frappe.db.commit();return
         event.run=run.name;internal_save(event);frappe.db.commit()
+    from relay_core.flows import campaign_runs
     if run.status not in ('Running','Waiting'):
+        if run.get('campaign') and message:campaign_runs.late(run,event,message)
         finish(event);return
+    if not message and run.get('last_message'):message=frappe.get_doc('Relay Message',run.last_message)
     version,source,channel=scope(run,message)
     run.reason=''
-    nodes=definition(version.nodes);values=json.loads(run.get('values') or '{}')
-    if run.status=='Waiting' and not event.input_applied and (message.content or '').strip().casefold() in EXIT_WORDS:
+    nodes=run_nodes(run,version);values=json.loads(run.get('values') or '{}')
+    settings=waiting.check_settings(version.get('settings'))
+    if run.get('campaign') and message and not event.input_applied:campaign_runs.adopt(run,message)
+    if run.status=='Waiting' and not event.input_applied and not run.get('campaign') and (message.content or '').strip().casefold() in EXIT_WORDS:
         send(run,event,source,channel,'The current flow has been closed.',step_key(run,{'id':'exit'},values))
         run.status='Cancelled';run.reason='Closed by the customer';internal_save(run);finish(event);return
     if run.status=='Waiting' and not event.input_applied:
         node=nodes[run.step]
-        try:value=parse_input(node,input_value(message,node),{'message_type':message.message_type,'name':message.name})
+        try:
+            tapped=campaign_runs.tapped(run,message,nodes,values) if run.get('campaign') else None
+            value=parse_input(node,input_value(message,node) if tapped is None else tapped,{'message_type':message.message_type,'name':message.name})
+        except campaign_runs.Repeated:
+            finish(event);return
         except ValueError as error:
-            text=node.get('error_text') or str(error)+'\n'+prompt(node,values)
+            if wrong_answer(run,event,nodes,values):
+                if run.status=='Running':return _steps(event,run,message,nodes,values,settings)
+                return
+            internal_save(run)
+            text=node.get('error_text') or ('Please select one of the given options.' if node['kind']=='template' else str(error)+'\n'+prompt(node,values))
             send(run,event,source,channel,text,'flow-'+event.name+'-invalid')
             finish(event);return
         values[node['variable']]=values[LAST_INPUT]=value
-        visit(run,nodes,values,next_step(nodes,run.step));run.status='Running';run.last_message=message.name
-        event.input_applied=1;internal_save(run);internal_save(event);frappe.db.commit()
+        if run.get('campaign'):values.setdefault('_at',{})[node['variable']]=str(frappe.utils.now_datetime())
+        visit(run,nodes,values,waiting.after_answer(nodes,run.step,value));run.status='Running';run.last_message=message.name;run.due_at=None
+        event.input_applied=1;internal_save(run);internal_save(event);campaign_runs.notify(run);frappe.db.commit()
     elif run.status=='Waiting':
         finish(event);return
-    # Bound one job to five side effects. Remaining steps resume from persisted state.
+    _steps(event,run,message,nodes,values,settings)
+
+
+def _steps(event,run,message,nodes,values,settings):
+    """Bound one job to five side effects. Remaining steps resume from persisted state."""
+    from relay_core.flows import campaign_runs
     for _ in range(5):
         if run.step>=len(nodes):
-            run.status='Completed';internal_save(run);finish(event);return
+            complete(run);finish(event);return
         version,source,channel=scope(run,message)
         node=nodes[run.step];text=render(node['text'],values);key=step_key(run,node,values)
         if node['kind']=='end':
             if text.strip():send(run,event,source,channel,text,key+'-end')
-            run.status='Completed';internal_save(run);finish(event);return
+            complete(run,node.get('outcome',''));finish(event);return
         if node['kind']=='condition':
             target=node['then'] if matches(node,values) else node['otherwise']
             visit(run,nodes,values,next(index for index,item in enumerate(nodes) if item['id']==target))
@@ -568,18 +669,21 @@ def _process(event):
             run.reason='Waiting until '+str(event.next_attempt);internal_save(run)
             internal_save(event);frappe.db.commit();return
         if node['kind']=='input':
-            send_prompt(run,event,source,channel,node,values,key+'-prompt');run.status='Waiting';internal_save(run);finish(event);return
-        if node['kind']=='reply':
+            send_prompt(run,event,source,channel,node,values,key+'-prompt');arm(run,node,settings);internal_save(run);finish(event);return
+        if node['kind']=='reply' and node.get('template'):
+            from relay_core.flows.template_sends import deliver
+            deliver([(run,values,node['template'],run.campaign_recipient+'-m'+str(run.step)+'-'+str(values['_visits'][node['id']]))])
+        elif node['kind']=='reply':
             send(run,event,source,channel,text,key)
         elif node['kind']=='ticket':
             flow_ticket(source, text)
         elif node['kind']=='assign':
             from relay_core.automation.channel import assign_conversation
-            assign_conversation(source.relay_contact, node.get('team'), node.get('user'))
+            assign_conversation(source.relay_contact if source else run.relay_contact, node.get('team'), node.get('user'))
         elif node['kind']=='ai_skill':
             if not run_skill(run,event,source,node,key):return
             if node.get('on_reply','Continue')=='Stop':
-                run.status='Completed';internal_save(run);finish(event);return
+                complete(run);finish(event);return
         elif node['kind']=='action':
             from relay_core.flows.actions import execute
             result=execute(run,node,values,key)
@@ -596,7 +700,8 @@ def _process(event):
             ticket = flow_ticket(source, text)
             from relay_core.tickets import hold_episode
             hold_episode(ticket.name)
-            run.status='Handoff';internal_save(run);finish(event)
+            run.status='Handoff';run.outcome=node.get('outcome') or (campaign_runs.HANDED_OVER if run.get('campaign') else '')
+            run.ended_at=frappe.utils.now_datetime();internal_save(run);campaign_runs.notify(run);finish(event)
             return
         visit(run,nodes,values,next_step(nodes,run.step));internal_save(run);frappe.db.commit()
     frappe.enqueue('relay_core.flows.service.process',name=event.name,queue=QUEUE,enqueue_after_commit=True)
@@ -606,6 +711,7 @@ def process(name):
     actor=frappe.session.user
     event=frappe.get_doc('Relay Flow Event',name)
     with locks.lock('relay-flow-conversation-'+event.conversation_key,timeout=300,blocking_timeout=1):
+        frappe.db.commit()  # A fresh snapshot sees what the last holder of the lock committed.
         event.reload()
         if event.status!='Pending':return
         if not features.is_enabled('flows'):
@@ -614,19 +720,20 @@ def process(name):
         first=None
         pending=frappe.get_all('Relay Flow Event',filters={'conversation_key':event.conversation_key,'status':'Pending'},fields=['name','run'],order_by='name asc',limit_page_length=100)
         for item in pending:
-            if item.run and frappe.db.get_value('Relay Flow Run',item.run,'status') not in ('Running','Waiting'):
+            # An answer to a campaign flow that has ended is recorded, so it is processed.
+            if item.run and frappe.db.get_value('Relay Flow Run',{'name':item.run,'campaign':['is','not set']},'status') in ('Completed','Handoff','Cancelled','Failed'):
                 finished=frappe.get_doc('Relay Flow Event',item.name);finish(finished)
                 continue
             first=item.name;break
         if first!=event.name:return
-        try:_process(event)
+        try:_persist(event)
         except (frappe.PermissionError,frappe.ValidationError,ValueError) as error:
             frappe.db.rollback();event.reload()
             if event.status == 'Complete': return
             event.status='Rejected'
             event.reason=str(error) if isinstance(error,StepLimit) else 'Flow, input or conversation is no longer permitted'
             internal_save(event)
-            if event.run:frappe.db.set_value('Relay Flow Run',event.run,{'status':'Cancelled','reason':event.reason})
+            if event.run:cancel_run(event.run,event.reason)
             frappe.db.commit()
         except Exception:
             frappe.db.rollback();event.reload()
@@ -642,6 +749,25 @@ def process(name):
             wake_next(event)
 
 
+def _persist(event):
+    """Many answers at once can meet in the database; the steps resume from their saved state with the same keys."""
+    actor=frappe.session.user
+    for attempt in range(5):
+        try:return _process(event)
+        except frappe.QueryDeadlockError:
+            frappe.db.rollback();frappe.set_user(actor);event.reload()
+            if attempt==4 or event.status!='Pending':raise
+            time.sleep(.05*(attempt+1))
+
+
+def cancel_run(name,reason):
+    from relay_core.flows import campaign_runs
+    run=frappe.get_doc('Relay Flow Run',name)
+    if run.get('campaign') and run.status not in ('Running','Waiting'):return  # Only its late answer was refused.
+    frappe.db.set_value('Relay Flow Run',name,'reason',reason)
+    campaign_runs.end(run,campaign_runs.STOPPED if run.get('campaign') else '','Cancelled')
+
+
 def wake_next(event):
     """A reply that arrived while this one ran waits in order; start it now instead of at the next recovery pass."""
     if event.status=='Pending':return
@@ -651,6 +777,8 @@ def wake_next(event):
 
 
 def recover():
+    from relay_core.flows.due import start
+    start()
     rows=frappe.get_all('Relay Flow Event',filters={'status':'Pending'},
         or_filters=[['next_attempt','is','not set'],['next_attempt','<=',frappe.utils.now_datetime()]],
         pluck='name',order_by='name asc',limit_page_length=30)
@@ -658,6 +786,11 @@ def recover():
 
 
 def readable_run(run):
+    if run.get('campaign'):
+        # The campaign page shows every recipient to a manager; a chat is shown by its contact's rules.
+        from relay_core.campaigns import campaign
+        campaign(run.campaign)
+        return (run.get('business_doctype'),run.get('business_name'))
     readable_contact(run.relay_contact)
     from relay_core.business_access import reference
     target = (run.business_doctype, run.business_name) if run.get('business_name') else None
@@ -679,7 +812,7 @@ def runs(flow,after=None,with_total=0):
     require_access(manage=True)
     read(flow)
     rows=frappe.get_all('Relay Flow Run',filters={'flow':flow,**({'name':['>',after]} if after else {})},
-        fields=['name','relay_contact','business_doctype','business_name','start_message','status','step','reason','creation'],order_by='name asc',limit_page_length=31)
+        fields=['name','relay_contact','business_doctype','business_name','start_message','status','step','reason','creation','campaign','destination','outcome'],order_by='name asc',limit_page_length=31)
     items=[]
     for row in rows[:30]:
         try:readable_run(row)
@@ -700,7 +833,9 @@ def cancel(name):
     with locks.lock('relay-flow-conversation-'+run.conversation_key,timeout=10,blocking_timeout=3):
         run.reload()
         if run.status in ('Running','Waiting'):
-            run.status='Cancelled';run.reason='Cancelled by an agent';internal_save(run)
+            run.reason='Cancelled by an agent';internal_save(run)
+            from relay_core.flows import campaign_runs
+            campaign_runs.end(run,campaign_runs.STOPPED if run.get('campaign') else '','Cancelled')
         frappe.db.commit()
     return {'name':name,'status':run.status}
 
@@ -713,7 +848,7 @@ def responses(name):
     read(run.flow)
     values=json.loads(run.get('values') or '{}')
     version=frappe.get_doc('Relay Flow Version',run.version)
-    inputs={node['variable']:node['text'] for node in definition(version.nodes) if node['kind']=='input'}
+    inputs={node['variable']:node['text'] for node in definition(version.nodes) if node['kind'] in waiting.WAITING}
     return {'name':run.name,'status':run.status,'contact':run.relay_contact,'business_doctype':run.get('business_doctype'),
             'business_name':run.get('business_name'),'start_message':run.start_message,'last_message':run.last_message,
             'responses':[{'field':key,'question':inputs.get(key,key),'answer':value} for key,value in values.items() if key in inputs]}

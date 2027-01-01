@@ -18,7 +18,8 @@
     "published_version",
     "template_button",
     "button_key",
-    "legacy_key"
+    "legacy_key",
+    "settings"
   ],
   "fields": [
     {
@@ -64,8 +65,7 @@
       "fieldname": "business_doctype",
       "label": "Business Doctype",
       "fieldtype": "Link",
-      "options": "DocType",
-      "reqd": 1
+      "options": "DocType"
     },
     {
       "fieldname": "enabled",
@@ -105,6 +105,12 @@
       "unique": 1,
       "read_only": 1,
       "description": "Set by relay-import-whatsapp-flows."
+    },
+    {
+      "fieldname": "settings",
+      "fieldtype": "Code",
+      "label": "Settings",
+      "options": "JSON"
     }
   ],
   "permissions": [
@@ -127,5 +133,6 @@
       "print": 1
     }
   ],
-  "track_changes": 1
+  "track_changes": 1,
+  "modified": "2027-01-02 12:00:00.000000"
 }
