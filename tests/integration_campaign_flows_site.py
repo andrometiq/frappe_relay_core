@@ -415,7 +415,7 @@ def own_account(channel):
 def chat_of(number):
     """What staff read in the chat, oldest first; [] without a chat."""
     contact = frappe.db.get_value('Relay Contact Endpoint', {'endpoint': number}, 'relay_contact')
-    return frappe.db.sql('''SELECT name, direction, content, status, source_key, provider_id FROM `tabRelay Message` WHERE relay_contact=%s
+    return frappe.db.sql('''SELECT name, direction, content, status, source_key, provider_id, automatic FROM `tabRelay Message` WHERE relay_contact=%s
         ORDER BY COALESCE(sent_at, creation), name''', contact, as_dict=True) if contact else []
 
 
@@ -445,12 +445,14 @@ def chat_history(channel):
     asked = 'Dear P%s, your balance is 5.'
     assert (first.direction, first.content, first.status) == ('Outgoing', asked % answers[-3:], 'Delivered') and first.provider_id, first
     assert no.direction == 'Incoming' and [row.content for row in chat_of(answers)].count(first.content) == 1, chat_of(answers)
+    assert {row.direction: row.automatic for row in chat_of(answers)} == {'Outgoing': 1, 'Incoming': 0}, 'The campaign message and the flow\'s texts are marked'
     write(stops, 'STOP')
     assert [row.content for row in chat_of(stops)][:2] == [asked % stops[-3:], 'STOP'], chat_of(stops)
     assert not chat_of(silent) and not chat_of(never) and len(HUB.sent) == messages, 'Nothing is sent again'
     pass_time(31)
     rows = chat_of(silent)
     assert [row.content for row in rows] == [asked % silent[-3:], 'Reminder for P%s.' % silent[-3:]], rows
+    assert all(row.automatic for row in rows), rows
     for row in rows + [first]:
         number = answers if row is first else silent
         assert attachments.read(row.name).data == pdf(number), 'The PDF opens from the chat'

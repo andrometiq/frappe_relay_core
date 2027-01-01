@@ -7,7 +7,7 @@ from relay_core.automation.provenance import conversation_key
 SERIES = 'RELAY-MSG-'
 FIELDS = ('name', 'creation', 'modified', 'owner', 'modified_by', 'docstatus', 'relay_contact', 'channel', 'direction',
           'status', 'content', 'message_type', 'message_data', 'sender_endpoint', 'provider_context',
-          'conversation_key', 'source_key')
+          'conversation_key', 'source_key', 'automatic')
 STATUS = {'Queued': 'Pending', 'Uncertain': 'Pending', 'Sent': 'Sent', 'Failed': 'Failed', 'Cancelled': 'Failed',
           'Delivered': 'Delivered', 'Read': 'Read'}
 RANK = {'Pending': 0, 'Sent': 1, 'Failed': 2, 'Delivered': 3, 'Read': 4}
@@ -47,7 +47,7 @@ def record(doc, snapshot, rows, first):
         content = sent_content(doc, snapshot, row.message)
         values.append((name, row.get('at') or now, now, user, user, 0, people[row.destination], doc.channel, 'Outgoing', 'Pending',
                        content['text'], 'text', canonical(content), row.destination, canonical(context),
-                       conversation_key(doc.channel, row.destination, context), row.request_key))
+                       conversation_key(doc.channel, row.destination, context), row.request_key, 1))
         latest[people[row.destination]] = name, row.get('at') or now
     frappe.db.bulk_insert('Relay Message', FIELDS, values, ignore_duplicates=True)
     for contact in sorted(latest):

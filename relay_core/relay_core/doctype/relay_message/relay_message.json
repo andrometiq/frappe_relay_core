@@ -40,7 +40,8 @@
     "email_reply_attempts",
     "email_reply_next_attempt",
     "ticket",
-    "ticket_notification"
+    "ticket_notification",
+    "automatic"
   ],
   "fields": [
     {
@@ -282,6 +283,14 @@
       "options": "Relay Ticket Notification",
       "read_only": 1,
       "description": "Set only for ticket notifications, which may cross the Contact's business links"
+    },
+    {
+      "fieldname": "automatic",
+      "fieldtype": "Check",
+      "label": "Sent automatically",
+      "default": "0",
+      "read_only": 1,
+      "description": "Sent by a flow or a campaign on its own, so it is no answer of the team"
     }
   ],
   "permissions": [

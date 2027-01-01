@@ -157,7 +157,7 @@ def record_message(row):
     if provider=='Telegram':context['chat_id']=int(row.destination)
     if provider=='Email':
         context['subject']=args['subject'];data['email']={'subject':args['subject'],'to':[row.destination],'cc':[],'attachments':[]}
-    frappe.get_doc(dict(doctype='Relay Message',relay_contact=contact,channel=doc.channel,direction='Outgoing',
+    frappe.get_doc(dict(doctype='Relay Message',automatic=1,relay_contact=contact,channel=doc.channel,direction='Outgoing',
         status={'delivered':'Delivered','read':'Read'}.get(row.delivery_status,'Sent'),content=text,message_type='text',message_data=canonical(data),
         provider_id=row.provider_id,sender_endpoint=row.destination,provider_context=canonical(context),provider_message_key=key,
         source_key=row.request_key,conversation_key=conversation_key(doc.channel,row.destination,context))).insert(ignore_permissions=True)

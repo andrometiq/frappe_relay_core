@@ -99,6 +99,11 @@ def delivery_snapshot(payload, source, context):
                                       for row in delivery_episodes(source, context)]
 
 
+def is_automatic(payload) -> int:
+    """1 for a message a flow or a campaign poll sends by itself: it is no answer of the team or the AI."""
+    return int(bool(payload.get('flow_run') or payload.get('campaign_poll')))
+
+
 def is_campaign_flow(payload):
     marker = payload.get('flow_run')
     return isinstance(marker, dict) and bool(marker.get('campaign'))
@@ -721,7 +726,7 @@ def finish(action, source, channel, context, content, result, *, commit=True):
             'sender_endpoint': source.sender_endpoint, 'provider_id': str(provider_id or ''),
             'provider_context': json.dumps(outgoing_context), 'source_key': action.request_key,
             'business_doctype':business[0], 'business_name':business[1],
-            'ticket': stored.get('ticket') or source.get('ticket'), 'send_group': stored.get('send_group'),
+            'ticket': stored.get('ticket') or source.get('ticket'), 'send_group': stored.get('send_group'), 'automatic': is_automatic(stored),
             'conversation_key': conversation_key(source.channel, source.sender_endpoint, context),
             'provider_message_key': provider_key(source.channel, source.sender_endpoint, provider_id) if provider_id else None})
         from relay_core.ticket_notifications import insert_message
