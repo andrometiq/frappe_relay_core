@@ -60,7 +60,7 @@ export function cleanSettings(settings) {
 
 export const COLORS = [['gray', 'Grey'], ['green', 'Green'], ['orange', 'Orange'], ['red', 'Red'], ['blue', 'Blue']].map(([value, label]) => ({ value, label }))
 // Results that Relay sets itself have a colour; the words of the flow are gray until its author chooses one.
-const OWN_RESULTS = { Waiting: 'blue', 'Not delivered': 'red', 'Opted out': 'orange' }
+const OWN_RESULTS = { Waiting: 'blue', 'Not delivered': 'red', 'Reminder not sent': 'red', 'Opted out': 'orange' }
 export const resultTheme = (name, colors) => colors?.[name] || OWN_RESULTS[name] || 'gray'
 
 // Every result the steps can end with, once.

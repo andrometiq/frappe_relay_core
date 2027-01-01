@@ -22,7 +22,7 @@ const names = ['Asha Traders', 'Bright Stores', 'City Garments', 'Dawn Textiles'
 const ends = ['Confirmed', 'Confirmed', 'Not confirmed', 'Accepted by silence', 'Waiting', 'Confirmed', 'Opted out', 'Not delivered'];
 const everyone = () => names.map((person, index) => ({ sheet_row: index + 2, destination: '9190000000' + String(10 + index), person, delivery: 'Read', outcome: ends[index],
   run: 'run-' + index, contact: ends[index] === 'Not delivered' ? null : 'RELAY-CON-' + index, document: 'Statement ' + person + '.pdf', ended_at: ['Waiting', 'Not delivered'].includes(ends[index]) ? null : '2027-01-04 11:2' + index + ':00', late_at: index === 3 ? '2027-01-04 15:10:00' : null,
-  late_answer: index === 3 ? 'No' : null, reminders: [0, 1, 0, 2, 1, 0, 0, 0][index], values: {},
+  late_answer: index === 3 ? 'No' : null, reminders: [0, 1, 0, 2, 1, 0, 0, 0][index], reminders_refused: index === 7 ? 1 : 0, reason: index === 7 ? 'The message was sent, but it was not delivered in time' : '', values: {},
   answers: { ...(ends[index] === 'Confirmed' ? { answer: { text: 'Yes', at: '2027-01-04 11:20:00' } } : {}),
     ...(index === 2 ? { answer: { text: 'No', at: '2027-01-04 11:20:00' }, reason: { text: 'Bill not received', at: '2027-01-04 11:22:00' } } : {}) } }));
 
@@ -44,6 +44,7 @@ async function check(width) {
     'flows.service.directory': () => ({ items: flow ? [flow] : [], next: null }),
     'flows.examples.directory': () => [{ name: example.name, title: example.title, summary: example.summary }],
     'flows.examples.read': () => example,
+    'flows.service.defaults': () => ({ execution_user: 'office@example.invalid', channel: '', campaign_channel: 'CH-1' }),
     'flows.service.references': query => [{ value: query.get('kind') === 'channel' ? 'CH-1' : 'office@example.invalid', label: query.get('kind') === 'channel' ? 'Main number' : 'Office' }],
     'display.titles': query => ({ items: JSON.parse(query.get('records')).map(row => ({ ...row, title: row.doctype === 'User' ? 'Office' : 'Main number' })) }),
     'flows.service.runs': () => ({ items: [] }),
@@ -90,10 +91,10 @@ async function check(width) {
   const step = number => page.locator('.flow-step').nth(number - 1), save = page.getByRole('button', { name: 'Save draft' }), phone = width < 900;
   await step(4).waitFor(); assert.equal(await page.locator('.flow-step.is-open').count(), 0, 'Every step starts as one line');
   assert.match(await step(1).innerText(), /Yes → 2[^]*No → 3[^]*2 reminders, then “Accepted by silence”/);
-  for (const [label, option] of [['Channel', 'Main number'], ['Run as user', 'Office']]) { await page.getByLabel(label).first().click(); await page.getByRole('option', { name: option }).click(); }
   await save.click(); await page.getByText('Saved.', { exact: true }).waitFor();
   assert.deepEqual(sent('flows.service.save').values.nodes, example.nodes, 'The editor keeps every setting of the example');
   assert.deepEqual(sent('flows.service.save').values.settings, example.settings);
+  assert.deepEqual([sent('flows.service.save').values.channel, sent('flows.service.save').values.execution_user], ['CH-1', 'office@example.invalid'], 'The only channel and the signed-in user are filled in');
   const chips = await page.locator('.flow-fields .choice-chip').allInnerTexts(); assert.deepEqual(chips.map(text => text.replace('×', '').trim()), ['Main number', 'Office']);
   await page.getByText('Not published yet').waitFor(); await fits('Editor'); await shot('flow-editor');
   await step(1).getByRole('button', { expanded: false }).click(); await step(1).getByRole('button', { name: 'Add button' }).waitFor();
@@ -147,12 +148,13 @@ async function check(width) {
   // The report, live through the socket.
   const counted = rows => Object.entries(rows).map(([outcome, count]) => ({ outcome, count }));
   campaign = { ...campaign, status: 'Completed', started_at: '2027-01-04 11:00:00', counts: { total: 8, sent: 7, delivered: 7, read: 6, replied: 4, failed: 1, queued: 0 },
-    flow: { ...campaign.flow, state: 'Open', reminders: 4, late: 1, late_answers: [{ answer: 'No', count: 1 }], colors: example.settings.colors, wrote: 4, outcomes: counted({ Confirmed: 3, 'Not confirmed': 1, 'Accepted by silence': 1, Waiting: 1, 'Opted out': 1, 'Not delivered': 1 }),
+    flow: { ...campaign.flow, state: 'Open', reminders: 4, reminders_refused: 1, late: 1, late_answers: [{ answer: 'No', count: 1 }], colors: example.settings.colors, wrote: 4, outcomes: counted({ Confirmed: 3, 'Not confirmed': 1, 'Accepted by silence': 1, Waiting: 1, 'Opted out': 1, 'Not delivered': 1 }),
       questions: [{ variable: 'answer', label: 'Answer to the template', answers: [{ answer: 'Yes', count: 3 }, { answer: 'No', count: 1 }] }, { variable: 'reason', label: 'Please tell us why the balance is not correct.', answers: [{ answer: 'Bill not received', count: 1 }] }] } };
   await page.goto('about:blank'); joined = false; await page.goto(`http://${SITE}:8001/relay#/whatsapp?tab=campaigns&campaign=${encodeURIComponent(CAMPAIGN)}`);
   const list = page.getByRole('list', { name: 'People' });
   await list.getByText('Asha Traders', { exact: true }).waitFor(); assert.equal(await list.getByRole('listitem').count(), 8);
   while (!joined) await page.waitForTimeout(50);
+  await page.getByText('Reminders sent: 4 · not sent: 1').waitFor(); await list.getByText('The message was sent, but it was not delivered in time · 1 reminder not sent').waitFor();
   await tall(2600); await shot('campaign-report'); await fits('Report'); await aligned('.flow-report-filters'); await tall();
   assert.equal(await page.getByText('2. Validate').count(), 0, 'Nothing to validate any more');
   const titles = await page.locator('.frappe-form-main .frappe-section-head strong').allInnerTexts(); assert.ok(titles.indexOf('Answers') < titles.indexOf('Progress'), titles.join());

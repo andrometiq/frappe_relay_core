@@ -85,9 +85,14 @@ function create() {
   draft.value = null; choosing.value = true
   coreApi('flows.examples.directory').then(rows => { examples.value = rows }).catch(() => {})
 }
-const createChatFlow = () => { edit(newFlow()); opened.value = 0 }
-const createCampaignFlow = () => { edit({ ...newFlow(), nodes: [newTemplateStep()] }); opened.value = 0 }
-const createExample = name => run(async () => { const { title, nodes, settings } = await coreApi('flows.examples.read', { name }); edit({ ...newFlow(), title, nodes, settings }) })
+// A new flow runs as its maker on the only channel, when the server finds one of each.
+async function started(campaign) {
+  const found = await coreApi('flows.service.defaults', {}).catch(() => ({}))
+  return { ...newFlow(), execution_user: found.execution_user || '', channel: (campaign ? found.campaign_channel : found.channel) || '' }
+}
+const createChatFlow = () => run(async () => { edit(await started(false)); opened.value = 0 })
+const createCampaignFlow = () => run(async () => { edit({ ...await started(true), nodes: [newTemplateStep()] }); opened.value = 0 })
+const createExample = name => run(async () => { const { title, nodes, settings } = await coreApi('flows.examples.read', { name }); edit({ ...await started(true), title, nodes, settings }) })
 async function loadTemplates() {
   const channel = draft.value?.channel
   templates.value = []
