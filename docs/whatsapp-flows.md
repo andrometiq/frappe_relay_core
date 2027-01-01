@@ -63,6 +63,7 @@ A step that waits for an answer has these settings. All are optional and off, so
 | Result in the report | On **End the flow** and **Hand over to a person**: the word the report counts. You choose the words |
 | No reminders from / until | For the whole flow. A reminder inside these hours goes out at their end. A time limit that only ends the flow does not wait |
 | Reply to an answer after the flow has ended | For the whole flow. Empty: no reply, but the report shows the late answer |
+| Colour of a result | For the whole flow (`colors` in the settings: gray, green, orange, red, blue). A result without one is gray |
 
 On a channel with a reply window (`reply_window_hours`, WhatsApp 24 hours), a text can reach only a person who wrote inside it. Publishing names each step or reminder where this can go wrong, for a campaign flow and for a flow with reminders or limits. A text that a late job can no longer send is left out, and the flow goes on.
 

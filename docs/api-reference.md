@@ -121,9 +121,10 @@ Message flow campaigns also have these methods. They need a Relay Communication 
 | `relay_core.campaign_flows.choices` (GET) | `name`: the flows this campaign can use, with steps and suggested buttons |
 | `relay_core.campaign_flows.configure` | `name, flow, buttons`; only for a Draft campaign |
 | `relay_core.campaign_flows.control` | `name, action`: `pause`, `resume` or `close` |
-| `relay_core.campaign_flow_report.report` (GET) | `name, outcome=None, variable=None, answer=None, query='', after=0`: 50 people a page |
+| `relay_core.campaign_flow_report.report` (GET) | `name, outcome=None, variable=None, answer=None, query='', after=0, late=0`: 50 people a page; `late=1`: only late answers |
 | `relay_core.campaign_flow_report.download` (GET) | the same filters; an Excel file |
-| `relay_core.flows.trial.run` | `nodes, settings=None, moves='[]', row=None`: play a flow without sending |
+| `relay_core.campaign_flow_report.document` (GET) | `name, row`: the file that went to the person of a sheet row |
+| `relay_core.flows.trial.run` | `nodes, settings=None, moves='[]', row=None, texts=None`: play a flow without sending |
 | `relay_core.flows.examples.directory`, `read` (GET), `add` | the ready examples; `add` saves one as a draft that is off |
 
 ## MCP

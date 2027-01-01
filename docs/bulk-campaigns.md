@@ -76,7 +76,11 @@ Before sending, choose the flow in the section **Message flow** of the Draft cam
 - **Pause reminders** stops reminders and time limits; answers still count. **End the flow** ends every open run as **Stopped** and cannot be undone. Cancelling the campaign ends its flow too. Disabling the flow stops the open runs of all its campaigns.
 - A step that hands over or makes a ticket needs a contact with a business record and a channel with a company, as in every flow.
 
-The section **Answers** shows the count for each result and answer and the list of people, with filters and an Excel file. `Waiting`, `Not delivered` (the template failed) and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow. The page updates with the existing campaign progress event, without polling.
+The section **Answers** shows the count for each result and answer and the list of people, with filters and an Excel file. `Waiting`, `Not delivered` (the template failed) and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. The page updates with the existing campaign progress event, without polling.
+
+A number without a chat gets one with its first answer or its first reminder. Relay then adds the campaign message with its file to that chat, at the time it was sent. Nothing is sent again, and a person who gets no reminder and never answers gets no chat. A campaign from a sheet creates the contacts at the upload, as before.
+
+`reply_window_hours` only counts replies. With a flow it grows to the longest time the flow can wait.
 
 Measured on a laptop with a simulated Hub and 3,000 people: runs opened in 2.6 s, first reminders queued in 104 s (new numbers need a contact first), one page of the report in 0.01 s, Excel in 0.5 s.
 
