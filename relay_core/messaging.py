@@ -584,9 +584,16 @@ def stale_receipt(action, receipt, *, accepted=False):
     return bool(previous and not accepted)
 
 
-def delivery_receipt(action, channel):
+def delivery_receipt(action, channel, *, flow=False):
+    """None when Hub never took the message. Its WhatsApp lookup says so with an error, read only for a flow's message."""
     tool = 'whatsapp.deliveries' if channel.channel == 'WhatsApp' else 'channels.deliveries'
-    result = whatsapp.client().call_tool(tool, hub_arguments(channel, {'request_key': action.request_key}))
+    try:
+        result = whatsapp.client().call_tool(tool, hub_arguments(channel, {'request_key': action.request_key}))
+    except HubError as error:
+        from relay_core.bulk_updates import NO_DELIVERY
+        if flow and NO_DELIVERY in (error.detail or ''):
+            return None
+        raise
     rows = result.get('deliveries')
     if not isinstance(rows, list): raise ValueError('Invalid delivery lookup')
     if not rows: return None
@@ -918,9 +925,11 @@ def reconcile(action):
     # Older actions were sent directly and cannot be looked up in the Hub journal.
     if not isinstance(payload.get('content'), dict):
         return {'action': doc.name, 'status': doc.status, 'message': doc.outbound_message, **({'error': action_error(doc)} if action_error(doc) else {})}
-    receipt = delivery_receipt(doc, channel)
-    if receipt is None and doc.status == 'Dispatching':
-        # Only a successful empty lookup proves admission can safely resume.
+    flow = bool(payload.get('flow_run'))
+    receipt = delivery_receipt(doc, channel, flow=flow)
+    if receipt is None and (doc.status == 'Dispatching' or flow):
+        # Only a successful empty lookup proves admission can safely resume. A flow's message also goes again after Hub
+        # was away: Hub keeps its key, so it never goes out twice; otherwise the person waits for days.
         try:
             source, channel, context = admission_scope(doc)
         except DeliverySuppressed:

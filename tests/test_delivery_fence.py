@@ -197,3 +197,40 @@ class DeliveryScopeTests(unittest.TestCase):
             fake.qb.get_query.return_value.run.side_effect=[list(range(101))]
             with self.assertRaises(messaging.DeliverySuppressed):
                 messaging.delivery_episodes(source,{'provider':'Email'})
+
+
+class HubAwayTests(unittest.TestCase):
+    """Hub gave no answer to a send, and its journal does not know the message afterwards."""
+
+    def reconcile(self, payload, status='Uncertain', lookup=None):
+        action = _dict(name='action', request_key='key', status=status, operation='text', owner='staff',
+                       payload=json.dumps({'tool': 'whatsapp.execute', 'arguments': {'to': 'peer'}, 'content': {}, **payload}))
+        action.check_permission = Mock()
+        channel, source = _dict(name='channel', channel='WhatsApp'), _dict(name='source')
+        self.hub = Mock()
+        self.hub.call_tool.side_effect = [lookup or messaging.HubError('rejected', detail='delivery unavailable'), {'messages': [{'id': 'wamid'}]}]
+        with patch.object(messaging, 'document_name'), patch.object(messaging.frappe, 'get_doc', return_value=action, create=True), \
+                patch.object(messaging.whatsapp, 'client', return_value=self.hub), \
+                patch.object(messaging, 'hub_arguments', side_effect=lambda channel, values: values), \
+                patch.object(messaging, 'action_target', return_value=(source, channel, {})), \
+                patch.object(messaging, 'admission_scope', return_value=(source, channel, {})), \
+                patch.object(messaging, 'require_reply_window'), patch.object(messaging, 'delivery_fence'), \
+                patch.object(messaging, 'finish', side_effect=lambda *args: args[-1]):
+            return messaging.reconcile('action')
+
+    def test_a_flow_message_hub_never_took_goes_again_with_its_key(self):
+        for status in ('Uncertain', 'Dispatching'):
+            with self.subTest(status=status):
+                self.assertEqual(self.reconcile({'flow_run': {'name': 'run'}}, status), {'messages': [{'id': 'wamid'}]})
+                self.hub.call_tool.assert_called_with('whatsapp.execute', {'to': 'peer', 'request_key': 'key'})
+
+    def test_staff_and_ai_messages_are_never_sent_again(self):
+        for payload in ({}, {'automation_run': 'run'}):
+            with self.subTest(payload=payload), self.assertRaises(messaging.HubError):
+                self.reconcile(payload)
+            self.assertEqual(self.hub.call_tool.call_count, 1)
+
+    def test_a_hub_that_is_still_away_proves_nothing(self):
+        with self.assertRaises(messaging.HubError):
+            self.reconcile({'flow_run': {'name': 'run'}}, lookup=messaging.HubError('Hub is unreachable'))
+        self.assertEqual(self.hub.call_tool.call_count, 1)
