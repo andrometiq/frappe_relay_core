@@ -975,29 +975,29 @@ Create a ticket from 1-50 readable messages of one business scope, or of one con
 
 List tickets, newest first, with the total that match. limit sets the page size (default 30, max 200). Call again with next until next is null to read all.
 
-- **Use when:** the user asks for open, own or matching support tickets. In a customer chat, pass the chat's contact to see only that customer's tickets (those whose first message is from the contact).
+- **Use when:** the user asks for open, own or matching support tickets, or what to answer next: reply "needed" lists the open tickets whose customer waits for an answer, longest waiting first; "waiting" lists those that wait for the customer. query finds words of the title or text, and a ticket number or a part of one. In a customer chat, pass the chat's contact to see only that customer's tickets (those whose first message is from the contact).
 - **Do not use when:** you know the ticket id; use tickets_read.
-- **Returns:** {items: tickets, next: {after} or null, total: tickets that match the filters on all pages}.
+- **Returns:** {items: tickets, each with reply (needed, waiting or empty) and waiting_since, next: {after} or null, total: tickets that match the filters on all pages}.
 - **Common errors:** "Invalid ticket search"; "Not permitted" without a Relay role.
-- **Arguments:** `query`?, `ticket_status`?, `mine`?, `contact`?, `after`?, `limit`?
+- **Arguments:** `query`?, `ticket_status`?, `mine`?, `contact`?, `after`?, `limit`?, `reply`?
 
 ### `tickets_read` (R)
 
-Read one ticket with its linked messages and a page of its transcript.
+Read one ticket: its linked messages, a page of its transcript, and what happened on it since.
 
 - **Use when:** you work on a ticket or need its history.
 - **Do not use when:** you only need the list; use tickets_list.
-- **Returns:** {ticket: the ticket, transcript: {items, next}, ticket_types: the valid ticket type names}.
+- **Returns:** {ticket: the ticket, transcript: {items, next}, ticket_types: the valid ticket type names, conversation: {messages: the newest messages of its chat on the chat's own channel with the sender, more: older ones exist (messages_list), history: status and owner changes, waiting_since: the customer's first unanswered message or null}, comments: the internal notes, mentioned_tickets: {name, subject, ticket_status} of the tickets that the notes name and the user may read}. A scoped agent gets no history, comments or mentioned_tickets.
 - **Common errors:** "Not found" or "Not permitted" for a ticket outside the user's scope.
 - **Arguments:** `name`, `after`?
 
 ### `tickets_update` (W)
 
-Change a ticket: set status or type, assign to a user, claim it from AI, close it, or add an internal comment.
+Change a ticket: set status or type, assign to a user, claim it from AI, close or reopen it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the emails of colleagues to notify as mentions. The customer never sees a comment.
 
-- **Use when:** the user asks to move, hand over, take or close a ticket.
+- **Use when:** the user asks to move, hand over, take, close or reopen a ticket, or to leave a note on it.
 - **Do not use when:** you want to message the customer; use chat_send_text.
-- **Returns:** the updated ticket fields.
-- **Common errors:** value is required for status (a status name), type (a ticket type name; an unknown one fails with the valid names), assign (a user email) and comment (text); "Not permitted" when assigning without the manager role.
-- **Arguments:** `name`, `action`, `value`?
+- **Returns:** the updated ticket fields; for comment, all comments of the ticket.
+- **Common errors:** value is required for status (a status name), type (a ticket type name; an unknown one fails with the valid names), assign (a user email) and comment (text); mentions go with comment only; "Not permitted" when assigning without the manager role, or when a mentioned colleague cannot read the ticket.
+- **Arguments:** `name`, `action`, `value`?, `mentions`?
 

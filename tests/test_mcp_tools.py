@@ -102,7 +102,8 @@ CASES = {
                      ((), {'query': 'late', 'ticket_status': None, 'mine': None, 'contact': CON, 'after': None, 'limit': 30,
                            'with_total': 1})),
     'tickets_read': ({'name': 'TKT-00001'}, [('relay_core.tickets', 'read', {}), ('relay_core.tickets', 'transcript', {}),
-                                             ('relay_core.ticket_settings', 'type_names', ['General'])], (('TKT-00001',), {})),
+                                             ('relay_core.ticket_settings', 'type_names', ['General']),
+                                             ('relay_core.mcp_tools.tickets', 'activity', {'comments': []})], (('TKT-00001',), {})),
     'tickets_create': ({'subject': 'Late', 'messages': [MSG]}, [('relay_core.tickets', 'create', {})],
                        (('Late', [MSG]), {'brief': '', 'ticket_type': None, 'assigned_to': ''})),
     'tickets_update': ({'name': 'TKT-00001', 'action': 'status', 'value': 'Closed'}, [('relay_core.tickets', 'update_status', {})],
@@ -323,6 +324,42 @@ class WrappedCallTests(unittest.TestCase):
         with self.assertRaises(registry.ToolError):
             registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='type')
 
+    def test_tickets_list_filters_by_who_waits_for_an_answer(self):
+        page = {'items': [], 'next': None, 'total': 0}
+        _, (target,) = run_case('tickets_list', {'reply': 'needed'}, [('relay_core.tickets', 'directory', page)])
+        self.assertEqual(target.call_args.kwargs['reply'], 'needed')
+        self.assertIn('must be one of', check(registry.TOOLS['tickets_list'].schema, {'reply': 'late'}))
+
+    def test_tickets_update_mentions_colleagues_in_a_comment_only_and_reopens(self):
+        comment = {'name': 'TKT-00001', 'action': 'comment', 'value': 'Same as TKT-00042', 'mentions': ['b@example.test']}
+        self.assertIsNone(check(registry.TOOLS['tickets_update'].schema, comment))
+        self.assertIsNotNone(check(registry.TOOLS['tickets_update'].schema, {**comment, 'mentions': ['Bala']}))
+        _, (target,) = run_case('tickets_update', comment, [('relay_core.ticket_tags', 'add_comment', [])])
+        target.assert_called_once_with('TKT-00001', 'Same as TKT-00042', mentions=['b@example.test'])
+        with self.assertRaises(registry.ToolError):
+            registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='close', mentions=['b@example.test'])
+        _, (_, target) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'reopen'},
+                                  [('relay_core.ticket_settings', 'status_of', 'Open'), ('relay_core.tickets', 'update_status', {})])
+        target.assert_called_once_with('TKT-00001', 'Open')
+
+    def test_ticket_activity_names_the_mentioned_tickets_and_hides_the_teams_side_from_a_scoped_agent(self):
+        from relay_core.mcp_tools import tickets
+        chat = {'messages': [{'message': str(index)} for index in range(40)], 'more': False, 'history': [{'field': 'assigned_to'}], 'waiting_since': None}
+        notes = [{'body': 'See TKT-00042 and TKT-00001, TKT-00042 again'}]
+        with patch('relay_core.ticket_chat.read', return_value=chat), patch('relay_core.ticket_tags.comments', return_value=notes) as comments, \
+                patch('relay_core.ticket_refs.readable', return_value=[{'name': 'TKT-00042'}]) as readable, \
+                patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False) as scoped:
+            result = tickets.activity('TKT-00001')
+            readable.assert_called_once_with(['TKT-00042'])
+            self.assertEqual(result['mentioned_tickets'], [{'name': 'TKT-00042'}])
+            self.assertEqual((len(result['conversation']['messages']), result['conversation']['more']), (30, True))
+            comments.reset_mock()
+            scoped.return_value = True
+            result = tickets.activity('TKT-00001')
+            self.assertEqual(list(result), ['conversation'])
+            self.assertNotIn('history', result['conversation'])
+            comments.assert_not_called()
+
     def test_list_tools_take_a_page_limit_up_to_200_and_return_the_total(self):
         cases = (('tickets_list', {'limit': 150}, 'relay_core.tickets', 'directory',
                   {'items': [], 'next': {'after': 'TKT-00001'}, 'total': 420, 'group_fields': []}),
@@ -375,7 +412,7 @@ class WrappedCallTests(unittest.TestCase):
                 patch.object(coordination, 'run', side_effect=lambda entry, arguments: entry.handler(**arguments)):
             result = registry.call('chat_send_text', {'message': MSG, 'text': 'Hi', 'request_key': KEY})
         self.assertTrue(result['isError'])
-        self.assertEqual(result['content'][0]['text'], 'Outside the 24-hour reply window')
+        self.assertTrue(result['content'][0]['text'].startswith('Outside the 24-hour reply window. Next: '))
         with patch('relay_core.api.contact_profile', side_effect=frappe.PermissionError), patch.object(frappe, 'log_error'):
             self.assertTrue(registry.call('contacts_read', {'contact': CON})['content'][0]['text'].startswith('Not permitted'))
         with patch('relay_core.api.contact_profile', side_effect=RuntimeError('secret-token-xyz')), patch.object(frappe, 'log_error'):
