@@ -21,6 +21,7 @@ KEYWORD_CACHE = 'relay_flow_keywords'
 EXIT_WORDS = {'exit', '/exit', 'cancel', '/cancel', 'stop', '/stop'}
 RUN_DAYS = 7
 TRIES = 8  # Tries of a step of a campaign flow that fails for an unknown reason.
+RECOVER = 300  # Waiting events each recovery run queues again; two workers handle about as many in a minute.
 WAIT_DAYS = 3  # How long a campaign flow waits for a channel that is off, or for Hub.
 CLAIMED_TYPES = {'', None, 'text', 'image', 'video', 'audio', 'voice', 'document', 'sticker', 'location', 'contact', 'contacts'}
 
@@ -896,11 +897,12 @@ def wake_next(event):
 
 
 def recover():
+    """Queue the waiting events again. After an outage in the middle of a campaign hundreds of people wait."""
     from relay_core.flows.due import start
     start()
     rows=frappe.get_all('Relay Flow Event',filters={'status':'Pending'},
         or_filters=[['next_attempt','is','not set'],['next_attempt','<=',frappe.utils.now_datetime()]],
-        pluck='name',order_by='name asc',limit_page_length=30)
+        pluck='name',order_by='name asc',limit_page_length=RECOVER)
     for name in rows:frappe.enqueue('relay_core.flows.service.process',name=name,queue=QUEUE,job_id='relay-flow-'+name,deduplicate=True)
 
 

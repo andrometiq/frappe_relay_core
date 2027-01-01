@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -93,6 +93,20 @@ class ChannelTests(unittest.TestCase):
             source = Path(f'relay_core/flows/{name}.py').read_text()
             for word in ("'WhatsApp'", "'Telegram'", "'Email'"):
                 self.assertNotIn(word, source, name)
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_hundreds_of_waiting_answers_are_queued_again_in_one_run(self):
+        from relay_core.flows import service
+        names = [f'RELAY-FE-{number}' for number in range(500)]
+        fake = SimpleNamespace(utils=SimpleNamespace(now_datetime=lambda: 'now'), enqueue=Mock(),
+                               get_all=lambda *args, limit_page_length, **kwargs: names[:limit_page_length])
+        with patch.object(service, 'frappe', fake), patch.object(due, 'start') as start:
+            service.recover()
+        start.assert_called_once_with()
+        self.assertEqual(fake.enqueue.call_count, service.RECOVER)
+        self.assertEqual(fake.enqueue.call_args.kwargs['job_id'], f'relay-flow-{names[service.RECOVER - 1]}')  # Never two jobs of one answer.
+        self.assertTrue(fake.enqueue.call_args.kwargs['deduplicate'])
 
 
 class ErrorTests(unittest.TestCase):
