@@ -235,8 +235,10 @@ def unread_total(key):
 def thread_unread(key, contacts=None):
     """{(relay_contact, channel, endpoint): (unread count, first unread, newest unread)} of the chat's unread threads."""
     where, values = chat_condition(key)
-    if contacts is None and key[0] == CONTACT:
-        contacts = (key[1],)
+    if contacts is None:
+        contacts = (key[1],) if key[0] == CONTACT else people(where, values)
+        if not contacts:
+            return {}
     return unread_by_thread(where, values, contacts=contacts)
 
 
@@ -263,10 +265,18 @@ def unread_by_chat(keys):
         for index, (doctype, names) in enumerate(by_doctype.items()):
             parts.append(f'(m.business_doctype=%(doctype_{index})s AND m.business_name IN %(names_{index})s)')
             values.update({f'doctype_{index}': doctype, f'names_{index}': tuple(names)})
-        rows += unread_threads(' OR '.join(parts), values, chat)
+        where = ' OR '.join(parts)
+        if contacts := people(where, values):
+            rows += unread_threads(where, values, chat, contacts=contacts)
     for row in rows:
         result.setdefault((row[0], row[1]), {})[tuple(row[2:5])] = tuple(row[5:])
     return result
+
+
+def people(where, values):
+    """The contacts with messages in these record chats. Without them unread_threads reads every thread of the site."""
+    return tuple(row[0] for row in frappe.db.sql(
+        f'SELECT DISTINCT m.relay_contact FROM `tabRelay Message` m WHERE ({where}) AND m.relay_contact IS NOT NULL', values))
 
 
 def unread_by_thread(where, values=None, contacts=None):
