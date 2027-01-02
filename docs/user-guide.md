@@ -182,7 +182,7 @@ Ticket dialog:
 | Created | Who made the ticket, and when. |
 | Assigned to | Managers change the owner. The new owner gets a notification. |
 | Comments, Add comment | Internal discussion. Pick colleagues in the mention box to notify them. On a ticket without a chat, you can mention any Relay user, and that user can then open the ticket. On a ticket with a chat, only users who can read the chat show. |
-| Reply with AI | Opens the Reply with AI dialog of the ticket's chat, with the ticket and its business record as context. The request also shows in the ticket's comments. When the AI cannot reply now, the button is disabled; point at it to see why. It shows only when AI is on. |
+| Write it with AI | The AI writes a draft into the answer box. Nothing goes to the customer until you press Send. Text that you typed before tells the AI what to say; the draft then waits beside it, and you use it, add it below yours or throw it away. "Cancel" stops it. The AI reads only the messages and facts of this ticket. It does not get internal notes or facts that only the team knows, and it cannot look up orders or invoices. When the AI cannot write now, the button is off; point at it to see why. It shows only when AI is on. |
 | Close ticket | Sets the first status of type Closed. |
 
 The Tickets page, its counts and the open-ticket counts in the inbox do not show a conversation that the AI still answers. That conversation shows here when the AI hands it to staff or when staff take over its ticket. A staff reply in the chat does not create a ticket. It keeps the AI and the automation silent in that chat for 24 hours.

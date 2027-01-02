@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { aiReplyAction, customerNames, factLines, linkedRecords, nextOpenTicket, NO_OWNER, ownerChoices, shortName, ticketAiReplyStore, upcomingTicket, waitingLook } from '../src/services/ticketPanel.js'
+import { customerNames, factLines, linkedRecords, nextOpenTicket, NO_OWNER, ownerChoices, shortName, upcomingTicket, waitingLook } from '../src/services/ticketPanel.js'
 
 const settings = { statuses: [{ name: 'Open', state: 'Open' }, { name: 'Closed', state: 'Closed' }] }
 
@@ -63,53 +62,4 @@ test('the owner picker starts with Take it and Without owner, and a search shows
   assert.deepEqual(ownerChoices(people, { me: 'me', owner: 'b' }).map(row => row.value), ['me', NO_OWNER, 'c'])
   assert.deepEqual(ownerChoices(people, { me: 'me', owner: 'me' }).map(row => row.value), [NO_OWNER, 'b', 'c'])
   assert.deepEqual(ownerChoices(people, { me: 'me', owner: 'b', query: 'ba' }), people)
-})
-
-const chat = { name: 'TKT-00042', contact: 'RELAY-CON-1', can_edit: true }
-function deferred() {
-  let resolve, reject
-  const promise = new Promise((ok, fail) => { resolve = ok; reject = fail })
-  return { promise, resolve, reject }
-}
-
-test('Reply with AI shows for an editable ticket with a chat, and is disabled with the reason while the AI cannot reply', () => {
-  const ready = { available: true, reason: '', window_open: true }
-  assert.equal(aiReplyAction({ ticket: chat, aiEnabled: false, availability: ready }), null)
-  assert.equal(aiReplyAction({ ticket: { ...chat, can_edit: false }, aiEnabled: true, availability: ready }), null)
-  assert.equal(aiReplyAction({ ticket: { ...chat, contact: null }, aiEnabled: true, availability: ready }), null)
-  assert.deepEqual(aiReplyAction({ ticket: chat, aiEnabled: true, availability: ready }), { disabled: false, title: 'Tell the AI how to reply to this customer' })
-  assert.deepEqual(aiReplyAction({ ticket: chat, aiEnabled: true, availability: { available: false, reason: 'No live AI agent answers this chat' } }),
-    { disabled: true, title: 'No live AI agent answers this chat' })
-  assert.deepEqual(aiReplyAction({ ticket: chat, aiEnabled: true, availability: null }), { disabled: true, title: 'Checking whether the AI can reply…' })
-  assert.deepEqual(aiReplyAction({ ticket: chat, aiEnabled: true, availability: null, error: 'Conversation is not accessible' }),
-    { disabled: true, title: 'Conversation is not accessible' })
-})
-
-test('the availability check asks for the ticket chat only, keeps an error and drops the answer for an older ticket', async () => {
-  const calls = [], pending = []
-  const store = ticketAiReplyStore((method, values) => { const step = deferred(); calls.push([method, values]); pending.push(step); return step.promise })
-  await store.check({ ...chat, contact: null }, true)
-  await store.check(chat, false)
-  assert.equal(calls.length, 0)
-
-  const older = store.check(chat, true)
-  const newer = store.check({ ...chat, name: 'TKT-00043', contact: 'RELAY-CON-2' }, true)
-  assert.deepEqual(calls, [['ai_reply.availability', { contact: 'RELAY-CON-1' }], ['ai_reply.availability', { contact: 'RELAY-CON-2' }]])
-  pending[1].resolve({ available: false, reason: 'Your Relay role can only read', window_open: false })
-  pending[0].resolve({ available: true, reason: '', window_open: true })
-  await Promise.all([older, newer])
-  assert.equal(store.availability.value.reason, 'Your Relay role can only read')
-
-  const failed = store.check(chat, true)
-  pending[2].reject(Error('Conversation is not accessible'))
-  await failed
-  assert.equal(store.availability.value, null)
-  assert.equal(store.error.value, 'Conversation is not accessible')
-})
-
-test('the ticket composer opens the chat Reply with AI dialog for its ticket', async () => {
-  const panel = await readFile(new URL('../src/components/tickets/TicketComposer.vue', import.meta.url), 'utf8')
-  assert.match(panel, /import\('\.\.\/messages\/AiReplyDialog\.vue'\)/)
-  assert.match(panel, /<AiReplyDialog [^>]*:ticket="ticket\.name"[^>]*@sent="aiSent"/)
-  assert.match(panel, /<Button v-else-if="aiAction"[^>]*aria-label="Write it with AI" :disabled="busy \|\| aiAction\.disabled" :title="aiAction\.title"/)
 })

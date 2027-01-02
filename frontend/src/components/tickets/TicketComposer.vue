@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Button, ErrorMessage, FeatherIcon, toast } from '@relay/ui'
 import TemplateFields from '../messages/TemplateFields.vue'
 import MentionText from './MentionText.vue'
@@ -11,15 +11,15 @@ import { useNoteTickets } from '../../composables/useNoteTickets'
 import { useStoredDraft } from '../../composables/useStoredDraft'
 import { templateParameterDescriptors } from '../../services/templateParameters'
 import { colleagueRequest, mentionedUsers } from '../../services/ticketForm'
-import { aiReplyAction, ticketAiReplyStore } from '../../services/ticketPanel'
+import { onRealtime } from '../../services/realtime'
 import { readBase64 } from '../../services/templateMedia'
+import { addBelow, aiDraftAction, ticketDraftStore } from '../../services/ticketDraft'
 import { closedWindow, fileAccept, fileChoice, isDone, responseBlocked, responseData, responseNotice } from '../../services/ticketResponse'
 
 // The answer box of a ticket: an answer on the ticket's own chat and channel, with a file where the channel takes one, an
 // internal note, or an approved template when the reply window is closed. Mount it once per ticket; drafts are kept per ticket.
 const props = defineProps({ ticket: { type: Object, required: true }, customer: String, newest: String, notes: { type: Object, required: true }, capabilities: Object, aiEnabled: Boolean, aiReplying: Boolean, busy: Boolean })
 const emit = defineEmits(['sent', 'noted', 'take-over'])
-const AiReplyDialog = defineAsyncComponent(() => import('../messages/AiReplyDialog.vue'))
 const isMobile = useMobileLayout()
 const { error: noteError, sending: noting, add: addNote } = props.notes
 const canReply = computed(() => Boolean(props.ticket.can_edit && props.ticket.messages?.length))
@@ -27,6 +27,14 @@ const mode = ref(canReply.value ? 'reply' : 'note'), box = ref(null)
 const chat = ref(null), loadError = ref(''), text = ref(''), templateId = ref(''), parameters = ref({})
 const sending = ref(false), error = ref(''), notice = ref(''), pending = ref(null)
 const note = ref(''), picked = ref(new Map())
+// Write it with AI: an empty box takes the draft; beside text that somebody typed it waits in `offer`.
+const offer = ref(''), filled = ref(false)
+const draft = ticketDraftStore(coreApi, props.ticket.name, { onText(written) {
+  if (text.value.trim() || locked.value) { offer.value = written; return }
+  text.value = written
+  filled.value = true
+} })
+const { writing: aiWriting, error: aiError } = draft
 const file = ref(null), filePicker = ref(null), uploading = ref(false)
 
 const noteMode = computed(() => mode.value === 'note')
@@ -48,12 +56,17 @@ watch(templateId, () => { parameters.value = {} }, { flush: 'sync' })
 
 // An unsettled send is kept with the draft, so coming back checks that send and never repeats it.
 useStoredDraft(() => JSON.stringify(['ticket', document.getElementById('app')?.dataset.user, props.ticket.name]),
-  () => ({ text: text.value, note: note.value, picked: [...picked.value], pending: pending.value, file: file.value }),
-  saved => { file.value = saved.file || null; text.value = saved.text; note.value = saved.note; picked.value = new Map(saved.picked); pending.value = saved.pending })
+  () => ({ text: text.value, note: note.value, picked: [...picked.value], pending: pending.value, file: file.value, aiWriting: aiWriting.value, offer: offer.value }),
+  saved => { aiWriting.value = saved.aiWriting || ''; offer.value = saved.offer || ''; file.value = saved.file || null; text.value = saved.text; note.value = saved.note; picked.value = new Map(saved.picked); pending.value = saved.pending })
 if (pending.value && canReply.value) notice.value = responseNotice(pending.value)
 
-const aiReply = ticketAiReplyStore(coreApi), aiOpen = ref(false)
-const aiAction = computed(() => aiReplyAction({ ticket: props.ticket, aiEnabled: props.aiEnabled, availability: aiReply.availability.value, error: aiReply.error.value }))
+const aiAction = computed(() => aiDraftAction({ ticket: props.ticket, aiEnabled: props.aiEnabled, state: draft.state.value, error: draft.checkError.value }))
+// The answer box shows text only in an open reply window.
+const typing = computed(() => mode.value === 'reply' && (!windowClosed.value || Boolean(pending.value)))
+function askDraft() { filled.value = false; draft.start(text.value.trim()) }
+function putDraft(written) { text.value = written; offer.value = ''; focusEnd() }
+const leave = onRealtime(draft.changed)
+onBeforeUnmount(() => { leave(); draft.dispose() })
 
 let reads = 0
 async function loadChat() {
@@ -66,7 +79,7 @@ async function loadChat() {
 }
 // A new customer message can open the reply window again.
 watch(() => canReply.value ? props.newest || props.ticket.messages.at(-1).message : '', newest => { if (newest) loadChat() }, { immediate: true })
-watch(() => [props.ticket.contact, props.ticket.can_edit, props.aiEnabled, props.ticket.messages?.length], () => aiReply.check(props.ticket, props.aiEnabled), { immediate: true })
+watch(() => [props.ticket.contact, props.ticket.can_edit, props.aiEnabled, props.ticket.messages?.length], () => { if (props.aiEnabled && props.ticket.can_edit && props.ticket.contact) draft.read() }, { immediate: true })
 
 const colleagues = (query, signal) => coreApi(...colleagueRequest(props.ticket.contact, query, true), false, { signal })
 function grow() {
@@ -76,6 +89,12 @@ function grow() {
   node.style.height = Math.min(node.scrollHeight, 150) + 'px'
 }
 watch([text, note, mode, windowClosed], () => nextTick(grow), { immediate: true })
+async function focusEnd() {
+  await nextTick()
+  const node = box.value?.querySelector('.ticket-composer__text')
+  node?.focus()
+  node?.setSelectionRange(node.value.length, node.value.length)
+}
 async function write(next) {
   mode.value = next
   await nextTick()
@@ -133,7 +152,8 @@ async function send() {
   finally { sending.value = false }
 }
 function startOver() {
-  text.value = ''; templateId.value = ''; pending.value = null; notice.value = ''; error.value = ''; file.value = null
+  text.value = ''; templateId.value = ''; pending.value = null; notice.value = ''; error.value = ''; file.value = null; offer.value = ''
+  draft.cancel()
   mode.value = 'reply'
 }
 async function saveNote() {
@@ -150,10 +170,6 @@ function keydown(event) {
   if (event.repeat) return
   if (noteMode.value) saveNote()
   else if (mode.value === 'reply') send()
-}
-function aiSent() {
-  toast('The AI writes to the customer now')
-  emit('sent')
 }
 </script>
 
@@ -175,6 +191,14 @@ function aiSent() {
       </div>
       <div v-else-if="windowClosed && !pending" class="ticket-composer__closed" role="status"><strong>{{ shut.title }}</strong><p>{{ shut.text }}</p></div>
       <textarea v-else v-model="text" class="ticket-composer__text" rows="1" maxlength="4096" aria-label="Answer" :placeholder="'Answer ' + (customer || 'the customer') + '…'" :readonly="locked" />
+      <template v-if="typing">
+        <p v-if="aiError" class="composer-error" role="alert">{{ aiError }}</p>
+        <span class="sr-only" role="status">{{ filled ? 'The draft is in the answer box. Check it before you send it.' : '' }}</span>
+        <div v-if="offer" class="ticket-composer__offer" role="group" aria-label="Draft of the AI">
+          <p>{{ offer }}</p>
+          <div><Button label="Use this text" variant="outline" size="xs" class="hit-zone" title="It replaces what you typed" :disabled="locked" @click="putDraft(offer)" /><Button label="Add below mine" variant="outline" size="xs" class="hit-zone" :disabled="locked" @click="putDraft(addBelow(text, offer))" /><Button label="Throw away" variant="ghost" size="xs" class="hit-zone" @click="offer = ''" /></div>
+        </div>
+      </template>
       <p v-if="file || uploading" class="ticket-composer__file"><FeatherIcon name="paperclip" :size="16" /><span>{{ uploading ? 'Adding the file…' : file.filename }}</span><Button v-if="file" icon="x" variant="ghost" size="xs" class="hit-zone" :aria-label="'Remove ' + file.filename" :disabled="locked" @click="file = null" /></p>
     </template>
     <div class="ticket-composer__tools">
@@ -184,7 +208,8 @@ function aiSent() {
           <Button icon="paperclip" variant="ghost" class="hit-zone" aria-label="Add a file" title="Add a file" :disabled="locked || uploading" @click="filePicker.click()" />
         </template>
         <Button v-if="mode === 'template'" label="Back" variant="ghost" class="hit-zone" :disabled="locked" @click="write('reply')" />
-        <Button v-else-if="aiAction" :label="isMobile ? 'With AI' : 'Write it with AI'" icon-left="sparkles" variant="ghost" class="hit-zone" aria-label="Write it with AI" :disabled="busy || aiAction.disabled" :title="aiAction.title" :aria-description="aiAction.disabled ? aiAction.title : undefined" @click="aiOpen = true" />
+        <span v-else-if="typing && aiWriting" class="ticket-composer__writing" role="status"><FeatherIcon name="sparkles" :size="16" />Writing…<Button label="Cancel" variant="ghost" size="xs" class="hit-zone" aria-label="Cancel the draft of the AI" @click="draft.cancel()" /></span>
+        <Button v-else-if="typing && aiAction" :label="isMobile ? 'With AI' : 'Write it with AI'" icon-left="sparkles" variant="ghost" class="hit-zone" aria-label="Write it with AI" :disabled="locked || Boolean(offer) || aiAction.disabled" :title="aiAction.title" :aria-description="aiAction.title" @click="askDraft" />
       </template>
       <Button v-if="canReply && mode !== 'template'" :label="noteMode ? 'Back to the answer' : isMobile ? 'Note' : 'Internal note'" :icon-left="noteMode ? 'corner-up-left' : 'lock'" variant="ghost" class="hit-zone" :aria-label="noteMode ? undefined : 'Internal note'" :disabled="sending || noting" @click="write(noteMode ? 'reply' : 'note')" />
       <Button v-if="noteMode" type="submit" class="ticket-composer__send is-note" icon-left="lock" label="Add note" variant="solid" :loading="noting" :disabled="!note.trim()" />
@@ -192,8 +217,6 @@ function aiSent() {
       <Button v-else type="submit" class="ticket-composer__send" :label="pending ? 'Check delivery' : 'Send'" :icon-left="pending ? 'refresh-cw' : 'send'" variant="solid"
         :title="blocked || (pending ? 'Check delivery' : mode === 'template' ? 'Send' : email ? 'Send · Ctrl + Enter' : 'Send · Enter')" :loading="sending" :disabled="Boolean(blocked) || uploading" />
     </div>
-    <AiReplyDialog v-if="aiOpen" v-model="aiOpen" :contact="ticket.contact" :window-open="!!aiReply.availability.value?.window_open"
-      :business-doctype="ticket.business_doctype" :business-name="ticket.business_name" :ticket="ticket.name" @sent="aiSent" />
   </form>
 </template>
 
@@ -208,6 +231,11 @@ function aiSent() {
 .ticket-composer__template { display:flex; flex-direction:column; gap:10px; }
 .ticket-composer__closed strong { font-size:15px; font-weight:600; }
 .ticket-composer__closed p { color:var(--relay-ink-3); font-size:13px; }
+/* The text of the draft is not the answer yet, so it stands apart from the box. */
+.ticket-composer__offer { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border-radius:10px; background:var(--relay-accent-soft); font-size:15px; line-height:22px; }
+.ticket-composer__offer > p { max-height:180px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.ticket-composer__offer > div { display:flex; flex-wrap:wrap; gap:8px; }
+.ticket-composer__writing { display:flex; align-items:center; gap:6px; color:var(--relay-accent-text); font-size:14px; white-space:nowrap; }
 .ticket-composer__file { display:flex; align-items:center; gap:7px; min-width:0; font-size:14px; }
 .ticket-composer__file > :deep(svg) { flex:none; color:var(--relay-ink-3); }
 .ticket-composer__file > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

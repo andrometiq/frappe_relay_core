@@ -43,7 +43,7 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     content, direction: direction === 'in' ? 'Incoming' : 'Outgoing', creation: minutesAgo(now, age) })
   const settings = structuredClone({ ...SETTINGS, can_manage: canManage })
   const tagOf = label => { const { name, colour } = settings.tags.find(tag => tag.label === label); return { name, label, colour } }
-  const files = new Map()
+  const files = new Map(), drafts = new Map()
   const tickets = (empty ? [] : SEEDS).map(([subject, customer, person, ticket_type, ticket_status, assigned_to, age, business_doctype, state, brief, messages], index) => {
     const contact = messages.length ? 'RELAY-CON-' + String(index + 1).padStart(10, '0') : null
     return { name: 'TKT-' + String(1042 - index).padStart(5, '0'), subject, brief, ticket_type, ticket_status, assigned_to, owner: 'Administrator', creation: minutesAgo(now, age),
@@ -175,7 +175,10 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
       return { status: 'Submitted', message: sent.message }
     },
     'whatsapp.execute': () => ({ data: [{ id: 'T1', name: 'order_update', language: 'en', status: 'APPROVED', category: 'UTILITY', components: [{ type: 'BODY', text: 'Hello {{1}}, here is an update on your order {{2}}.' }] }], paging: {} }),
-    'ai_reply.availability': () => ({ available: true, reason: '', window_open: windowOpen }), 'ai_reply.request': () => ({ name: 'NOTE-1' }),
+    // The draft of the AI stays "Writing" until the check ends it with desk.write(name, values); the live event is the check's too.
+    'ticket_drafts.read': ({ name }) => ({ available: true, reason: '', draft: drafts.get(name) || null }),
+    'ticket_drafts.start': ({ name, draft }) => { drafts.set(name, { id: draft, status: 'Writing', text: '', error: '', seconds: 90 }); return drafts.get(name) },
+    'ticket_drafts.cancel': ({ name }) => { drafts.delete(name); return { draft: null } },
     'api.contact_details': () => ({ links: [{ doctype: 'Address', name: 'Main Road Shop' }] }),
     'display.titles': ({ records }) => ({ items: JSON.parse(records).map(({ doctype, name }) => ({ doctype, name, title: PEOPLE[name] || name })) }),
     'user_profiles.cards': ({ users }) => ({ items: JSON.parse(users).map(user => ({ user, full_name: PEOPLE[user] || user, status: 'Available' })) }),
@@ -204,7 +207,7 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     'message_reads.cursors': () => ({ readers: [] }), 'inbox.presence': () => ({ users: [] }), 'inbox.read': () => ({ unread: 0, can_assign: true, assignment: {} }),
   })
   return {
-    tickets, calls, fail(method, message = 'The server did not answer. Try again.') { failure = method ? { method, message } : null },
+    tickets, calls, write(name, values) { Object.assign(drafts.get(name), values) }, fail(method, message = 'The server did not answer. Try again.') { failure = method ? { method, message } : null },
     reply(method, values) {
       calls.push({ method, values })
       if (failure?.method === method) throw Error(failure.message)
@@ -214,12 +217,23 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
   }
 }
 
-// Serve the built UI and the desk on one origin, without a server process. `delays` holds answers back by method.
-export async function openTicketDesk(page, { dist, desk, hash = '#/tickets', theme = 'light', delays = {}, origin = 'http://relay.test' }) {
+// Serve the built UI and the desk on one origin, without a server process. With `live` the page also gets a
+// made-up live connection: desk.live(event) sends an event and desk.drop() breaks the line, which the page connects again. `delays` holds answers back by method.
+export async function openTicketDesk(page, { dist, desk, hash = '#/tickets', theme = 'light', delays = {}, live = false, origin = 'http://relay.test' }) {
   const { readFile } = await import('node:fs/promises')
   const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml' }
   const unknown = []
   await page.addInitScript(value => { try { localStorage.setItem('theme', value) } catch {} }, theme)
+  if (live) await page.routeWebSocket(/\/socket.io\//, socket => {
+    let space = ''
+    desk.live = event => socket.send('42' + space + JSON.stringify(['relay_changed', event]))
+    desk.drop = () => socket.close()
+    socket.onMessage(text => {
+      if (text === '3') return
+      if (text.startsWith('40')) { space = text.slice(2).replace(/,?$/, ','); socket.send('40' + space + JSON.stringify({ sid: 'made-up' })) }
+    })
+    socket.send('0' + JSON.stringify({ sid: 'made-up', upgrades: [], pingInterval: 60000, pingTimeout: 60000 }))
+  })
   await page.context().route(origin + '/**', async route => {
     const url = new URL(route.request().url())
     if (url.pathname.startsWith('/api/method/')) {
@@ -238,7 +252,7 @@ export async function openTicketDesk(page, { dist, desk, hash = '#/tickets', the
     const path = url.pathname === '/relay' ? 'site.html' : url.pathname.replace('/assets/relay_core/relay/', '')
     try {
       let body = await readFile(dist + '/' + path)
-      if (path === 'site.html') body = String(body).replace('<div id="app"></div>', `<div id="app" data-user="${ME}" data-csrf="test-token"></div>`)
+      if (path === 'site.html') body = String(body).replace('<div id="app"></div>', `<div id="app" data-user="${ME}" data-csrf="test-token"${live ? ' data-site="relay.test"' : ''}></div>`)
       await route.fulfill({ body, contentType: types[path.split('.').pop()] || 'application/octet-stream' })
     } catch { await route.fulfill({ status: 404, body: '' }) }
   })

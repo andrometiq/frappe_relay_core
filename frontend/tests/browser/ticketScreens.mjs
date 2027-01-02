@@ -7,13 +7,13 @@ const { chromium } = await import(playwright)
 const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] })
 const TICKET = '#/tickets?ticket='
 
-async function open(width, { hash = '#/tickets', ...options } = {}) {
+async function open(width, { hash = '#/tickets', live = false, ...options } = {}) {
   const phone = width <= 768
   const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, ...(phone ? { isMobile: true, hasTouch: true } : {}) })
   const page = await context.newPage(), desk = ticketDesk(options), errors = []
   page.setDefaultTimeout(8000)
   page.on('pageerror', error => errors.push(error.message))
-  await openTicketDesk(page, { dist, desk, hash })
+  await openTicketDesk(page, { dist, desk, hash, live })
   const calls = method => desk.calls.filter(call => call.method === method)
   const sent = async (method, count = 1) => {
     for (let i = 0; i < 100 && calls(method).length < count; i++) await page.waitForTimeout(50)
@@ -308,10 +308,90 @@ const checks = {
     assert.deepEqual([values.kind, values.data.name], ['template', 'order_update'])
     await done()
   },
-  async 'Write it with AI opens its dialog'(width) {
-    const { page, button, done } = await open(width, { hash: TICKET + 'TKT-01042' })
+  async 'the AI puts a draft into the empty box and only Send sends it'(width) {
+    const { page, desk, sent, calls, button, fits, done } = await open(width, { live: true, hash: TICKET + 'TKT-01042' })
+    const box = page.getByRole('textbox', { name: 'Answer' })
     await button('Write it with AI').click()
-    await page.getByRole('dialog').waitFor()
+    await page.getByText('Writing…').waitFor()
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.deepEqual([(await sent('ticket_drafts.start')).name, (await sent('ticket_drafts.start')).hint], ['TKT-01042', ''])
+    await fits('while the AI writes')
+    desk.write('TKT-01042', { status: 'Ready', text: 'We are checking it with the transport.' })
+    desk.live({ kind: 'ticket_draft', ticket: 'TKT-01042' })
+    await page.getByText('Writing…').waitFor({ state: 'detached' })
+    await page.waitForFunction(() => document.querySelector('.ticket-composer__text').value === 'We are checking it with the transport.')
+    assert.equal(calls('ticket_responses.send').length + calls('ai_reply.request').length + calls('messaging.send').length, 0, 'Nothing goes out by itself')
+    await box.press('End'); await box.pressSequentially(' Thank you.')
+    await button('Send').click()
+    assert.equal((await sent('ticket_responses.send')).data.text, 'We are checking it with the transport. Thank you.')
+    await done()
+  },
+  async 'typed text is the hint and never lost: use, add below or throw away'(width) {
+    const { page, desk, sent, calls, button, fits, done } = await open(width, { live: true, hash: TICKET + 'TKT-01042' })
+    const box = page.getByRole('textbox', { name: 'Answer' }), offer = page.getByRole('group', { name: 'Draft of the AI' })
+    const write = async (text, count) => {
+      await button('Write it with AI').click()
+      await sent('ticket_drafts.start', count)
+      desk.write('TKT-01042', { status: 'Ready', text }); desk.live({ kind: 'ticket_draft', ticket: 'TKT-01042' })
+      await offer.getByText(text).waitFor()
+    }
+    await box.fill('say sorry, it comes monday')
+    await write('Sorry for the delay. It comes on Monday.', 1)
+    assert.equal((await sent('ticket_drafts.start')).hint, 'say sorry, it comes monday')
+    assert.equal(await box.inputValue(), 'say sorry, it comes monday')
+    await fits('with the draft beside the text')
+    await button('Throw away').click()
+    assert.equal(await box.inputValue(), 'say sorry, it comes monday')
+    await write('Sorry, it comes on Monday.', 2)
+    await button('Add below mine').click()
+    assert.equal(await box.inputValue(), 'say sorry, it comes monday\n\nSorry, it comes on Monday.')
+    await write('It comes on Monday.', 3)
+    await button('Use this text').click()
+    assert.equal(await box.inputValue(), 'It comes on Monday.')
+    assert.equal(await offer.count(), 0)
+    assert.equal(calls('ticket_responses.send').length, 0)
+    await done()
+  },
+  async 'a draft can be cancelled, a failure is said in plain words and a reconnect reads once'(width) {
+    const { page, desk, sent, calls, button, done } = await open(width, { live: true, hash: TICKET + 'TKT-01042' })
+    const box = page.getByRole('textbox', { name: 'Answer' })
+    await button('Write it with AI').click()
+    await sent('ticket_drafts.start')
+    await button('Cancel the draft of the AI').click()
+    await sent('ticket_drafts.cancel')
+    await button('Write it with AI').click()
+    await sent('ticket_drafts.start', 2)
+    desk.write('TKT-01042', { status: 'Failed', error: 'The AI could not write a draft now. Nothing was sent.' })
+    desk.live({ kind: 'ticket_draft', ticket: 'TKT-01042' })
+    await page.locator('.ticket-composer').getByRole('alert').getByText('Nothing was sent').waitFor()
+    await button('Write it with AI').click()
+    await sent('ticket_drafts.start', 3)
+    assert.equal(await page.locator('.ticket-composer').getByRole('alert').count(), 0)
+    desk.write('TKT-01042', { status: 'Ready', text: 'Written while the line was down.' })
+    const reads = calls('ticket_drafts.read').length
+    desk.drop()
+    await page.waitForFunction(() => document.querySelector('.ticket-composer__text').value === 'Written while the line was down.')
+    assert.equal(calls('ticket_drafts.read').length, reads + 1)
+    assert.equal(await box.inputValue(), 'Written while the line was down.')
+    await done()
+  },
+  async 'a late draft never lands in another ticket and waits in its own'(width) {
+    const { page, desk, sent, title, button, done } = await open(width, { live: true, hash: TICKET + 'TKT-01042' })
+    await button('Write it with AI').click()
+    await sent('ticket_drafts.start')
+    const go = name => page.evaluate(hash => { location.hash = hash }, TICKET + name)
+    const first = await page.locator('.ticket-view h1').innerText()
+    await go('TKT-01041')
+    await page.waitForFunction(text => document.querySelector('.ticket-view h1')?.innerText !== text, first)
+    await page.locator('.ticket-composer__text').waitFor()
+    desk.write('TKT-01042', { status: 'Ready', text: 'Only for the cartons.' })
+    desk.live({ kind: 'ticket_draft', ticket: 'TKT-01042' })
+    await page.waitForTimeout(400)
+    assert.equal(await page.locator('.ticket-composer__text').inputValue(), '')
+    assert.equal(await page.getByText('Only for the cartons.').count(), 0)
+    await go('TKT-01042')
+    await title(first)
+    await page.waitForFunction(() => document.querySelector('.ticket-composer__text')?.value === 'Only for the cartons.')
     await done()
   },
   async 'statuses and types: rules, what a type is for, and tags'(width) {
