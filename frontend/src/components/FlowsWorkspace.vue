@@ -106,6 +106,7 @@ const more = useLoadMore({ loading: busy, hasMore: next, error, load: () => load
 <style scoped>
 .flows { display:flex; flex:1; flex-direction:column; min-height:0; }
 .flows__shown { display:flex; gap:6px; margin:-8px 0 4px; }
+@media (max-width:820px) { .flows__shown { margin-top:8px; } }
 .flows__starts { display:grid; gap:12px; }
 .flows__starts button { display:grid; gap:3px; width:100%; text-align:left; }
 .flows__starts button:hover { border-color:var(--relay-accent); }
