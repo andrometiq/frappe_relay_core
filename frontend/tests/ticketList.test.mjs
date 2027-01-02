@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { TICKET_TABS, activeTab, filterChips, listValues, pickFilters, rowTime, shownTags, startFilters, tabFilters, tagOptions } from '../src/services/ticketList.js'
+import { TICKET_TABS, activeTab, filterChips, listValues, narrowing, pickFilters, rowTime, shownTags, startFilters, tabFilters, tagOptions } from '../src/services/ticketList.js'
 import { emptyTicketFilters } from '../src/services/ticketSettings.js'
 
 const tab = key => TICKET_TABS.find(row => row.key === key)
@@ -9,14 +9,16 @@ const chips = filters => filterChips({ ...emptyTicketFilters(), ...filters }, na
 
 test('the list starts with the tickets to answer, and every tab knows its count', () => {
   assert.equal(activeTab(startFilters(emptyTicketFilters())).key, 'answer')
-  const counts = { totals: { needs_reply: 7, waiting: 1, unassigned: 3 }, assignees: [{ assigned_to: 'me', tickets: 4 }] }
-  assert.deepEqual(TICKET_TABS.map(row => [row.label, row.count(counts, 'me')]), [['To answer', 7], ['Mine', 4], ['Waiting for customer', 1], ['Without owner', 3], ['Done', null]])
+  const counts = { needs_reply: 7, waiting: 1, mine: 4, unassigned: 3 }
+  assert.deepEqual(TICKET_TABS.map(row => [row.label, row.count(counts)]), [['To answer', 7], ['Mine', 4], ['Waiting for customer', 1], ['Without owner', 3], ['Done', null]])
   for (const row of TICKET_TABS) assert.equal(activeTab({ ...emptyTicketFilters(), ...row.filters }), row)
 })
 
 test('a search and the filters narrow a tab, another tab keeps them, and the tabs of an owner drop the owner', () => {
   const narrowed = { ...startFilters(emptyTicketFilters()), query: 'lorry', tags: '["Urgent"]', assigned_to: 'bala' }
   assert.equal(activeTab(narrowed).key, 'answer')
+  assert.deepEqual(narrowing(narrowed), { query: 'lorry', tags: '["Urgent"]', assigned_to: 'bala' })
+  assert.deepEqual(narrowing(tab('unowned').filters), {})
   assert.deepEqual(tabFilters(tab('waiting'), narrowed), { query: 'lorry', ticket_status: '', mine: 0, tags: '["Urgent"]', assigned_to: 'bala', state: 'Open', reply: 'waiting' })
   assert.deepEqual(tabFilters(tab('mine'), narrowed), { query: 'lorry', ticket_status: '', mine: 1, tags: '["Urgent"]', state: 'Open' })
   assert.equal(tabFilters(tab('unowned'), narrowed).assigned_to, '')

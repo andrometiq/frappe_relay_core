@@ -14,7 +14,7 @@ const emit = defineEmits(['open', 'take', 'tab', 'pick', 'filter', 'replace', 'v
 const me = window.frappe?.session?.user || ''
 const root = ref(null), filterButton = ref(null), filtering = ref(false)
 const tab = computed(() => activeTab(props.filters))
-const tabs = computed(() => TICKET_TABS.map(row => ({ ...row, number: props.counts ? row.count(props.counts, me) : null })))
+const tabs = computed(() => TICKET_TABS.map(row => ({ ...row, number: props.counts ? row.count(props.counts) : null })))
 const businessLabel = name => props.businessTypes.find(row => row.value === name)?.label || name
 const chips = computed(() => filterChips(props.filters, { type: name => props.settings.types.find(row => row.name === name)?.label || name, tag: label => label,
   person: user => user === me ? 'You' : linkedTitle('User', user, 'Colleague'), status: name => statusLook(props.settings, { ticket_status: name }).label, business: businessLabel }))

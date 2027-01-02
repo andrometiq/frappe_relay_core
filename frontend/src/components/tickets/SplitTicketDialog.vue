@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Button, Dialog, ErrorMessage, FormControl } from '@relay/ui'
 import { coreApi } from '../../services/coreApi'
+import { stableSubmission } from '../../services/submission'
 import { kindLabel } from '../../services/ticketThread'
 import { ticketSubject } from '../../services/ticketForm'
 import { pickerOptions } from '../../services/ticketSettings'
@@ -27,7 +28,8 @@ async function split() {
   if (busy.value || !ready.value) return
   busy.value = true; error.value = ''
   try {
-    const made = await coreApi('ticket_problems.split', { name: props.ticket.name, messages: JSON.stringify(chosen.value), subject: subject.value.trim(), ...(type.value ? { ticket_type: type.value } : {}) }, true)
+    const payload = { name: props.ticket.name, messages: JSON.stringify(chosen.value), subject: subject.value.trim(), ...(type.value ? { ticket_type: type.value } : {}) }
+    const made = await stableSubmission('relay-split', payload, key => coreApi('ticket_problems.split', { ...payload, request_key: key }, true))
     open.value = false
     emit('created', made)
   } catch (e) { error.value = e.message }
@@ -43,6 +45,7 @@ async function split() {
         <label v-for="row in rows" :key="row.key"><input type="checkbox" :checked="chosen.includes(row.key)" @change="choose(row.key, $event.target.checked)"><span><b>{{ row.author }}</b> {{ row.text || kindLabel(row.type) }}<small>{{ dateTime(row.creation) }}</small></span></label>
       </fieldset>
       <FormControl v-model="subject" label="Title of the new ticket" maxlength="140" :disabled="busy" />
+      <small class="split-hint">The AI that answers the customer can read the title.</small>
       <FormControl v-if="types.length" v-model="type" type="select" label="Type" :options="pickerOptions(types, 'No type')" :disabled="busy" />
       <ErrorMessage :message="error" />
     </form>
@@ -61,5 +64,7 @@ label { display:flex; gap:10px; padding:8px 4px; border-radius:6px; color:var(--
 label:hover { background:var(--relay-hover); }
 label input { flex:none; width:16px; height:16px; margin-top:2px; accent-color:var(--relay-accent); }
 label span { min-width:0; overflow-wrap:anywhere; }
+small { color:var(--relay-ink-3); font-size:12px; }
+.split-hint { margin-top:-10px; }
 label small { display:block; color:var(--relay-ink-3); font-size:12px; }
 </style>

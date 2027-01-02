@@ -86,6 +86,10 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
       .sort((a, b) => query.reply === 'needed' ? waitingSince(a).localeCompare(waitingSince(b)) : b.creation.localeCompare(a.creation))
     return { items: rows.map(listRow), next: null, group_fields: query.business_type === 'Customer' ? [{ fieldname: 'state', label: 'State' }] : [] }
   }
+  function tabCounts(query) {
+    const shown = values => directory({ state: 'Open', ...query, ...values }).items.length, own = { assigned_to: undefined }
+    return { needs_reply: shown({ reply: 'needed' }), waiting: shown({ reply: 'waiting' }), mine: shown({ ...own, mine: 1 }), unassigned: shown({ ...own, assigned_to: '' }) }
+  }
   function dashboard() {
     const open = tickets.filter(row => !closed(row)), oldest = [...open].sort((a, b) => a.creation.localeCompare(b.creation))[0]
     return { totals: { open: open.length, assigned: open.filter(row => row.assigned_to).length, unassigned: open.filter(row => !row.assigned_to).length, resolved_today: 1, mentioned: open.length ? 1 : 0, needs_reply: open.filter(row => reply(row) === 'needed').length, waiting: open.filter(row => reply(row) === 'waiting').length },
@@ -125,7 +129,7 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     'ticket_refs.search': ({ query = '', ticket }) => ({ items: tickets.filter(row => row.name !== ticket && (row.name + ' ' + row.subject).toLowerCase().includes(query.toLowerCase())).slice(0, 8)
       .map(({ name, subject, ticket_status }, index) => ({ name, subject, ticket_status, same_customer: index < 1 })) }),
     'business_types.list_types': () => [{ business_doctype: 'Customer', label: 'Customer', enabled: 1 }, { business_doctype: 'Supplier', label: 'Supplier', enabled: 1 }],
-    'tickets.directory': directory, 'tickets.dashboard': dashboard, 'tickets.read': read,
+    'tickets.directory': directory, 'tickets.dashboard': dashboard, 'tickets.tab_counts': tabCounts, 'tickets.read': read,
     'ticket_dashboard.metrics': metrics, 'ticket_dashboard.todo': todo,
     'tickets.update_status': ({ name, status }) => { change(find(name), 'ticket_status', status); return write(name, { ticket_status: status }) },
     'tickets.assign': ({ name, user }) => { change(find(name), 'assigned_to', PEOPLE[user] || ''); return write(name, { assigned_to: user }) },

@@ -13,7 +13,7 @@ import { useTicketSettings } from '../composables/useTicketSettings'
 import { defaultDashboardRange, emptyTicketFilters, readTicketRoute, statusLook, ticketRoute } from '../services/ticketSettings'
 import { coreApi } from '../services/coreApi'
 import { businessTypeOptions } from '../services/ticketForm'
-import { pickFilters, startFilters, tabFilters } from '../services/ticketList'
+import { narrowing, pickFilters, startFilters, tabFilters } from '../services/ticketList'
 import { upcomingTicket } from '../services/ticketPanel'
 import { useRealtimeRefresh } from '../composables/useRealtimeRefresh'
 import { closeRoute, openRoute } from '../useViewRoute'
@@ -26,8 +26,8 @@ const typeOptions = computed(() => businessTypeOptions(businessTypes.value))
 const filters = ref(startFilters(readTicketRoute(location.hash).filters))
 const page = ref({ items: [] }), selected = ref(null), error = ref(''), saveError = ref(''), creating = ref(false)
 const listBusy = ref(false), detailBusy = ref(false), saving = ref(false)
-// The dashboard numbers count the tabs and the stat cards; they refresh with ticket events.
-const counts = ref(null)
+// The numbers of the dashboard, and those on the tabs, which follow the filters. Both refresh with ticket events.
+const counts = ref(null), tabCounts = ref(null)
 // The dashboard's range metrics, read for the range in the URL while the dashboard shows, and its to-do board.
 const range = ref(defaultDashboardRange()), metrics = ref(null), todo = ref(null)
 // The ticket to offer after the open one; it is kept when the open one leaves the list.
@@ -43,8 +43,11 @@ const listRoute = () => route('')
 watch(listRoute, hash => { if (location.hash.startsWith('#/tickets') && !selected.value) openRoute(hash, true) })
 let generation = 0, detailGeneration = 0, countGeneration = 0, metricGeneration = 0, todoGeneration = 0
 async function loadCounts() {
-  const request = ++countGeneration
-  try { const result = await coreApi('tickets.dashboard'); if (request === countGeneration) counts.value = result }
+  const request = ++countGeneration, tabs = view.value === 'tickets'
+  try {
+    const result = tabs ? await coreApi('tickets.tab_counts', narrowing(filters.value)) : await coreApi('tickets.dashboard')
+    if (request === countGeneration) (tabs ? tabCounts : counts).value = result
+  }
   catch (e) { if (request === countGeneration) error.value = e.message }
 }
 // A custom range waits for both dates; the previous figures stay until the new ones arrive.
@@ -65,7 +68,7 @@ async function loadTodo() {
 }
 watch(() => JSON.stringify(range.value), () => { metrics.value = null })
 watch([view, () => JSON.stringify(range.value)], () => { error.value = ''; loadMetrics() })
-watch(view, () => loadTodo())
+watch(view, () => { loadCounts(); loadTodo() })
 async function detail(name) {
   const request = ++detailGeneration; detailBusy.value = true
   try {
@@ -160,6 +163,7 @@ function splitOff(ticket) {
   toast('Ticket ' + ticket.name + ' created')
   load(); loadCounts()
 }
+useDebouncedSearch(() => JSON.stringify(narrowing(filters.value)), loadCounts)
 useDebouncedSearch(() => JSON.stringify(filters.value), () => load(), () => { ++generation; page.value = { items: [] }; listBusy.value = true })
 onMounted(() => {
   loadSettings().catch(e => { error.value = e.message })
@@ -187,7 +191,7 @@ const pageTitle = computed(() => view.value === 'settings' ? 'Statuses and types
       <div v-if="view === 'settings'" class="ticket-desk__settings"><TicketSettings v-if="settings.can_manage" /><p v-else class="page-note">Only a manager can change statuses and types.</p></div>
       <div v-else class="ticket-desk__dashboard"><ErrorMessage :message="error" /><TicketDashboard v-model:range="range" :settings="settings" :counts="counts" :metrics="metrics" :todo="todo" @open="select" /></div>
     </main>
-    <TicketList v-show="view === 'tickets' && !selected" ref="list" :items="page.items" :settings="settings" :counts="counts" :filters="filters" :business-types="typeOptions" :busy="listBusy" :saving="saving" :error="error"
+    <TicketList v-show="view === 'tickets' && !selected" ref="list" :items="page.items" :settings="settings" :counts="tabCounts" :filters="filters" :business-types="typeOptions" :busy="listBusy" :saving="saving" :error="error"
       @open="select" @take="take" @tab="pickTab" @pick="pick" @filter="setFilter" @replace="replaceFilters" @view="openView" @create="creating = true" @retry="load()">
       <div v-if="page.next" ref="ticketSentinel" class="h-px" aria-hidden="true" />
     </TicketList>

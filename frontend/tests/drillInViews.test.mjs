@@ -11,7 +11,7 @@ import { inputTime, siteTime } from '../src/services/campaignAudience.js'
 import { defaultDashboardRange, emptySettings, emptyTicketFilters, readTicketRoute, statusLook, ticketFilterRoute, ticketRoute } from '../src/services/ticketSettings.js'
 import { businessTypeOptions } from '../src/services/ticketForm.js'
 import { upcomingTicket } from '../src/services/ticketPanel.js'
-import { TICKET_TABS, activeTab, pickFilters, startFilters, tabFilters } from '../src/services/ticketList.js'
+import { TICKET_TABS, activeTab, narrowing, pickFilters, startFilters, tabFilters } from '../src/services/ticketList.js'
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 
@@ -39,11 +39,12 @@ function tickets(t, calls = [], failure = null, taken = null) {
     if (method === 'business_types.list_types') return [{ business_doctype: 'Customer', enabled: 1 }]
     if (values?.name === 'T-MISSING') throw Error('Ticket not found')
     if (method === 'tickets.read') return { name: values.name, status: 'Open' }
+    if (method === 'tickets.tab_counts') return { needs_reply: 1, waiting: 1, mine: 0, unassigned: 1 }
     if (method === 'tickets.dashboard') return { totals: { open: 2, assigned: 1, unassigned: 1, resolved_today: 0, needs_reply: 1, waiting: 1 }, statuses: [], assignees: [], business_types: [], oldest_open: null, recent: [] }
     return { items: [], next: null }
   }
   return component(t, 'TicketsWorkspace.vue', { coreApi: api, inject: () => ref({ ai: true }), nextTick, statusLook, upcomingTicket, emptyTicketFilters, readTicketRoute, ticketRoute, linkedTitle: () => '', toast: () => {},
-    startFilters, tabFilters, pickFilters, businessTypeOptions, defaultDashboardRange, useTicketSettings: () => ({ settings: ref(emptySettings()), load: async () => {} }) },
+    startFilters, tabFilters, pickFilters, narrowing, businessTypeOptions, defaultDashboardRange, useTicketSettings: () => ({ settings: ref(emptySettings()), load: async () => {} }) },
   ['selected', 'select', 'close', 'error', 'page', 'setFilter', 'pickTab', 'pick', 'openView', 'view', 'filters', 'readRoute', 'update', 'take', 'saveError', 'load', 'nextTicket', 'refreshView'])
 }
 const tab = key => TICKET_TABS.find(row => row.key === key)
@@ -108,9 +109,10 @@ test('a ticket event refreshes the list only while it shows, and the counts once
   const calls = []
   const state = await tickets(t, calls)
   const count = method => calls.filter(([name]) => name === method).length
-  let before = [count('tickets.directory'), count('tickets.dashboard')]
+  let before = [count('tickets.directory'), count('tickets.tab_counts')]
   await state.refreshView()
-  assert.deepEqual([count('tickets.directory') - before[0], count('tickets.dashboard') - before[1]], [1, 1])
+  assert.deepEqual([count('tickets.directory') - before[0], count('tickets.tab_counts') - before[1]], [1, 1])
+  assert.equal(count('tickets.dashboard'), 0, 'The list asks only for the numbers on its tabs')
   state.view.value = 'dashboard'
   await settle()
   before = [count('tickets.directory'), count('tickets.dashboard')]

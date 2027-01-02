@@ -4,10 +4,10 @@ import { waitingLook } from './ticketPanel.js'
 
 // The tabs of the ticket list. `own` tabs fix the owner, so the owner filter does not apply there.
 export const TICKET_TABS = Object.freeze([
-  { key: 'answer', label: 'To answer', filters: { state: 'Open', reply: 'needed' }, count: counts => counts.totals.needs_reply },
-  { key: 'mine', label: 'Mine', filters: { state: 'Open', mine: 1 }, own: true, count: (counts, me) => counts.assignees.find(row => row.assigned_to === me)?.tickets },
-  { key: 'waiting', label: 'Waiting for customer', filters: { state: 'Open', reply: 'waiting' }, count: counts => counts.totals.waiting },
-  { key: 'unowned', label: 'Without owner', filters: { state: 'Open', assigned_to: '' }, own: true, count: counts => counts.totals.unassigned },
+  { key: 'answer', label: 'To answer', filters: { state: 'Open', reply: 'needed' }, count: counts => counts.needs_reply },
+  { key: 'mine', label: 'Mine', filters: { state: 'Open', mine: 1 }, own: true, count: counts => counts.mine },
+  { key: 'waiting', label: 'Waiting for customer', filters: { state: 'Open', reply: 'waiting' }, count: counts => counts.waiting },
+  { key: 'unowned', label: 'Without owner', filters: { state: 'Open', assigned_to: '' }, own: true, count: counts => counts.unassigned },
   { key: 'done', label: 'Done', filters: { state: 'Closed' }, count: () => null },
 ])
 
@@ -16,6 +16,8 @@ const EMPTY_COUNTS = ['assigned_to', 'ticket_type', 'group']
 const isSet = ([key, value]) => (value && value !== '0') || (value === '' && EMPTY_COUNTS.includes(key))
 // Narrowing a tab keeps it active.
 const isNarrowing = ([key, value]) => ['query', 'ticket_type', 'tags', 'business_type'].includes(key) || (key === 'assigned_to' && value !== '')
+// What narrows every tab alike, for the numbers on the tabs.
+export const narrowing = filters => Object.fromEntries(Object.entries(filters).filter(isSet).filter(isNarrowing))
 const same = entries => JSON.stringify(entries.map(([key, value]) => [key, String(value)]).sort())
 
 export function activeTab(filters) {
@@ -31,8 +33,8 @@ export function startFilters(filters) {
 
 // Another tab keeps the search and the chosen filters.
 export function tabFilters(tab, filters) {
-  const kept = Object.entries(filters).filter(isSet).filter(isNarrowing).filter(([key]) => !tab.own || key !== 'assigned_to')
-  return { ...emptyTicketFilters(), ...Object.fromEntries(kept), ...tab.filters }
+  const { assigned_to: owner, ...kept } = narrowing(filters)
+  return { ...emptyTicketFilters(), ...kept, ...(owner && !tab.own ? { assigned_to: owner } : {}), ...tab.filters }
 }
 
 // The values of a list filter: a JSON list, or one plain value as in links of the dashboard.
