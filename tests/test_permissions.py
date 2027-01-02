@@ -359,7 +359,7 @@ class MetadataTests(unittest.TestCase):
             'Relay Automation Policy':'channel', 'Relay Email Rule':'channel',
             'Relay Email Preference':'user', 'Relay User Profile':'user', 'Relay Contact Type':'business_doctype',
             'Relay Business Group Claim':'claim_key', 'Relay Chat Claim':'relay_contact', 'Relay Pending Receipt':'record_key',
-            'Relay WhatsApp Template':'record_key', 'Relay Campaign':'title', 'Relay Document Action':'title',
+            'Relay WhatsApp Template':'record_key', 'Relay Document Action':'title',
             'Relay WhatsApp Billing Month':'record_key',
             'Relay AI Capability':'capability_key', 'Relay AI Playbook':'playbook_key', 'Relay WhatsApp Signup':'session_id',
             'Relay Ticket Status':'label', 'Relay Ticket Category':'label', 'Relay Ticket Type':'label', 'Relay Ticket Tag':'label',
@@ -374,6 +374,9 @@ class MetadataTests(unittest.TestCase):
                 self.assertTrue(key['unique'] and key['read_only'] and key['reqd'])
             elif doc['name']=='Relay Business Event Delivery':
                 self.assertEqual(doc['autoname'],'format:RELAY-BED-{event_key}')
+            elif doc['name']=='Relay Campaign':
+                # A draft can get another title; with field:title every save would put the first one back.
+                self.assertNotIn('autoname',doc)
             elif doc['name'] in field_names:
                 field = field_names[doc['name']]
                 self.assertEqual(doc['autoname'], 'field:' + field)
