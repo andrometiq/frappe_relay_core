@@ -133,6 +133,7 @@ FAMILIES = {
     'tickets_read': ({'name': 'TKT-1'}, {'name': 'TKT-2'}),
     'tickets_update': ({'name': 'TKT-1', 'action': 'close'}, {'name': 'TKT-2', 'action': 'close'}),
     'tickets_keep': ({'messages': [OWN], 'ticket': 'TKT-1', 'request_key': 'turn-0001'}, {'messages': [OWN], 'ticket': 'TKT-2', 'request_key': 'turn-0001'}),
+    'tickets_checked': ({'message': OWN}, {'message': FOREIGN}),
     'tickets_create': ({'subject': 'Late', 'messages': [OWN]}, {'subject': 'Late', 'messages': [FOREIGN]}),
     'memory_read': ({'record_doctype': OWN_RECORD[0], 'record_name': OWN_RECORD[1]},
                     {'record_doctype': OTHER_RECORD[0], 'record_name': OTHER_RECORD[1]}),
@@ -249,6 +250,18 @@ class ScopedAgentTests(unittest.TestCase):
             with self.subTest(secret):
                 self.site.conf = {scope.SECRET: secret}
                 self.assert_only_the_guide(signed(MESSAGE))
+
+    def test_a_ticket_is_written_only_in_the_signed_chat_also_over_plain_http(self):
+        from relay_core import tickets
+        ticket = lambda *names: Row(messages=[Row(message=name) for name in names])
+        with patch.object(tickets, 'frappe', self.site):
+            self.assertTrue(tickets.in_scope(ticket(OWN, FOREIGN)), 'The first message names the chat')
+            self.assertFalse(tickets.in_scope(ticket(FOREIGN)))
+            self.assertFalse(tickets.in_scope(ticket()), 'A ticket without a chat is no chat of a customer')
+            self.site.headers.clear()
+            self.assertFalse(tickets.in_scope(ticket(OWN)), 'No signature, no chat')
+            self.site.get_roles = lambda: ['Relay Communication User']
+            self.assertTrue(tickets.in_scope(ticket(FOREIGN)))
 
     def test_the_signature_names_the_scope_chat(self):
         self.site.headers.clear()

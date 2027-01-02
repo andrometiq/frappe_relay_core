@@ -38,7 +38,7 @@ The older `relay.*` tool names still work but are not listed.
 | To tell a colleague something | `chat_comment_add` with mentions; the customer never sees it |
 | To hand a chat to someone | `chat_assign` |
 | A support case | `tickets_list`, `tickets_create`, `tickets_update`, `tickets_split` |
-| The problems of a customer you answer | `tickets_list`, then `tickets_keep` once for each problem |
+| The problems of a customer you answer | `tickets_list`, then `tickets_keep` once for each problem, and `tickets_checked` at the end |
 | Numbers of a period | `reports_activity` |
 | What happened with a customer before | `reply_context` summary, then `memory_read`; exact words: `messages_list` with query |
 
@@ -165,6 +165,7 @@ Tools with a scope target:
 - `reply_context`: `contact` is the scope chat.
 - `send_retry`: `message` is a message of the scope chat.
 - `send_status`: `message` is a message of the scope chat, or `action` is a send of the agent itself in that chat; no `batch`.
+- `tickets_checked`: `message` is a message of the scope chat.
 - `tickets_create`: every one of `messages` is a message of the scope chat.
 - `tickets_keep`: every one of `messages` is a message of the scope chat; `ticket`, when given, is a ticket of the scope chat.
 - `tickets_list`: `contact` is the scope chat.
@@ -1203,6 +1204,16 @@ Change the components of an existing template. Meta reviews it again.
 - **Common errors:** "Hub rejected this operation: <Meta reason>"; Meta limits how often an approved template can change.
 - **Arguments:** `channel`, `id`, `name`?, `components`, `category`?
 
+### `tickets_checked` (W)
+
+Say that you looked at the customer's messages up to this one and that every problem in them has its ticket.
+
+- **Use when:** you answer a customer and are done with a turn, also when it needed no ticket. Without it Relay opens the last closed ticket of the chat again after a few minutes, so that staff see the message.
+- **Do not use when:** you could not finish the turn, or you work for a colleague.
+- **Returns:** {message}.
+- **Common errors:** "Not permitted" for a message outside your scope.
+- **Arguments:** `message`
+
 ### `tickets_create` (W)
 
 Create a ticket from 1-50 readable messages of one business scope, or of one contact when the chat has no business record.
@@ -1217,11 +1228,11 @@ Create a ticket from 1-50 readable messages of one business scope, or of one con
 
 Keep one problem of a customer for the team: in the ticket that is about the same problem, or in a new one.
 
-- **Use when:** you answer a customer and staff must do something. Look at the chat's tickets first (tickets of reply_context; closed tells whether one is closed). Call it once for each problem: two problems in one message are two calls with two keys. When the customer asks for news, adds a detail or asks for the same thing again, pass that ticket, also a closed one. Give need and facts as they are now; they replace the old ones.
+- **Use when:** you answer a customer and staff must do something. Look at the chat's tickets first (tickets of reply_context; closed tells whether one is closed). Call it once for each problem: two problems in one message are two calls with two keys. When the customer asks for news, adds a detail or asks for the same thing again, pass that ticket, also a closed one; another item or a new order is a new problem. Give need and facts as they are now; they replace the old ones.
 - **Do not use when:** you make a ticket for a colleague who asked for one; use tickets_create. You change a ticket on a colleague's word; use tickets_update.
 - **Returns:** {name, ticket_status, result, came_from}. result: created; added to the open ticket; reopened, the closed ticket is open again; followed, a new ticket follows the closed one in came_from, because that was closed too long ago.
-- **Common errors:** "... is not a ticket of this chat"; "Not permitted" for a ticket outside your scope. An unknown type becomes the type for everything else, and a tag that does not exist is left out, so no problem is lost.
-- **Arguments:** `messages`, `ticket`?, `subject`?, `need`?, `facts`?, `ticket_type`?, `tags`?, `brief`?, `assigned_to`?, `request_key`
+- **Common errors:** "... is not a ticket of this chat"; "Not permitted" for a ticket outside your scope. An unknown type becomes the type for everything else, a tag that does not exist is left out, and a ticket whose owner cannot have it is made without one and says so in a note.
+- **Arguments:** `messages`, `ticket`?, `subject`?, `need`?, `facts`?, `ticket_type`?, `tags`?, `brief`?, `assigned_to`?, `waiting_for`?, `request_key`
 
 ### `tickets_list` (R)
 
@@ -1257,19 +1268,19 @@ Read one ticket: its linked messages, a page of its transcript, and what happene
 
 Move chosen messages of a ticket to a new ticket, because they are about another problem. Internal notes link the two.
 
-- **Use when:** one ticket holds two problems. When the chosen messages are all the ticket has, they stay in both.
+- **Use when:** one ticket holds several problems. When the ticket would keep no message of the customer, the chosen ones stay in both.
 - **Do not use when:** the other problem has its ticket already; use tickets_update with action messages on that one.
-- **Returns:** {name, subject, ticket_status} of the new ticket. The same messages again give the same ticket.
+- **Returns:** {name, subject, ticket_status} of the new ticket. The same request_key gives the same ticket.
 - **Common errors:** "Choose messages of the chat of this ticket"; an unknown ticket_type, with the valid names; "Not permitted" without write access.
-- **Arguments:** `name`, `messages`, `subject`, `ticket_type`?
+- **Arguments:** `name`, `messages`, `subject`, `ticket_type`?, `request_key`?
 
 ### `tickets_update` (W)
 
-Change a ticket: set status or type, take it for the user, assign it to someone, claim it from AI, close or reopen it, set its tags, say what is needed, add messages of its chat to it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the emails of colleagues to notify as mentions. The customer never sees a comment.
+Change a ticket: set status or type, take it for the user, assign it to someone, claim it from AI, close or reopen it, set its tags, say what is needed or whose turn it is, add messages of its chat to it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the emails of colleagues to notify as mentions. The customer never sees a comment.
 
 - **Use when:** the user asks to move, hand over, take, close or reopen a ticket, or to leave a note on it. take makes the user the owner of a ticket without one; claim only stops the AI in its chat.
 - **Do not use when:** you want to message the customer; use chat_send_text.
 - **Returns:** the updated ticket fields; for comment, all comments of the ticket.
-- **Common errors:** status, type, comment, tags, need and messages need value. take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. an unknown type fails with the valid names; assign without value removes the owner; mentions go with comment only; "Not permitted" when assigning without the manager role (without it, take works on a ticket that has no owner, unless the managers switched that off), or when a mentioned colleague cannot read the ticket.
+- **Common errors:** status, type, comment, tags, need, messages and waiting need value. take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. an unknown type fails with the valid names; assign without value removes the owner; mentions go with comment only; "Not permitted" when assigning without the manager role (without it, take works on a ticket that has no owner, unless the managers switched that off), or when a mentioned colleague cannot read the ticket.
 - **Arguments:** `name`, `action`, `value`?, `mentions`?
 

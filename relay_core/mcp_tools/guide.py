@@ -40,7 +40,7 @@ GUIDE = """# Relay guide
 | To tell a colleague something | `chat_comment_add` with mentions; the customer never sees it |
 | To hand a chat to someone | `chat_assign` |
 | A support case | `tickets_list`, `tickets_create`, `tickets_update`, `tickets_split` |
-| The problems of a customer you answer | `tickets_list`, then `tickets_keep` once for each problem |
+| The problems of a customer you answer | `tickets_list`, then `tickets_keep` once for each problem, and `tickets_checked` at the end |
 | Numbers of a period | `reports_activity` |
 | What happened with a customer before | `reply_context` summary, then `memory_read`; exact words: `messages_list` with query |
 

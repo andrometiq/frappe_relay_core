@@ -7,19 +7,20 @@ from relay_core.mcp_tools.registry import NAME_FIELD, PAGE_LIMIT, PAGING, READ, 
 
 DATE = {'type': 'string', 'pattern': '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}
 TICKET = {'type': 'string', 'pattern': '^TKT-[0-9]+$', 'description': 'Ticket id, TKT-#####.'}
-ACTIONS = ('status', 'type', 'assign', 'claim', 'close', 'comment', 'reopen', 'take', 'tags', 'need', 'messages')
-NEEDS_VALUE = ('status', 'type', 'comment', 'tags', 'need', 'messages')
+ACTIONS = ('status', 'type', 'assign', 'claim', 'close', 'comment', 'reopen', 'take', 'tags', 'need', 'messages', 'waiting')
+NEEDS_VALUE = ('status', 'type', 'comment', 'tags', 'need', 'messages', 'waiting')
 NEED = {'type': 'string', 'maxLength': 200, 'description': 'One sentence that tells staff what to do for this customer.'}
 FACTS = {'type': 'array', 'items': {'type': 'string', 'maxLength': 160}, 'maxItems': 3,
          'description': 'Up to 3 short lines with what is known: numbers, dates, amounts.'}
 TAGS = {'type': 'array', 'items': {'type': 'string', 'minLength': 1, 'maxLength': 40}, 'maxItems': 10,
         'description': 'Labels of tags, from tags of tickets_list or tickets_read.'}
+WAITING = {'type': 'string', 'enum': ['us', 'customer']}
 RECENT = 30
 VALUE = {'type': 'string', 'maxLength': 4000, 'description':
          'What the action needs. status: a status name from ticket_statuses of tickets_read. type: a name from ticket_types '
          'of tickets_read. tags: a JSON list with all labels the ticket shall have, such as ["Urgent"]; [] removes them. need: JSON '
          '{"need": one sentence, "facts": up to 3 short lines}; leave facts out to keep them. messages: a JSON list of message ids of the same '
-         'chat that belong to this ticket too. assign: the email of a colleague from chat_options; "" removes the owner. comment: the text. '
+         'chat that belong to this ticket too. waiting: customer when your answer asked for something nobody can go on without, else us. assign: the email of a colleague from chat_options; "" removes the owner. comment: the text. '
          'The other actions take no value.'}
 
 
@@ -50,11 +51,13 @@ def tickets_list(query='', ticket_status=None, mine=None, contact=None, after=No
 
 
 def without_notes(ticket):
-    """The ticket for this caller: an agent that answers the customer itself never sees a fact from an internal note."""
+    """The ticket for this caller: an agent that answers the customer itself never sees the internal summary or a fact from an
+    internal note."""
     from relay_core.mcp_tools.scope import is_scoped_agent
-    if not ticket.get('facts') or not is_scoped_agent():
+    if not is_scoped_agent():
         return ticket
-    return {**ticket, 'facts': [fact for fact in ticket['facts'] if not fact['note']]}
+    return {**{key: value for key, value in ticket.items() if key != 'brief'},
+            'facts': [fact for fact in ticket.get('facts') or [] if not fact['note']]}
 
 
 @tool('tickets_read', READ, obj({'name': TICKET, 'after': MESSAGE}, ('name',)), {
@@ -120,22 +123,25 @@ def tickets_create(subject, messages, brief='', ticket_type=None, assigned_to=''
                                   'need': NEED, 'facts': FACTS, 'ticket_type': NAME_FIELD, 'tags': TAGS,
                                   'brief': {'type': 'string', 'maxLength': 4000, 'description': 'What is new, for the team: the text of a new ticket, or a note on the existing one.'},
                                   'assigned_to': EMAIL | {'description': 'User email of the owner of a new ticket; default: the team rule.'},
+                                  'waiting_for': WAITING | {'description': 'customer: your answer asks for something nobody can go on without. us, the default: staff still '
+                                                            'owe something, also when you answer that it will come.'},
                                   'request_key': SAVE_KEY | {'description': 'Your own stable key for this one problem of this one turn (8-120 letters, digits, _ or -). '
                                                              'Reuse it to retry; the same key never makes a second ticket.'}},
                                  ('messages', 'request_key')), {
     'summary': 'Keep one problem of a customer for the team: in the ticket that is about the same problem, or in a new one.',
     'use_when': 'you answer a customer and staff must do something. Look at the chat\'s tickets first (tickets of reply_context; closed tells whether one is '
                 'closed). Call it once for each problem: two problems in one message are two calls with two keys. When the customer asks for news, adds a '
-                'detail or asks for the same thing again, pass that ticket, also a closed one. Give need and facts as they are now; they replace the old ones.',
+                'detail or asks for the same thing again, pass that ticket, also a closed one; another item or a new order is a new problem. Give need and facts as they are now; they replace the old ones.',
     'avoid_when': 'you make a ticket for a colleague who asked for one; use tickets_create. You change a ticket on a colleague\'s word; use tickets_update.',
     'returns': '{name, ticket_status, result, came_from}. result: created; added to the open ticket; reopened, the closed ticket is open again; followed, a '
                'new ticket follows the closed one in came_from, because that was closed too long ago.',
     'errors': '"... is not a ticket of this chat"; "Not permitted" for a ticket outside your scope. An unknown type becomes the type for everything else, '
-              'and a tag that does not exist is left out, so no problem is lost.'})
-def tickets_keep(messages, request_key, ticket=None, subject='', need='', facts=None, ticket_type=None, tags=None, brief='', assigned_to=''):
+              'a tag that does not exist is left out, and a ticket whose owner cannot have it is made without one and says so in a note.'})
+def tickets_keep(messages, request_key, ticket=None, subject='', need='', facts=None, ticket_type=None, tags=None, brief='', assigned_to='',
+                 waiting_for='us'):
     from relay_core import ticket_problems
     return ticket_problems.keep(messages, subject=subject, need=need, facts=facts, ticket_type=ticket_type, tags=tags, brief=brief,
-                                ticket=ticket, assigned_to=assigned_to, request_key=request_key)
+                                ticket=ticket, assigned_to=assigned_to, waiting_for=waiting_for, request_key=request_key)
 
 
 @tool('tickets_split', WRITE, obj({'name': TICKET, 'messages': {'type': 'array', 'items': MESSAGE, 'minItems': 1, 'maxItems': 50,
@@ -143,13 +149,25 @@ def tickets_keep(messages, request_key, ticket=None, subject='', need='', facts=
                                    'subject': {'type': 'string', 'minLength': 1, 'maxLength': 140, 'description': 'Title of the new ticket.'},
                                    'ticket_type': NAME_FIELD}, ('name', 'messages', 'subject')), {
     'summary': 'Move chosen messages of a ticket to a new ticket, because they are about another problem. Internal notes link the two.',
-    'use_when': 'one ticket holds two problems. When the chosen messages are all the ticket has, they stay in both.',
+    'use_when': 'one ticket holds several problems. When the ticket would keep no message of the customer, the chosen ones stay in both.',
     'avoid_when': 'the other problem has its ticket already; use tickets_update with action messages on that one.',
-    'returns': '{name, subject, ticket_status} of the new ticket. The same messages again give the same ticket.',
-    'errors': '"Choose messages of the chat of this ticket"; an unknown ticket_type, with the valid names; "Not permitted" without write access.'})
-def tickets_split(name, messages, subject, ticket_type=None):
+    'returns': '{name, subject, ticket_status} of the new ticket. The same request_key gives the same ticket.',
+    'errors': '"Choose messages of the chat of this ticket"; an unknown ticket_type, with the valid names; "Not permitted" without write access.'}, once=True)
+def tickets_split(name, messages, subject, ticket_type=None, request_key=None):
     from relay_core import ticket_problems
-    return ticket_problems.split(name, messages, subject, ticket_type)
+    return ticket_problems.split(name, messages, subject, ticket_type, request_key)
+
+
+@tool('tickets_checked', WRITE, obj({'message': MESSAGE | {'description': 'The newest message of the customer that you looked at.'}}, ('message',)), {
+    'summary': 'Say that you looked at the customer\'s messages up to this one and that every problem in them has its ticket.',
+    'use_when': 'you answer a customer and are done with a turn, also when it needed no ticket. Without it Relay opens the last closed ticket of the chat '
+                'again after a few minutes, so that staff see the message.',
+    'avoid_when': 'you could not finish the turn, or you work for a colleague.',
+    'returns': '{message}.',
+    'errors': '"Not permitted" for a message outside your scope.'})
+def tickets_checked(message):
+    from relay_core import ticket_chat
+    return ticket_chat.checked(message)
 
 
 def need_of(value):
@@ -167,13 +185,13 @@ def need_of(value):
                                     'mentions': {'type': 'array', 'items': EMAIL, 'maxItems': 10}},
                                    ('name', 'action')), {
     'summary': 'Change a ticket: set status or type, take it for the user, assign it to someone, claim it from AI, close or reopen it, set its tags, '
-               'say what is needed, add messages of its chat to it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the '
+               'say what is needed or whose turn it is, add messages of its chat to it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the '
                'emails of colleagues to notify as mentions. The customer never sees a comment.',
     'use_when': 'the user asks to move, hand over, take, close or reopen a ticket, or to leave a note on it. take makes the user the '
                 'owner of a ticket without one; claim only stops the AI in its chat.',
     'avoid_when': 'you want to message the customer; use chat_send_text.',
     'returns': 'the updated ticket fields; for comment, all comments of the ticket.',
-    'errors': 'status, type, comment, tags, need and messages need value. take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. '
+    'errors': 'status, type, comment, tags, need, messages and waiting need value. take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. '
               'an unknown type fails with the valid names; assign without value removes the owner; '
               'mentions go with comment only; "Not permitted" when assigning without the manager role (without it, take works on a ticket that has no owner, unless the '
               'managers switched that off), or when a mentioned '
@@ -194,6 +212,7 @@ def tickets_update(name, action, value=None, mentions=None):
                 'reopen': lambda: tickets.update_status(name, status_of('Open')),
                 'tags': lambda: ticket_problems.update_tags(name, value), 'need': lambda: ticket_problems.update_need(name, **need_of(value)),
                 'messages': lambda: ticket_problems.add_messages(name, value),
+                'waiting': lambda: ticket_problems.set_waiting(name, value),
                 'comment': lambda: ticket_tags.add_comment(name, value, **({'mentions': mentions} if mentions else {}))}
     return handlers[action]()
 
