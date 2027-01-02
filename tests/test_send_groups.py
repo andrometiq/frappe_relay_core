@@ -88,7 +88,7 @@ class SendGroupStorageTests(unittest.TestCase):
         created = []
         def get_doc(values):
             doc = _dict(values, name='outgoing'); doc.insert = Mock(return_value=doc); created.append(doc); return doc
-        fake = SimpleNamespace(db=Mock(), get_doc=get_doc)
+        fake = SimpleNamespace(db=Mock(), get_doc=get_doc, get_roles=Mock(return_value=[]))
         with patch.object(messaging, 'frappe', fake), patch.object(messaging, 'internal_save'), \
              patch.object(whatsapp_receipts, 'lock_endpoints'), patch.object(whatsapp_receipts, 'apply_pending'):
             messaging.finish(action, source, _dict(channel='WhatsApp', name='channel'), {'provider': 'WhatsApp'},

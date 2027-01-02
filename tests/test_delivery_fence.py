@@ -111,7 +111,7 @@ class DeliveryFenceTests(unittest.TestCase):
             arguments={'in_reply_to':'<incoming@example.invalid>'})
         action = _dict(name='action',operation='text',request_key='stable',source_message='source',
             owner='staff',payload=json.dumps(payload),result='{}',reload=Mock())
-        fake=SimpleNamespace(db=Mock(),session=SimpleNamespace(user='staff'),get_doc=lambda values:_dict(values,name='outgoing'))
+        fake=SimpleNamespace(db=Mock(),get_roles=Mock(return_value=[]),session=SimpleNamespace(user='staff'),get_doc=lambda values:_dict(values,name='outgoing'))
         fake.db.get_value.return_value=None
         with patch.object(messaging,'frappe',fake),patch.object(email,'frappe',fake), \
                 patch.object(messaging,'internal_save'),patch('relay_core.ticket_notifications.insert_message') as insert:
@@ -134,7 +134,7 @@ class DeliveryScopeTests(unittest.TestCase):
         from relay_core import tickets, business_routing_prompt as prompts
         state = _dict(prompt_action='prompt', relay_contact='contact', channel='email',
                       endpoint='peer@example.invalid', conversation_key='new-thread')
-        fake = SimpleNamespace(db=Mock(), qb=Mock(), _dict=_dict, get_doc=Mock(return_value=_dict(
+        fake = SimpleNamespace(db=Mock(), get_roles=Mock(return_value=[]), qb=Mock(), _dict=_dict, get_doc=Mock(return_value=_dict(
             enabled=1, channel='Email', account='local')))
         fake.db.get_value.return_value = 'contact'
         fake.qb.get_query.return_value.run.return_value = []
