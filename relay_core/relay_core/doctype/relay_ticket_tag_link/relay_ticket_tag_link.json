@@ -1,0 +1,25 @@
+{
+  "doctype": "DocType",
+  "name": "Relay Ticket Tag Link",
+  "module": "Relay Core",
+  "engine": "InnoDB",
+  "field_order": [
+    "tag"
+  ],
+  "fields": [
+    {
+      "fieldname": "tag",
+      "label": "Tag",
+      "fieldtype": "Link",
+      "options": "Relay Ticket Tag",
+      "reqd": 1,
+      "in_list_view": 1,
+      "search_index": 1
+    }
+  ],
+  "istable": 1,
+  "permissions": [],
+  "autoname": "RELAY-TKG-.##########",
+  "naming_rule": "Expression (old style)",
+  "modified": "2027-01-02 10:00:00.000000"
+}

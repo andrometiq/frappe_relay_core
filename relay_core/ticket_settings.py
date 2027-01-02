@@ -1,9 +1,12 @@
-"""Ticket statuses and types that managers configure. Each status is of type Open or Closed."""
+"""Ticket statuses, types and tags. Managers configure them, staff add tags. Each status is of type Open or Closed."""
 import frappe
 from relay_core.business_access import document_name
 
 STATUS_TYPES = ('Open', 'Closed')
-DOCTYPES = {'status': 'Relay Ticket Status', 'type': 'Relay Ticket Type'}
+DOCTYPES = {'status': 'Relay Ticket Status', 'type': 'Relay Ticket Type', 'tag': 'Relay Ticket Tag'}
+TAG_ROWS = 'Relay Ticket Tag Link'
+LABEL_LENGTH = {'status': 60, 'type': 60, 'tag': 40}
+DESCRIPTION_LENGTH = 300
 TICKET_FIELDS = {'status': 'ticket_status', 'type': 'ticket_type'}
 # 0 and empty never open a closed ticket again: a site that never chose keeps its closed tickets closed.
 REOPEN_DAYS = ('0', '1', '3', '7', '14', '30')
@@ -45,6 +48,23 @@ def type_names():
     return frappe.get_all(DOCTYPES['type'], pluck='name', order_by='sort_order asc, name asc', limit_page_length=0)
 
 
+def types_for_ai():
+    """The types an AI chooses from, as {name, description, fallback}: those with a description, or all when none has one."""
+    rows = frappe.get_all(DOCTYPES['type'], fields=['name', 'description', 'fallback'], order_by='sort_order asc, name asc', limit_page_length=0)
+    described = [row for row in rows if (row.description or '').strip()]
+    return [{'name': row.name, 'description': row.description or '', 'fallback': bool(row.fallback)} for row in described or rows]
+
+
+def fallback_type():
+    """The type for a request that fits no other, or None when no type is marked."""
+    return frappe.db.get_value(DOCTYPES['type'], {'fallback': 1}, 'name')
+
+
+def tag_names():
+    """The labels of the tags that are on, by name."""
+    return frappe.get_all(DOCTYPES['tag'], filters={'enabled': 1}, pluck='name', order_by='name asc', limit_page_length=0)
+
+
 def status_names():
     """The configured statuses as {name, state}, in their sort order."""
     return frappe.get_all(DOCTYPES['status'], fields=['name', 'state'], order_by='sort_order asc, name asc', limit_page_length=0)
@@ -78,28 +98,46 @@ def agents_take():
     return not frappe.db.get_single_value('Relay Settings', 'ticket_owner_by_managers')
 
 
+ROW_FIELDS = {'status': ['sort_order', 'state'], 'type': ['sort_order', 'description', 'fallback'], 'tag': ['enabled']}
+
+
 def _rows(kind, manager):
     doctype = DOCTYPES[kind]
-    fields = ['name', 'label', 'colour', 'sort_order'] + (['state'] if kind == 'status' else [])
-    rows = frappe.get_all(doctype, fields=fields, order_by='sort_order asc, name asc', limit_page_length=0)
+    order = 'label asc' if kind == 'tag' else 'sort_order asc, name asc'
+    rows = frappe.get_all(doctype, fields=['name', 'label', 'colour', *ROW_FIELDS[kind]], order_by=order, limit_page_length=0)
     if manager:
-        field = TICKET_FIELDS[kind]
-        used = {row[field]: row.tickets for row in frappe.get_all('Relay Ticket', filters={field: ['is', 'set']},
-                fields=[field, {'COUNT': 'name', 'as': 'tickets'}], group_by=field)}
+        used = _used_tags() if kind == 'tag' else _used_values(TICKET_FIELDS[kind])
         for row in rows:
             row['tickets'] = int(used.get(row['name'], 0))
     return rows
 
 
+def _used_values(field):
+    return {row[field]: row.tickets for row in frappe.get_all('Relay Ticket', filters={field: ['is', 'set']},
+            fields=[field, {'COUNT': 'name', 'as': 'tickets'}], group_by=field)}
+
+
+def _used_tags():
+    return {row.tag: row.tickets for row in frappe.get_all(TAG_ROWS, filters={'parenttype': 'Relay Ticket'},
+            fields=['tag', {'COUNT': 'name', 'as': 'tickets'}], group_by='tag')}
+
+
 @frappe.whitelist(methods=['GET'])
 def read():
-    """Statuses and types in one call: every Relay user reads them; the counts and edit rights are for managers."""
+    """Statuses, types and tags in one call: every Relay user reads them; the counts and edit rights are for managers."""
     from relay_core.permissions import require_access
     require_access('Relay Ticket', 'read')
     manager = bool(frappe.has_permission(DOCTYPES['status'], 'write'))
     return {'can_manage': manager, 'status_types': list(STATUS_TYPES), 'reopen_days': reopen_days(),
             'agents_take': agents_take(),
-            'statuses': _rows('status', manager), 'types': _rows('type', manager)}
+            'can_create_tags': can_create_tags(),
+            'statuses': _rows('status', manager), 'types': _rows('type', manager), 'tags': _rows('tag', manager)}
+
+
+def can_create_tags():
+    """Staff add tags while they work. An AI that answers customers uses the existing ones, so the list stays short."""
+    from relay_core.permissions import AI_AGENT, SCOPED_AGENT
+    return bool(frappe.has_permission(DOCTYPES['tag'], 'create')) and not {AI_AGENT, SCOPED_AGENT} & set(frappe.get_roles())
 
 
 def _require_manager(kind):
@@ -108,14 +146,15 @@ def _require_manager(kind):
 
 
 @frappe.whitelist(methods=['POST'])
-def save(kind, label, name=None, colour=None, state=None):
-    """Add a value, or change one: a new `label` renames it everywhere it is used."""
+def save(kind, label, name=None, colour=None, state=None, description=None, fallback=None, enabled=None):
+    """Add a value, or change one: a new `label` renames it everywhere it is used. Staff add tags; the rest is for managers."""
     document_name(label)
-    _require_manager(kind)
     doctype = _kind(kind)
-    label = (label or '').strip() if isinstance(label, str) else ''
-    if not label or len(label) > 60:
-        frappe.throw('Name must contain 1–60 characters')
+    if not (kind == 'tag' and not name and can_create_tags()):
+        _require_manager(kind)
+    label = ' '.join(label.split()) if isinstance(label, str) else ''
+    if not label or len(label) > LABEL_LENGTH[kind]:
+        frappe.throw(f'Name must contain 1–{LABEL_LENGTH[kind]} characters')
     if name is not None and name != '':
         document_name(name)
     if name:
@@ -125,11 +164,18 @@ def save(kind, label, name=None, colour=None, state=None):
     else:
         doc = frappe.new_doc(doctype)
         doc.label = label
-        doc.sort_order = (frappe.db.sql(f'select coalesce(max(sort_order), 0) from `tab{doctype}`')[0][0] or 0) + 10
+        if kind != 'tag':
+            doc.sort_order = (frappe.db.sql(f'select coalesce(max(sort_order), 0) from `tab{doctype}`')[0][0] or 0) + 10
     if colour is not None:
         doc.colour = colour
     if state is not None and kind == 'status':
         doc.state = state
+    if kind == 'type' and description is not None:
+        doc.description = description
+    if kind == 'type' and fallback is not None:
+        doc.fallback = frappe.utils.cint(fallback)
+    if kind == 'tag' and enabled is not None:
+        doc.enabled = frappe.utils.cint(enabled)
     doc.save()
     return read()
 
@@ -166,6 +212,8 @@ def remove(kind, name):
 def reorder(kind, names):
     """Set the sort order of a list from the order of `names`."""
     _require_manager(kind)
+    if kind == 'tag':
+        frappe.throw('Tags are listed by name')
     doctype = _kind(kind)
     names = frappe.parse_json(names) if isinstance(names, str) else names
     if not isinstance(names, list) or sorted(names) != sorted(frappe.get_all(doctype, pluck='name')):
@@ -195,10 +243,31 @@ def validate_status(doc):
     _keep_one_of_type(previous.state, doc.name)
 
 
+def validate_type(doc):
+    doc.description = ' '.join((doc.get('description') or '').split())
+    if len(doc.description) > DESCRIPTION_LENGTH:
+        frappe.throw(f'Description must contain at most {DESCRIPTION_LENGTH} characters')
+
+
+def keep_one_fallback(doc):
+    """The type marked last is the only one for everything else."""
+    if doc.get('fallback'):
+        frappe.db.set_value(DOCTYPES['type'], {'fallback': 1, 'name': ['!=', doc.name]}, 'fallback', 0)
+
+
+def validate_tag(doc):
+    """Insert through Desk or the API follows the same label rule as `save`."""
+    label = ' '.join((doc.label or '').split())
+    if not label or len(label) > LABEL_LENGTH['tag']:
+        frappe.throw(f'Name must contain 1–{LABEL_LENGTH["tag"]} characters')
+
+
 def block_used_setting(doc):
     """A value that tickets use is never deleted."""
     kind = next(key for key, value in DOCTYPES.items() if value == doc.doctype)
-    if frappe.db.exists('Relay Ticket', {TICKET_FIELDS[kind]: doc.name}):
-        frappe.throw(f'Tickets use "{doc.name}", so it cannot be deleted.')
+    used = (frappe.db.exists(TAG_ROWS, {'tag': doc.name}) if kind == 'tag'
+            else frappe.db.exists('Relay Ticket', {TICKET_FIELDS[kind]: doc.name}))
+    if used:
+        frappe.throw(f'Tickets use "{doc.name}", so it cannot be deleted.' + (' Switch it off instead.' if kind == 'tag' else ''))
     if kind == 'status':
         _keep_one_of_type(doc.state, doc.name)

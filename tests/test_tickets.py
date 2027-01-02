@@ -10,6 +10,7 @@ from unittest.mock import Mock, call, patch
 
 import relay_core.inbound  # noqa: F401
 import relay_core.ticket_chat  # noqa: F401  Loads with the real frappe, before the tests replace it.
+import relay_core.ticket_problems  # noqa: F401
 import relay_core.ticket_refs  # noqa: F401
 
 class TicketTests(unittest.TestCase):
@@ -38,6 +39,7 @@ class TicketTests(unittest.TestCase):
         self.contact_titles, self.module.contact_titles = self.module.contact_titles, Mock()
         self.group_tickets = self.module.group_tickets
         self.can_take, self.module.can_take = self.module.can_take, Mock(return_value=False)
+        self.enterContext(patch.object(relay_core.ticket_problems, 'frappe', self.f))
         self.module.ticket_settings = Mock()
         self.module.ticket_chat = Mock()
         self.module.ticket_chat.open_chats.return_value = {}
@@ -317,6 +319,19 @@ class TicketTests(unittest.TestCase):
                                               [['subject', 'like', '%parcel%'], 'or', ['brief', 'like', '%parcel%']]])
         self.f.get_list.return_value = rows[:3]
         self.assertIsNone(self.module.directory(contact='RELAY-CON-0000000001', limit=20)['next'])
+
+    def test_the_list_takes_several_types_and_tags_and_says_who_may_take_a_ticket(self):
+        self.f.parse_json = json.loads
+        self.f.get_list = Mock(return_value=[Record(name='TKT-00001', facts='note: Asked the godown'), Record(name='TKT-00002', assigned_to='a@example.invalid')])
+        self.module.can_take_any = Mock(return_value=True)
+        with patch.object(relay_core.ticket_problems, 'with_tags', return_value=['TKT-00001', 'TKT-00002']) as tags:
+            rows = self.module.directory(ticket_type='["Order", ""]', tags='["Urgent"]')['items']
+        tags.assert_called_once_with('["Urgent"]')
+        call = self.f.get_list.call_args
+        self.assertEqual(listed(call), {'name': ['in', ['TKT-00001', 'TKT-00002']]})
+        self.assertEqual(listed_groups(call), [[['ticket_type', 'in', ['Order']], 'or', ['ticket_type', 'is', 'not set']]])
+        self.assertEqual([row.can_take for row in rows], [True, False])
+        self.assertEqual((rows[0].facts, rows[0].tags), ([{'text': 'Asked the godown', 'note': True}], []))
 
     def test_directory_honours_a_large_limit_and_counts_every_matching_ticket(self):
         rows = [Record(name=f'TKT-{n:05d}') for n in range(151, 0, -1)]

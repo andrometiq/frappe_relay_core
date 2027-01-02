@@ -29,7 +29,7 @@ assert frappe.db.exists('Relay Contact Type', {'business_doctype': 'Customer', '
 # What migrate does for this change: the role, then the DocType JSON with its DocPerm rows.
 install_roles()
 READABLE = ('Relay Message', 'Relay Contact', 'Relay Contact Endpoint', 'Relay Channel', 'Relay Chat', 'Relay Ticket',
-            'Relay Ticket Status', 'Relay Ticket Type', 'Relay Ticket Category', 'Relay Contact Type')
+            'Relay Ticket Status', 'Relay Ticket Type', 'Relay Ticket Tag', 'Relay Ticket Category', 'Relay Contact Type')
 for doctype in READABLE:
     frappe.reload_doc('relay_core', 'doctype', frappe.scrub(doctype), force=True)
 # A bot role outside Relay with DocPerm read, as on a production site. These DocTypes had no Custom DocPerm before.

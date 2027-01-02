@@ -6,6 +6,9 @@
   "field_order": [
     "subject",
     "brief",
+    "need",
+    "facts",
+    "tags",
     "ticket_type",
     "ticket_status",
     "assigned_to",
@@ -24,7 +27,8 @@
     "source_hub_event",
     "source_provider_message_key",
     "ownership_actor",
-    "ownership_at"
+    "ownership_at",
+    "came_from"
   ],
   "fields": [
     {
@@ -37,6 +41,24 @@
       "fieldname": "brief",
       "label": "Brief",
       "fieldtype": "Small Text"
+    },
+    {
+      "fieldname": "need",
+      "label": "What is needed",
+      "fieldtype": "Data",
+      "length": 200
+    },
+    {
+      "fieldname": "facts",
+      "label": "Facts",
+      "fieldtype": "Small Text",
+      "description": "At most 3 short lines, one fact each. A line that starts with \"note: \" comes from an internal note."
+    },
+    {
+      "fieldname": "tags",
+      "label": "Tags",
+      "fieldtype": "Table",
+      "options": "Relay Ticket Tag Link"
     },
     {
       "fieldname": "ticket_type",
@@ -162,6 +184,16 @@
       "label": "Ownership changed at",
       "fieldtype": "Datetime",
       "read_only": 1
+    },
+    {
+      "fieldname": "came_from",
+      "label": "Comes from",
+      "description": "The ticket this one was split from, or the closed ticket of the same problem.",
+      "fieldtype": "Link",
+      "options": "Relay Ticket",
+      "read_only": 1,
+      "search_index": 1,
+      "no_copy": 1
     }
   ],
   "autoname": "TKT-.#####",
@@ -206,5 +238,5 @@
       "read": 1
     }
   ],
-  "modified": "2026-11-25 12:00:00.000000"
+  "modified": "2027-01-02 10:00:00.000000"
 }

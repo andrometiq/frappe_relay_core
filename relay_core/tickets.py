@@ -5,14 +5,14 @@ import re
 import json
 from contextvars import ContextVar
 import frappe
-from relay_core import ai_features, ticket_chat, ticket_refs, ticket_settings
+from relay_core import ai_features, ticket_chat, ticket_problems, ticket_refs, ticket_settings
 from relay_core.permissions import require_access, readable_contact
 from relay_core.api import page_size, validate_reference
 from relay_core.inbound import retry_callback
 
 _episode_transition = ContextVar('relay_episode_transition', default=None)
 LIST_FIELDS = ['name', 'subject', 'ticket_status', 'ticket_type', 'assigned_to', 'owner', 'creation', 'modified',
-               'business_doctype', 'business_name']
+               'business_doctype', 'business_name', 'need', 'facts']
 # An episode ticket AI still owns is its conversation record; it is staff work once staff hold it.
 STAFF_TICKETS = [['ai_disabled', '=', 1], 'or', ['active_scope_key', 'is', 'not set']]
 
@@ -387,6 +387,7 @@ def validate_ticket(doc, check_assignment=True):
     if doc.brief and (not isinstance(doc.brief, str) or len(doc.brief) > 4000):
         frappe.throw('Ticket brief must contain at most 4000 characters')
     ticket_settings.apply(doc)
+    ticket_problems.validate(doc)
     previous = doc.get_doc_before_save()
     if any(record and any(record.get(key) for key in
             ('company', 'conversation_key', 'active_scope_key', 'source_hub_event'))
@@ -579,11 +580,10 @@ def named_people(doc):
 
 @frappe.whitelist(methods=['POST'])
 def create(subject, messages=None, brief='', assigned_to='', ticket_type=None, ticket_status=None,
-           business_type=None, business_record=None, request_key=None, mentions=None):
+           business_type=None, business_record=None, request_key=None, mentions=None, need='', facts=None, tags=None):
     """A repeated request key returns the ticket it created. Without messages the ticket names its business record
     and may mention colleagues."""
-    from relay_core import locks, ticket_tags
-    from relay_core.messaging import request_hash
+    from relay_core import ticket_tags
     require_access()
     if isinstance(messages, str):
         messages = frappe.parse_json(messages)
@@ -607,7 +607,16 @@ def create(subject, messages=None, brief='', assigned_to='', ticket_type=None, t
               'assigned_to': assigned_to or None,
               'business_doctype': business_doctype, 'business_name': business_name,
               'messages': [{'message': name} for name in messages],
+              'need': ticket_problems.check_need(need), 'facts': '\n'.join(ticket_problems.fact_lines(facts)),
+              'tags': [{'tag': tag} for tag in ticket_problems.find_tags(tags)],
               'watchers': [{'user': user} for user in ticket_tags.user_list(mentions)]}
+    return insert_once(values, request_key)
+
+
+def insert_once(values, request_key=None):
+    """Insert a ticket. A repeated request key returns the ticket it made, also when two calls run at once."""
+    from relay_core import locks
+    from relay_core.messaging import request_hash
     if request_key is None:
         return insert_ticket(values)
     key = request_hash(request_key)
@@ -671,6 +680,7 @@ def update_status(name, status):
     return {'name': doc.name, 'ticket_status': doc.ticket_status}
 
 
+@frappe.whitelist(methods=['POST'])
 @retry_callback
 def update_type(name, ticket_type):
     require_access()
@@ -716,7 +726,9 @@ def read(name):
         except (frappe.PermissionError, frappe.DoesNotExistError):
             continue
     contact = links[0]['contact'] if links else None
-    return {'name': doc.name, 'subject': doc.subject, 'brief': doc.brief, 'linked_drafts': drafts,
+    return {'name': doc.name, 'subject': doc.subject, 'brief': doc.brief, 'need': doc.get('need') or '',
+            'facts': ticket_problems.read_facts(doc.get('facts')), 'tags': ticket_problems.tags_of([doc.name]).get(doc.name, []),
+            'came_from': doc.get('came_from'), 'linked_drafts': drafts,
             'ticket_type': doc.get('ticket_type'), 'ticket_status': doc.get('ticket_status'),
             'messages': links, 'creation': doc.creation, 'owner': doc.owner, 'assigned_to': doc.get('assigned_to'),
             'contact': contact, 'contact_person': frappe.db.get_value('Relay Contact', contact, 'contact') if contact else None,
@@ -992,6 +1004,12 @@ def can_take(doc):
     return bool(not doc.get('assigned_to') and doc.has_permission('write') and (can_manage() or ticket_settings.agents_take()))
 
 
+def can_take_any():
+    """The part of can_take that is the same for every ticket of a list."""
+    from relay_core.permissions import can_manage
+    return bool(frappe.has_permission('Relay Ticket', 'write') and (can_manage() or ticket_settings.agents_take()))
+
+
 def permission(doc, user=None, ptype=None):
     """Frappe's has_permission hook passes `ptype` by name."""
     from relay_core.permissions import can_read_contact_as
@@ -1084,7 +1102,8 @@ def mentioned_tickets():
 def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=None, ticket_type=None,
               exclude_assignees=None, business_type=None, state=None, assigned=None, unlinked=None,
               resolved_today=None, mentioned=None, contact=None, limit=30, with_total=0, group=None,
-              created_after=None, created_before=None, resolved_after=None, resolved_before=None, reply=None):
+              created_after=None, created_before=None, resolved_after=None, resolved_before=None, reply=None,
+              tags=None):
     """Newest tickets first, `limit` (at most 200) per page; `after` continues below the given ticket.
 
     Every word of `query` is in the subject or the brief, or is a ticket number or a part of one. `ticket_status` is one status or a JSON list of them.
@@ -1095,6 +1114,8 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     resolved in that time, as resolved_between finds them.
     `reply` keeps the open tickets that wait for the team ('needed', longest waiting first) or for the customer
     ('waiting'). Each ticket has that state as `reply` and the customer's first unanswered message as `waiting_since`.
+    `ticket_type` is one type or a JSON list of them; `tags` is a JSON list of labels, and a ticket must have every one.
+    Each ticket has `need`, `facts`, `tags` and `can_take`.
     `with_total` adds `total`, the tickets that match the filters on every page."""
     require_access()
     if not isinstance(query, str) or len(query) > 80:
@@ -1119,6 +1140,11 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         filters['ticket_status'] = status_filter(ticket_status)
     groups = ticket_refs.word_filters(query, ('subject', 'brief'))
     groups += creation_window(created_after, created_before)
+    if isinstance(ticket_type, list) or isinstance(ticket_type, str) and ticket_type.startswith('['):
+        types = ticket_problems.filter_list(ticket_type)
+        chosen = ['ticket_type', 'in', [name for name in types if name] or ['']]
+        groups.append([chosen, 'or', ['ticket_type', 'is', 'not set']] if '' in types else chosen)
+        ticket_type = None
     for field, value in (('assigned_to', assigned_to), ('ticket_type', ticket_type)):
         if value is not None:
             if not isinstance(value, str) or len(value) > 140:
@@ -1141,6 +1167,8 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     scopes = [mentioned_tickets()] if frappe.utils.cint(mentioned) else []
     if contact:
         scopes.append(contact_tickets(contact))
+    if tags:
+        scopes.append(ticket_problems.with_tags(tags))
     if resolved is not None:
         scopes.append(resolved_between(*resolved))
     if group is not None:
@@ -1172,6 +1200,11 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     columns = ticket_values(page, business_type)
     contact_titles(page)
     ticket_chat.add_reply_state(page)
+    ticket_problems.add_tags(page)
+    may_take = can_take_any()
+    for row in page:
+        row['facts'] = ticket_problems.read_facts(row.get('facts'))
+        row['can_take'] = may_take and not row.get('assigned_to')
     result = {'items': page, 'next': {'after': page[-1].name} if len(rows) > limit else None, 'group_fields': columns}
     if total is not None:
         result['total'] = total

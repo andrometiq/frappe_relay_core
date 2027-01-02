@@ -104,6 +104,43 @@ class TicketSettingsTests(unittest.TestCase):
         self.assertTrue(self.module.is_closed(Doc(ticket_status='Done')))
         self.assertFalse(self.module.is_closed(Doc(ticket_status='Started')))
 
+    def test_an_ai_chooses_from_the_types_with_a_description_or_from_all_when_none_has_one(self):
+        rows = [types.SimpleNamespace(name='Order Request', description=None, fallback=0), types.SimpleNamespace(name='Order', description='A new order', fallback=0)]
+        self.f.get_all = Mock(return_value=rows)
+        self.assertEqual(self.module.types_for_ai(), [{'name': 'Order', 'description': 'A new order', 'fallback': False}])
+        self.f.get_all.return_value = rows[:1]
+        self.assertEqual([row['name'] for row in self.module.types_for_ai()], ['Order Request'])
+
+    def test_staff_add_a_tag_but_only_a_manager_changes_one(self):
+        self.f.has_permission = Mock(side_effect=lambda doctype, ptype='read': ptype == 'create')
+        self.f.get_roles = lambda: ['Relay Communication User']
+        self.f.utils = types.SimpleNamespace(cint=int)
+        tag = self.f.new_doc = Mock(return_value=types.SimpleNamespace(save=Mock()))
+        self.module.read = Mock()
+        self.module.save('tag', ' New   shop ', colour='green')
+        self.assertEqual((tag.return_value.label, tag.return_value.colour), ('New shop', 'green'))
+        for call in (lambda: self.module.save('tag', 'Other', name='New shop'), lambda: self.module.remove('tag', 'New shop'),
+                     lambda: self.module.save('type', 'Other')):
+            with self.assertRaises(PermissionError):
+                call()
+        with self.assertRaises(ValueError):
+            self.module.save('tag', 'x' * 41)
+        self.f.get_roles = lambda: ['Relay Communication User', 'Relay AI Agent']
+        self.assertFalse(self.module.can_create_tags())
+
+    def test_a_tag_in_use_is_switched_off_not_deleted(self):
+        self.f.db.exists = Mock(return_value=True)
+        with self.assertRaisesRegex(ValueError, 'Switch it off'):
+            self.module.block_used_setting(types.SimpleNamespace(doctype='Relay Ticket Tag', name='Urgent'))
+        self.f.db.exists.assert_called_with('Relay Ticket Tag Link', {'tag': 'Urgent'})
+
+    def test_only_one_type_is_for_everything_else(self):
+        self.f.db.set_value = Mock()
+        self.module.keep_one_fallback(Doc(name='Other', fallback=1))
+        self.f.db.set_value.assert_called_once_with('Relay Ticket Type', {'fallback': 1, 'name': ['!=', 'Other']}, 'fallback', 0)
+        self.module.keep_one_fallback(Doc(name='Order', fallback=0))
+        self.f.db.set_value.assert_called_once()
+
     def test_writes_are_for_managers_only(self):
         for call in (lambda: self.module.save('status', 'Waiting', state='Open'), lambda: self.module.reorder('type', ['General']),
                      lambda: self.module.remove('type', 'General')):

@@ -17,7 +17,7 @@ RESOURCES = {
     'Relay Case': 'cases', 'Relay Flow': 'flows', 'Relay Flow Run': 'flows',
     'Relay Automation Run': 'automation_runs', 'Relay Flow Action': 'flow_actions',
     'Relay Message Action': 'message_actions',
-    'Relay Ticket Status': 'tickets', 'Relay Ticket Type': 'tickets',
+    'Relay Ticket Status': 'tickets', 'Relay Ticket Type': 'tickets', 'Relay Ticket Tag': 'tickets',
 }
 # Sends and automation steps are frequent; only a ticket screen that shows the record re-reads.
 TICKET_RECORDS = frozenset({'Relay Automation Run', 'Relay Flow Action', 'Relay Message Action'})
