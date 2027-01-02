@@ -224,7 +224,8 @@ def document_text(message, max_characters):
                'when staff took the chat over (send nothing then), channel, linked_user, channel_rules: what this channel '
                'can send and its rules, reply_to: {message, after_message, channel, address, send_with: [tools '
                'that reach the customer now]} to copy into the send, reachable: the same per channel of the person: '
-               '[{channel, type, address, message, send_with}]; an empty send_with is closed now}. A section your user may not read, or that is switched '
+               '[{channel, type, address, message, send_with}]; an empty send_with is closed now, tickets: '
+               '[{ticket, subject, type, closed, need, facts}] of this chat for tickets_keep, never quote them, ticket_types, ticket_tags}. A section your user may not read, or that is switched '
                'off, is null; facts not in events, knowledge or the record are unknown.',
     'errors': '"Not found" or "Not permitted" for a chat outside the user\'s scope; "Too many knowledge instructions".'})
 def reply_context(contact, limit=20):
@@ -239,7 +240,18 @@ def reply_context(contact, limit=20):
     sender = with_rules(sender_user(incoming['name']) if incoming else {'channel': None, 'linked_user': None})
     return {**result, 'messages': with_actors([listed(row) for row in items]), 'taken_over': taken_over, **sender,
             'reply_to': reply_to(items, incoming, sender['channel'], result.get('reply_window') or {}, taken_over),
-            'reachable': reachable(contact), 'skills': skills_of(incoming['name']) if incoming else None}
+            'reachable': reachable(contact), 'skills': skills_of(incoming['name']) if incoming else None,
+            **tickets_of(incoming['name'] if incoming else None)}
+
+
+def tickets_of(message):
+    """What an agent needs to keep each problem of the chat in its own ticket."""
+    import frappe
+
+    from relay_core import ticket_problems, ticket_settings
+    chat = frappe.db.get_value('Relay Message', message, ['relay_contact', 'channel', 'business_name'], as_dict=True) if message else None
+    return {'tickets': ticket_problems.for_ai(chat, check=True) if chat else [], 'ticket_types': ticket_settings.types_for_ai(),
+            'ticket_tags': ticket_settings.tag_names()}
 
 
 def reply_to(items, incoming, channel_type, window, taken_over):

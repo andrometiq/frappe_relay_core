@@ -124,7 +124,7 @@ def tickets_create(subject, messages, brief='', ticket_type=None, assigned_to=''
                                                              'Reuse it to retry; the same key never makes a second ticket.'}},
                                  ('messages', 'request_key')), {
     'summary': 'Keep one problem of a customer for the team: in the ticket that is about the same problem, or in a new one.',
-    'use_when': 'you answer a customer and staff must do something. Read the chat\'s tickets first (tickets_list with contact; closed tells whether one is '
+    'use_when': 'you answer a customer and staff must do something. Look at the chat\'s tickets first (tickets of reply_context; closed tells whether one is '
                 'closed). Call it once for each problem: two problems in one message are two calls with two keys. When the customer asks for news, adds a '
                 'detail or asks for the same thing again, pass that ticket, also a closed one. Give need and facts as they are now; they replace the old ones.',
     'avoid_when': 'you make a ticket for a colleague who asked for one; use tickets_create. You change a ticket on a colleague\'s word; use tickets_update.',

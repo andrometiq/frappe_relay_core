@@ -233,6 +233,7 @@ def setUpModule():
                  patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False),
                  patch('relay_core.mcp_tools.send.email_source', return_value=None),
                  patch('relay_core.mcp_tools.inbox.skills_of', return_value=[]),
+                 patch('relay_core.mcp_tools.inbox.tickets_of', return_value={'tickets': []}),
                  patch('relay_core.mcp_tools.inbox.reachable', return_value=[]),
                  patch('relay_core.mcp_tools.contacts.with_chats', side_effect=lambda rows: rows),
                  patch('relay_core.mcp_tools.contacts.endpoints_of', return_value=[])):

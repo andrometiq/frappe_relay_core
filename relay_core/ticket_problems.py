@@ -442,11 +442,14 @@ def keep_others(run, message, owner):
             taken = True
 
 
-def for_ai(message):
-    """The open tickets of the message's chat and those closed in the last 30 days, for the AI to choose from."""
+def for_ai(message, *, check=False):
+    """The open tickets of the message's chat and those closed in the last 30 days, for the AI to choose from. `check` leaves out
+    tickets the session user may not read."""
     from relay_core import ticket_chat
     since = frappe.utils.add_days(frappe.utils.now_datetime(), -SHOWN_DAYS)
     names = [row.name for row in ticket_chat.chat_tickets(message, since)]
+    if check:
+        names = [row.name for row in ticket_chat.readable(names)]
     rows = frappe.get_all('Relay Ticket', filters=[['name', 'in', names or ['']]], order_by='creation desc', limit_page_length=0,
                           fields=['name', 'subject', 'ticket_type', 'ticket_status', 'need', 'facts', 'brief', 'ai_disabled', 'active_scope_key'])
     rows = [row for row in rows if row.ai_disabled or not row.active_scope_key]
