@@ -182,6 +182,7 @@ class AdmissionTests(unittest.TestCase):
         self.confirm = self.enterContext(patch.object(ai,'continue_search',return_value=False))
         self.keyword = self.enterContext(patch('relay_core.opt_out.is_keyword', return_value=False))
         self.settings = self.enterContext(patch('relay_core.features.frappe'))
+        self.old = self.enterContext(patch('relay_core.service_window.is_old', return_value=False))
         self.settings.db.get_single_value.return_value = ''
         self.fake.db.exists.return_value = None
         self.staff_reply = self.enterContext(patch('relay_core.ai.hand_over.has_staff_reply', return_value=False))
@@ -284,9 +285,34 @@ class AdmissionTests(unittest.TestCase):
         self.episode.return_value.ai_disabled=1
         self.assertEqual(service.create_run(self.message)['status'],'Cancelled')
         self.episode.side_effect=ValueError('owner unavailable')
-        self.assertEqual(service.create_run(self.message)['status'],'Pending')
+        with patch.object(service, 'shared_chat_ticket', return_value=None):
+            self.assertEqual(service.create_run(self.message)['status'],'Pending')
         self.assertEqual(self.run.stage,'Triage')
         self.event.assert_not_called(); self.fake.enqueue.assert_not_called()
+
+    def test_a_chat_of_several_records_gets_a_staff_ticket_and_no_ai(self):
+        self.episode.side_effect = ValueError('Conversation scope is missing')
+        with patch.object(service, 'shared_chat_ticket', return_value='TKT-1') as ticket:
+            self.assertEqual(service.create_run(self.message)['status'], 'Handoff')
+        ticket.assert_called_once_with(self.run, self.message)
+        self.assertEqual((self.run.stage, self.run.ticket), ('Triage', 'TKT-1'))
+        self.event.assert_not_called(); self.fake.enqueue.assert_not_called()
+
+    def test_a_chat_staff_hold_gets_no_ticket_without_a_known_business(self):
+        with patch('relay_core.tickets._episode_scope', side_effect=ValueError('Conversation scope is missing')):
+            for paused, replied in ((1, False), (0, True)):
+                with self.subTest(paused=paused, replied=replied):
+                    self.contact.automation_paused, self.staff_reply.return_value = paused, replied
+                    self.assertEqual(service.create_run(self.message)['status'], 'Cancelled')
+        self.episode.assert_not_called(); self.event.assert_not_called(); self.fake.enqueue.assert_not_called()
+
+    def test_an_old_or_automatic_message_starts_nothing(self):
+        self.old.return_value = True
+        self.assertEqual(service.create_run(self.message), {'status': 'Ignored'})
+        self.old.return_value = False
+        with patch('relay_core.automatic_texts.is_automatic', return_value=True):
+            self.assertEqual(service.create_run(self.message), {'status': 'Ignored'})
+        self.save.assert_not_called(); self.episode.assert_not_called(); self.fake.enqueue.assert_not_called()
 
     def test_test_contacts_limit_automation_to_listed_contacts(self):
         self.settings.db.get_single_value.return_value = 'other\n'

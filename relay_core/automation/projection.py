@@ -5,7 +5,7 @@ import math
 import time
 import frappe
 from relay_core.automation.queue import BATCH_SIZE, TURN_SECONDS, Drain
-from relay_core.automation.provenance import conversation_key, telegram_message, email_context
+from relay_core.automation.provenance import conversation_key, email_context, is_private, telegram_message
 from relay_core.message_types import normalize, preview, referral
 from relay_core.message_updates import apply_updates, provider_key
 from relay_core.inbound import retry_callback
@@ -174,10 +174,12 @@ def project(name, business_overrides=None):
     # Only a user or the AI bot opens tickets: with AI off, triage records the decision without a ticket.
     triage_tickets = ai_features.is_enabled()
     if medium == 'WhatsApp' and incoming:
+        from relay_core.automatic_texts import is_greeting
         from relay_core.bulk_updates import link_reply
         for row in incoming:
-            link_reply(row)
-    for position, row in enumerate(incoming):
+            if not is_greeting((row.get('message_data') or {}).get('text')):
+                link_reply(row)
+    for row in incoming:
         key = hashlib.sha256((event.account + ':' + channel + ':' + row['id']).encode()).hexdigest()
         context = row.get('provider_context', {})
         message_key = provider_key(channel, row['from'], context.get('message_id') or row['id'])
@@ -192,11 +194,11 @@ def project(name, business_overrides=None):
             from relay_core.contact_lifecycle import sibling_contact
             contact = sibling_contact(channel, row['from'])
         private_whatsapp = medium == 'WhatsApp' and not context.get('group_id') and row['from'].isdigit()
-        private_chat = private_whatsapp or new_sender_allowed(medium, context)
+        new_chat = private_whatsapp or new_sender_allowed(medium, context)
         if not contact and private_whatsapp:
             from relay_core.contact_lifecycle import whatsapp_contact
             contact = whatsapp_contact(channel, row['from'], row.get('profile_name'))
-        elif not contact and private_chat:
+        elif not contact and new_chat:
             from relay_core.contact_lifecycle import new_sender_contact
             contact = new_sender_contact(channel, medium, row['from'], row.get('profile_name'))
         if not contact:
@@ -204,16 +206,16 @@ def project(name, business_overrides=None):
             if triage_tickets:
                 ensure_episode(event=event, channel=channel, row=row)
             unresolved = True; continue
-        from relay_core.business_routing import resolve
+        from relay_core.business_routing import UNKNOWN_BUSINESS, resolve
         previous_rule = decisions.get(row['id'], '')
         was_triage = previous_rule.startswith('triage_')
-        recover_unlinked = private_chat and previous_rule in ('triage_unverified', 'triage_no_business')
-        business, rule = resolve(contact, channel, row['from'], context, row, event,
-                                 (business_overrides or {}).get(row['id']), position=position)
+        business, rule = resolve(contact, channel, row['from'], context, event, (business_overrides or {}).get(row['id']))
+        # Staff find a private message in the chat, whether its contact has no business record or several.
+        private = is_private(context)
+        unknown = not business and rule in UNKNOWN_BUSINESS and private
         decisions[row['id']] = rule
         context['business_rule'] = rule
-        campaign_answer = rule == 'campaign_flow'
-        if not business and not campaign_answer and not (private_chat and rule == 'triage_no_business'):
+        if not business and not unknown:
             if triage_tickets:
                 ensure_episode(event=event, channel=channel, row=row)
             unresolved = True
@@ -228,26 +230,27 @@ def project(name, business_overrides=None):
             text = preview(data)
         if data.get('kind') in ('system', 'unsupported'):
             kind = data['kind']
-        if kind in ('interactive','button') and data.get('kind')=='text' and rule != 'sender_choice':
+        if kind in ('interactive','button') and data.get('kind')=='text':
             context['original_message_type']=kind;kind='text'
         from relay_core.timeline import provider_time
         _, source_action = source_episode(channel, row)
-        # An earlier triage ticket stays as it is: an episode needs a business, and the run answers without one.
-        ticket = None if campaign_answer else frappe.db.get_value('Relay Ticket', {'source_action_key': source_action}, 'name')
-        if triage_tickets and was_triage and not ticket and not recover_unlinked and not campaign_answer:
+        # An earlier triage ticket stays as it is: an episode needs a business.
+        ticket = None if unknown else frappe.db.get_value('Relay Ticket', {'source_action_key': source_action}, 'name')
+        if triage_tickets and was_triage and not ticket and not private:
             intent = ensure_episode(event=event, channel=channel, row=row)
             if not intent:
                 decisions[row['id']] = 'triage_owner_unavailable'
                 unresolved = True
                 continue
             ticket = intent.name
-        message = frappe.get_doc({'doctype': 'Relay Message', 'relay_contact': contact, 'channel': channel,
+        values = {'doctype': 'Relay Message', 'relay_contact': contact, 'channel': channel,
             'business_doctype': business[0] if business else None, 'business_name': business[1] if business else None,
             'direction': 'Incoming', 'status': 'Delivered', 'sent_at': provider_time(payload, row), 'content': text, 'sender_endpoint': row['from'], 'source_key': key,
             'provider_id': row['id'], 'message_type': kind,
             'provider_context': json.dumps(context, sort_keys=True),
             'message_data': json.dumps(data, ensure_ascii=False), 'provider_message_key': message_key,
-            'conversation_key': conversation_key(channel, row['from'], context), 'ticket': ticket})
+            'conversation_key': conversation_key(channel, row['from'], context)}
+        message = frappe.get_doc({**values, 'ticket': ticket})
         if ticket:
             frappe.db.savepoint('triage_projection')
             actor = frappe.session.user
@@ -260,12 +263,14 @@ def project(name, business_overrides=None):
                 ensure_episode(message, owner=owner)
             except (ValueError, frappe.PermissionError, frappe.ValidationError):
                 frappe.db.rollback(save_point='triage_projection')
-                decisions[row['id']] = 'triage_scope_or_owner_conflict'
-                unresolved = True
-                continue
+                if not private:
+                    decisions[row['id']] = 'triage_scope_or_owner_conflict'
+                    unresolved = True
+                    continue
+                message = frappe.get_doc(values)  # The chat shows it, whatever becomes of its ticket.
             finally:
                 frappe.set_user(actor)
-        else:
+        if not message.name:
             message.insert(ignore_permissions=True)
         if medium == 'WhatsApp':
             from relay_core.polls import record_vote

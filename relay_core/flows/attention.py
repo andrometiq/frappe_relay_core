@@ -3,8 +3,9 @@ from relay_core.flows import waiting
 from relay_core.flows.campaign_runs import HANDED_OVER, NOT_DELIVERED, NOT_REMINDED, OPTED_OUT, STOPPED
 
 LATE = 'Answered late'
+WROTE = 'Wrote a message'  # Words or a file beside the answers; no result changes by them.
 URGENT = ('orange', 'red')
-ALWAYS = (LATE, NOT_DELIVERED, NOT_REMINDED, HANDED_OVER, STOPPED)  # Unless the manager took the tick away.
+ALWAYS = (LATE, WROTE, NOT_DELIVERED, NOT_REMINDED, HANDED_OVER, STOPPED)  # Unless the manager took the tick away.
 
 
 def outcomes(nodes) -> list[str]:

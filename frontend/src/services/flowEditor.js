@@ -91,7 +91,7 @@ export function cleanStep(step) {
 }
 
 // A colour stays only while a step still has its result. So does a tick, except for the results Relay sets itself.
-const OWN_RESULTS = ['Answered late', 'Not delivered', 'Reminder not sent', 'Handed over', 'Stopped', 'Opted out']
+const OWN_RESULTS = ['Answered late', 'Wrote a message', 'Not delivered', 'Reminder not sent', 'Handed over', 'Stopped', 'Opted out']
 function usedSettings(draft) {
   const known = outcomes(draft.nodes), { colors, attention, ...settings } = draft.settings
   const kept = (values, names) => Object.fromEntries(Object.entries(values || {}).filter(([name]) => names.includes(name)))

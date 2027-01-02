@@ -170,8 +170,8 @@ def scoped_agents() -> list[str]:
              f'A user with the Relay Scoped Agent role answers one customer turn. The trusted MCP proxy, never the model, sends '
              f'`{HEADER}: <RELAY-MSG-##########>` and `{SIGNATURE}: <hex HMAC-SHA256 of that message name>` on every request. '
              f'The HMAC key is the site config value `{SECRET}`, which only the site and the proxy know. The scope is the chat '
-             'of that message, the Frappe Contact behind the chat, and the business records that Contact is linked to plus the '
-             'record of the message.', '',
+             'of that message, the Frappe Contact behind the chat, and the business record that the message names. Other records '
+             'of that Contact are outside, and a message that names none has no record in its scope.', '',
              f'- Without both headers, with a wrong signature, with an unknown message, or on a site without `{SECRET}`, '
              f'every tool except `{GUIDE_TOOL}` is refused.',
              '- `tools/list` shows only the tools below. Every other tool, the `relay.*` names included, is refused with "Not permitted".',

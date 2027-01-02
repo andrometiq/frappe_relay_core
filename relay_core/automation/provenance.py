@@ -8,6 +8,8 @@ import hashlib
 import json
 import re
 
+GROUP_CHAT_TYPES = ('group', 'supergroup', 'channel')
+
 
 def integer(value, *, positive=False):
     if type(value) is not int or value == 0 or abs(value) >= 2**52 or positive and value < 0:
@@ -95,6 +97,11 @@ def context_of(message):
     if not isinstance(value, dict):
         raise ValueError('Invalid provider context')
     return value
+
+
+def is_private(context):
+    """A chat with one person, not a group or a channel."""
+    return not context.get('group_id') and context.get('chat_type') not in GROUP_CHAT_TYPES
 
 
 def conversation_key(channel, destination, context):

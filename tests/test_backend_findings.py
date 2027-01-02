@@ -20,9 +20,12 @@ class RoutingRegression(RoutingFixtures, unittest.TestCase):
         for links in (self.links, self.links[:1]):
             self.links = links
             self.resolve(override=links[0])
-            business, rule = self.resolve(context={'reply_to_message_id': 'not-stored-yet'})
-            self.assertIsNone(business)
-            self.assertEqual(rule, 'triage_unresolved_reference')
+            group = {'group_id': 'group'}
+            self.resolve(context=group, override=links[0])
+            unresolved = (None, 'triage_unresolved_reference')
+            self.assertEqual(self.resolve(context={**group, 'reply_to_message_id': 'not-stored-yet'}), unresolved)
+            self.assertEqual(self.resolve(context={'reply_to_message_id': 'not-stored-yet'}),
+                             (links[0], 'single_link') if len(links) == 1 else unresolved, 'One record is no guess')
 
 
 class BackendFindings(unittest.TestCase):
@@ -102,7 +105,7 @@ class BackendFindings(unittest.TestCase):
     def test_receipts_isolate_revoked_target_and_preserve_other_evidence(self):
         f = self.fake()
         f.db.get_value.side_effect = lambda dt, key, *args, **kw: key['request_key'] if isinstance(key, dict) else 1
-        f.get_doc.side_effect = lambda dt, name: _dict(name=name, owner='manager', status='Submitted' if name=='bounce' else 'Queued', result='{}', operation='email' if name=='bounce' else 'business_prompt', check_permission=Mock())
+        f.get_doc.side_effect = lambda dt, name: _dict(name=name, owner='manager', status='Submitted' if name=='bounce' else 'Queued', result='{}', operation='email' if name=='bounce' else 'telegram', check_permission=Mock())
         rows = [dict(request_key='revoked',operation='telegram.message',state='submitted',id=1),
                 dict(request_key='bounce',operation='email.send',state='bounced',id=2)]
         with patch.object(channel_statuses, 'frappe', f), patch.object(channel_statuses, 'connection_value', return_value='account'), \

@@ -222,11 +222,13 @@ class ProjectionTests(BoundaryTests):
         self.module('relay_core.call_records', ingest=Mock(return_value=False))
         self.module('relay_core.bulk_updates', link_reply=Mock())
         self.module('relay_core.timeline', provider_time=lambda *a: '2026-10-28 10:00:00')
+        self.module('relay_core.polls', record_vote=Mock())
         self.module('relay_core.telegram_topics', observe=Mock())
         self.module('relay_core.email', recipients=lambda values: values or [])
         self.tickets = self.module('relay_core.tickets', ensure_episode=Mock(return_value=None),
             source_episode=lambda *a: ('provider-key', 'action-key'), triage_owner=Mock(return_value=None))
-        self.routing = self.module('relay_core.business_routing', resolve=Mock(return_value=(None, 'triage_no_business')))
+        self.routing = self.module('relay_core.business_routing', resolve=Mock(return_value=(None, 'triage_no_business')),
+            UNKNOWN_BUSINESS=('triage_no_business', 'triage_several_businesses', 'triage_unresolved_reference'))
         self.module('relay_core.ai_features', is_enabled=Mock(return_value=True))
         self.projection = self.load('relay_core.automation.projection')
         self.projection.apply_updates = Mock(return_value='Ignored')
@@ -308,7 +310,7 @@ class ProjectionTests(BoundaryTests):
         for medium, group, auth in [('WhatsApp', True, 'pass'), ('Email', False, 'fail'), ('Telegram', True, 'pass')]:
             with self.subTest(medium=medium, group=group):
                 self.event.projection_status = 'Pending'
-                self.project(medium, group, known=True, auth=auth)
+                self.project(medium, group, known=True, auth=auth, rule='triage_no_business' if auth == 'pass' else 'triage_unverified_sender')
                 self.assertEqual(self.event.projection_status, 'Uncategorized')
                 self.assertEqual(self.messages, [])
         self.lifecycle.whatsapp_contact.assert_not_called()
@@ -333,16 +335,26 @@ class ProjectionTests(BoundaryTests):
         self.assertEqual(self.event.projection_status, 'Uncategorized')
         self.lifecycle.new_sender_contact.assert_not_called()
 
-    def test_reference_and_binding_failures_remain_triage(self):
-        for rule in ('triage_conflicting_references', 'triage_unresolved_reference', 'triage_binding_changed',
-                     'triage_unverified', 'triage_prompt_pending'):
+    def test_sender_and_binding_failures_remain_triage(self):
+        for rule in ('triage_binding_changed', 'triage_unverified', 'triage_unverified_sender'):
             self.event.projection_status = 'Pending'
             self.project(rule=rule, known=True)
             self.assertEqual(self.event.projection_status, 'Uncategorized')
             self.assertEqual(self.messages, [])
 
-    def test_other_stored_triage_decisions_still_require_ticket(self):
-        self.project(previous='triage_conflicting_references', rule='single_link')
+    def test_a_private_message_without_a_known_business_is_stored_without_a_ticket(self):
+        for rule in ('triage_several_businesses', 'triage_unresolved_reference'):
+            for previous in (None, 'triage_prompt_pending', 'triage_no_prompt'):
+                with self.subTest(rule=rule, previous=previous):
+                    self.messages.clear()
+                    self.event.projection_status = 'Uncategorized'
+                    self.project(rule=rule, previous=previous, known=True)
+                    self.assertEqual(self.event.projection_status, 'Projected')
+                    self.assertEqual([(row.business_doctype, row.business_name, row.get('ticket')) for row in self.messages], [(None, None, None)])
+        self.tickets.ensure_episode.assert_not_called()
+
+    def test_an_old_group_decision_still_requires_its_ticket(self):
+        self.project(group=True, known=True, previous='triage_conflicting_references', rule='single_link')
         self.assertEqual(self.event.projection_status, 'Uncategorized')
         self.assertEqual(self.messages, [])
         self.assertEqual(json.loads(self.event.routing_decisions)['m1'], 'triage_owner_unavailable')

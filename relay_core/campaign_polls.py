@@ -200,7 +200,8 @@ def on_message(doc, method=None):
     if is_new:
         from relay_core.bulk_updates import changed
         changed(step.campaign)
-    if reply:
+    from relay_core.service_window import is_old
+    if reply and not is_old(doc):
         frappe.enqueue('relay_core.campaign_polls.send_reply', message=doc.name, kind=reply[0], data=reply[1],
                        user=step.user, queue='short', enqueue_after_commit=True)
 

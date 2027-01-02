@@ -141,7 +141,7 @@ def campaigns_set_rows(name, rows, mapping=None):
     'use_when': 'the user asks what is left to do after a campaign. Settle them one by one, then campaigns_done.',
     'avoid_when': 'you want everybody and every answer; use campaigns_answers.',
     'returns': '{total, groups: [{name, kind: result|late|undelivered, count, next, items: [{sheet_row, person, destination, outcome, note: the last answer or the '
-               'reason, said: [{question, text, at}], late_answer, contact: id of the chat, ticket: {name, subject, status}|null, done, again: yes|ask|no, again_note}]}]}. '
+               'reason, said: [{question, text, at}], late_answer, wrote: the newest words that need somebody, remarks: [{message, text, at}], changes: [{at, from, to}], contact: id of the chat, ticket: {name, subject, status}|null, done, again: yes|ask|no, again_note}]}]}. '
                'Next page: the same group with after = next.',
     'errors': '"Not found"; "This campaign has no message flow".'})
 def campaigns_attention(name, group=None, after=0):
@@ -200,7 +200,7 @@ def campaigns_send_again(name, expected_recipients, confirm, row=None, sure=Fals
     'use_when': 'the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).',
     'avoid_when': 'you only need the numbers; campaigns_read gives the count per result and per answer in flow.',
     'returns': '{name, questions: [{variable, label}], columns: {name of a value: its column in the sheet}, items: [{person, destination, outcome, answers: {variable: {text, at}}, '
-               'reminders: sent, reminders_refused: not sent, reason: why it stopped or what failed, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, '
+               'reminders: sent, reminders_refused: not sent, reason: why it stopped or what failed, ended_at, late_answer, remarks: [{message, text, at}] of what the person wrote beside the answers, changes: [{at, from, to, outcome, answers}] of a changed answer, contact: id of the chat if there is one, values: what the row filled into the message, '
                'delivery: status of the message, document: name of its file, sheet_row, attention, done, ticket, again}], next}. Call again with after = next until it is null.',
     'errors': '"Not found"; "This campaign has no message flow".'})
 def campaigns_answers(name, outcome=None, variable=None, answer=None, query='', after=0, late=False):

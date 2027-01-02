@@ -10,11 +10,11 @@ A standard Frappe Contact can link to both a Supplier and a Customer. Verified W
 | --- | --- |
 | Valid reply context | Use the business of the referenced conversation. Email checks thread ancestry; Telegram keeps chat/topic scope. |
 | One linked business | Use that business after endpoint and sender-authentication checks. |
-| Valid saved sender choice | Reuse the choice within its conversation scope. |
-| Several businesses without a resolved context | Ask the sender to choose when the channel and conversation permit it. |
-| Missing, conflicting, expired or untrusted context | Keep the event in triage for review. Do not guess a business. |
+| Choice of staff for the conversation | Reuse the choice within its conversation scope. |
+| Several businesses without a resolved context | Use the primary record. Without one, store a private message with no business. |
+| Unknown or unverified sender, or a group without a resolved context | Keep the event in triage for review. Do not guess a business. |
 
-Telegram and email choices use expiring `relay-business:` text tokens. Telegram prompts require a private chat whose sender matches the chat. Email prompts require authenticated, non-automatic mail with a valid Message-ID. Choices expire after 24 hours and cannot be replayed into another conversation. Unrelated email threads from the same person retain separate business choices. Unknown or revoked endpoints remain in triage.
+Relay does not ask the sender for the business. Unrelated email threads from the same person keep separate businesses. Unknown or revoked endpoints remain in triage. [Business routing](business-routing.md) has the rules.
 
 ## Permissions and business lifecycle
 

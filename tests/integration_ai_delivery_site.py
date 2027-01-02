@@ -297,29 +297,6 @@ def main():
             crashed.reload();assert crashed.status=='Queued'
             print('PASS lifecycle crash recovery keeps its original request key after claim/resume')
 
-            # A claimed unresolved triage has no active business scope key.
-            from relay_core import business_routing_prompt
-            event=raw('Relay Hub Event','Delivery Routing Event',account=channel.account,
-                event_id='sim-routing-'+stamp,event_type='message',payload='{}')
-            triage=tickets.ensure_episode(event=event,channel=channel.name,row={
-                'from':endpoint,'id':'sim-routing-'+stamp,'provider_context':{'provider':'WhatsApp','message_id':'sim-routing-'+stamp}})
-            assert triage and not triage.active_scope_key
-            assert request('tickets.claim',{'name':triage.name}).status_code==200
-            state=frappe.get_doc('Relay Business Routing',{'conversation_key':doc.conversation_key})
-            choices=[dict(id='sim-supplier',title='Sim Supplier',description='Supplier account',doctype='Supplier',name=supplier.name)]
-            state.choices=json.dumps(choices)
-            state.prompt_expires_at=frappe.utils.add_to_date(frappe.utils.now_datetime(),minutes=10)
-            state.prompt_action=business_routing_prompt.create(state,choices)
-            messaging.internal_save(state);frappe.db.commit()
-            hub.reset_mock();hub.call_tool.side_effect=lambda *a: {'deliveries':[]}
-            with patch.object(business_routing_prompt,'connection_value',return_value=channel.account):
-                response=request('messaging.reconcile',{'action':state.prompt_action})
-                assert response.status_code==403  # Internal routing journal remains private.
-                result=business_routing_prompt.dispatch(state.prompt_action)
-            assert result['status']=='Rejected' and 'staff' in result['error']
-            assert hub.call_tool.call_count==1 and hub.call_tool.call_args.args[0]=='whatsapp.deliveries'
-            print('PASS HTTP claim/deny and routing worker: unresolved triage fences queued business-choice prompt')
-
             # Real email auto-reply journal; claim occurs after prepare commits.
             email_channel=frappe.get_doc(dict(doctype='Relay Channel',channel='Email',account=channel.account,
                 company=company.name,triage_owner=actor.name,enabled=1)).insert(set_name=sequential_name('channel'))

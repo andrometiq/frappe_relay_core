@@ -336,7 +336,6 @@ def runtime_cases(f, flow, sender):
         frappe.db.commit()
     assert frappe.db.get_value('Relay Message',healthy.name,'email_reply_status')=='Complete'
     print('PASS permanent email denials do not starve a healthy intent behind 30 failures')
-    from relay_core import business_routing
     from relay_core.automation import projection
     action=frappe.get_doc('Relay Message Action',{'source_message':message.name})
     email_id='<local-be-receipt-'+f.stamp+'@example.invalid>'
@@ -346,11 +345,9 @@ def runtime_cases(f, flow, sender):
         assert messaging.reconcile(action.name)['status']=='Submitted'
     frappe.set_user('Administrator');action.reload()
     binding=endpoint(f,'Telegram','9555000789')
-    context={'provider':'Telegram','chat_type':'private','chat_id':int(binding.endpoint),
-             'participant_id':int(binding.endpoint),'message_id':71}
-    business_routing.resolve(f.contact.name,binding.channel,binding.endpoint,context,
-        {'id':'71','text':{'body':'Which business?'}},frappe._dict(name='local-choice-'+f.stamp,creation=frappe.utils.now_datetime()))
-    prompt=frappe.get_doc('Relay Message Action',{'target_channel':binding.channel,'operation':'business_prompt'})
+    prompt=frappe.get_doc(dict(doctype='Relay Message Action',operation='business_prompt',status='Submitted',start_contact=f.contact.name,
+        target_channel=binding.channel,request_key='old-prompt-'+f.stamp,payload_hash='b'*64,payload='{}',preview='Which business?'))
+    prompt.db_insert()  # As a version that still asked left it.
     binding.verified=0;binding.save()
     rows=[dict(id=1,request_key=prompt.request_key,operation='telegram.message',state='submitted',receipt={'message_id':72}),
           dict(id=2,request_key=action.request_key,operation='email.send',state='bounced',

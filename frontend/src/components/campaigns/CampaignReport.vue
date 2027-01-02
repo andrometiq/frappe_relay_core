@@ -30,7 +30,7 @@ async function load() {
 // A row that was just marked done stays with its Undo until somebody asks for the new list.
 const held = () => working.value || Boolean(root.value?.querySelector('[aria-haspopup][aria-expanded=true]')) || list.value?.groups.some(group => group.items.some(row => row.done))
 function show() { list.value = fresh; news.value = 0 }
-watch(() => JSON.stringify([props.campaign.name, flow.value?.attention, flow.value?.outcomes, flow.value?.late, flow.value?.late_answers, counts.value.failed]), load, { immediate: true })
+watch(() => JSON.stringify([props.campaign.name, flow.value?.attention, flow.value?.outcomes, flow.value?.late, flow.value?.late_answers, flow.value?.remarked_at, counts.value.failed]), load, { immediate: true })
 // While somebody points at the list or is inside it, nothing moves.
 function leave() { nextTick(() => { working.value = Boolean(root.value?.contains(document.activeElement) || root.value?.matches(':hover')) }) }
 onBeforeUnmount(() => { ++request })

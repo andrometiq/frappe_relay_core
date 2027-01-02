@@ -18,11 +18,12 @@ def read(contact: str, limit: int = 20) -> dict:
     messages, the last message of the customer, the reply window and the staff's Reply with AI instructions."""
     from relay_core import api
     from relay_core.ai_reply import staff_instructions
-    profile = api.contact_profile(contact)
+    from relay_core.mcp_tools.scope import in_scope, scoped_profile
+    profile = scoped_profile(api.contact_profile(contact))
     page = api.messages(contact, limit=limit)
     newest = page['items'][-1] if page['items'] else None
     company = frappe.db.get_value('Relay Channel', newest['channel'], 'company') if newest else None
-    business = business_of(newest, profile)
+    business = in_scope(business_of(newest, profile))  # A message before or after this turn can name another one.
     summary, mood = summary_of(contact, newest)
     incoming = last_incoming(contact, page)
     return {'contact': profile, 'company': company, 'business_record': record_summary(*business) if business else None,

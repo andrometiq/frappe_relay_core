@@ -1,8 +1,8 @@
 """Scoped agents: an MCP user with the Relay Scoped Agent role answers one customer turn and acts only inside it.
 
 The trusted MCP proxy names that turn's message in the X-Relay-Scope-Message header of every request and signs it in
-X-Relay-Scope-Signature with the site's relay_scope_secret; the model never sets either. The scope is the message's chat, the Frappe Contact behind it and the business records that Contact is linked
-to. Tools not in RULES are refused; the tools in RULES run only when every target argument is inside the scope.
+X-Relay-Scope-Signature with the site's relay_scope_secret; the model never sets either. The scope is the message's chat, the Frappe Contact behind it and the business record that the message names,
+if it names one. Tools not in RULES are refused; the tools in RULES run only when every target argument is inside the scope.
 """
 import hashlib
 import hmac
@@ -28,8 +28,8 @@ RULES: dict[str, tuple[str, ...]] = {
     'send_retry': ('message',), 'chat_send_text': ('message',), 'chat_send_choices': ('message',),
     'chat_send_other': ('message', 'sticker'), 'chat_send_file': ('file_target', 'message_channel'), 'chat_send_media': ('number',),
     'chat_send_template': ('number', 'business'), 'chat_send_email': ('message', 'message_channel', 'emails'), 'chat_start': ('person', 'business'),
-    'app_tools_list': ('message',), 'app_tool_call': ('message',), 'app_tools_run_code': ('message',),
-    'app_tool_send_file': ('message',), 'chat_send_staff_file': ('message',), 'chat_send_update_template': ('message',), 'tickets_create': ('messages',), 'tickets_keep': ('messages', 'kept'),
+    'app_tools_list': ('message', 'record'), 'app_tool_call': ('message', 'record'), 'app_tools_run_code': ('message', 'record'),
+    'app_tool_send_file': ('message', 'record'), 'chat_send_staff_file': ('message',), 'chat_send_update_template': ('message',), 'tickets_create': ('messages',), 'tickets_keep': ('messages', 'kept'),
     'tickets_checked': ('message',), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
     'memory_read': ('memory',),
 }
@@ -37,6 +37,7 @@ RULES: dict[str, tuple[str, ...]] = {
 CHECKS = {
     'chat': '`contact` is the scope chat', 'person': '`contact` is the Frappe Contact of the scope chat',
     'message': '`message` is a message of the scope chat',
+    'record': 'the business record that `message` names, when it names one, is a scope record',
     'sent': '`message` is a message of the scope chat, or `action` is a send of the agent itself in that chat; no `batch`', 'messages': 'every one of `messages` is a message of the scope chat',
     'sticker': '`data.sticker_message`, when given, is a message of the scope chat',
     'number': '`number` on `channel` is a verified endpoint of the scope chat',
@@ -50,6 +51,11 @@ CHECKS = {
 }
 
 
+def message_row(name: str):
+    return frappe.db.get_value('Relay Message', name, ['name', 'relay_contact', 'business_doctype', 'business_name',
+                                                       'legacy_triage'], as_dict=True)
+
+
 @dataclass(frozen=True)
 class Scope:
     message: str
@@ -60,16 +66,14 @@ class Scope:
     @classmethod
     def of(cls, message: str) -> 'Scope | None':
         """The scope of one Relay Message, or None for an unknown message."""
-        from relay_core.business_access import candidates, reference
-        row = frappe.db.get_value('Relay Message', message, ['name', 'relay_contact', 'business_doctype', 'business_name',
-                                                             'legacy_triage'], as_dict=True)
+        from relay_core.business_access import reference
+        row = message_row(message)
         if not row or not row.relay_contact:
             return None
-        records = set(candidates(row.relay_contact))
-        if business := reference(row):
-            records.add(tuple(business))
+        # Another record of the same Contact stays out of reach, and so does every record while the message names none.
+        business = reference(row)
         return cls(message, row.relay_contact, frappe.db.get_value('Relay Contact', row.relay_contact, 'contact'),
-                   frozenset(records))
+                   frozenset({tuple(business)} if business else ()))
 
     def is_chat_message(self, name) -> bool:
         return isinstance(name, str) and frappe.db.get_value('Relay Message', name, 'relay_contact') == self.chat
@@ -98,6 +102,11 @@ class Scope:
 
     def has_messages(self, arguments) -> bool:
         return all(self.is_chat_message(name) for name in arguments.get('messages') or ())
+
+    def has_record(self, arguments) -> bool:
+        from relay_core.business_access import reference
+        business = reference(message_row(arguments['message']))
+        return not business or tuple(business) in self.records
 
     def has_sticker(self, arguments) -> bool:
         sticker = (arguments.get('data') or {}).get('sticker_message')
@@ -166,6 +175,20 @@ def current() -> Scope | None:
     if not hmac.compare_digest(signature(secret, message).encode(), signed.encode()):
         return None
     return Scope.of(message)
+
+
+def in_scope(business: tuple[str, str] | None) -> tuple[str, str] | None:
+    """The business record, or None when the session user is a scoped agent whose message does not name it."""
+    if not business or not is_scoped_agent():
+        return business
+    scope = current()
+    return business if scope and tuple(business) in scope.records else None
+
+
+def scoped_profile(profile: dict) -> dict:
+    """The contact's profile, without the details of a primary record that is outside the scope."""
+    primary = profile.get('primary')
+    return profile if not primary or in_scope((primary['doctype'], primary['name'])) else {**profile, 'primary': None}
 
 
 def require(name: str, arguments: dict) -> None:

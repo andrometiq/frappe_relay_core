@@ -87,6 +87,9 @@ class PollCampaignTests(unittest.TestCase):
         bulk_campaigns.check_validation(_dict(doc, arguments=json.dumps(snapshot(POLL))))
 
 
+OLD = '2026-11-25 10:00:00'
+
+
 class PollSiteTests(unittest.TestCase):
     def setUp(self):
         self.site = FakeSite(
@@ -101,6 +104,7 @@ class PollSiteTests(unittest.TestCase):
         self.opt_outs, self.changed = [], []
         for item in (patch.object(campaign_polls, 'frappe', self.site.frappe),
                      patch('relay_core.opt_out.set_choice', lambda *args: self.opt_outs.append(args)),
+                     patch('relay_core.service_window.is_old', lambda message: message.get('sent_at') == OLD),
                      patch('relay_core.bulk_updates.changed', self.changed.append)):
             item.start()
             self.addCleanup(item.stop)
@@ -136,6 +140,11 @@ class PollSiteTests(unittest.TestCase):
                         _dict(self.tap('Interested'), direction='Outgoing')]:
             with self.subTest(message=message):
                 self.assertIsNone(campaign_polls.claim(message))
+
+    def test_a_tap_that_waited_past_the_reply_window_counts_without_a_reply(self):
+        campaign_polls.on_message(_dict(self.tap('Interested'), sent_at=OLD))
+        self.assertEqual(self.state()['state'], campaign_polls.ASKED)
+        self.assertEqual(self.replies(), [])
 
     def test_opt_in_pick_and_confirm_record_one_final_answer(self):
         campaign_polls.on_message(self.tap('Interested'))

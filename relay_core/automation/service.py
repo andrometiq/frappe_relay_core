@@ -177,14 +177,37 @@ def triage(run, message, reason):
     try:
         ticket = episode(run, message, hold=True)
     except (ValueError, frappe.PermissionError, frappe.ValidationError):
-        # The run is the durable intent when the configured owner loses access.
-        run.stage, run.status = 'Triage', 'Pending'
-        run.reason = 'Triage owner unavailable; review required'
+        if ticket := shared_chat_ticket(run, message):
+            run.stage, run.status, run.ticket = 'Triage', 'Handoff', ticket
+        else:
+            # The run is the durable intent when the configured owner loses access.
+            run.stage, run.status = 'Triage', 'Pending'
+            run.reason = 'Triage owner unavailable; review required'
     else:
         run.stage, run.status = 'Triage', 'Handoff'
         from relay_core.ai.handoff import queue_acknowledgement
         queue_acknowledgement(run, ticket, user=ticket.assigned_to)
     internal_save(run)
+
+
+def shared_chat_ticket(run, message):
+    """The staff ticket of a chat whose contact has several business records and whose message names none: nobody may
+    answer it for a record that was not chosen. An open ticket of the chat is enough."""
+    from relay_core.business_access import candidates, reference
+    from relay_core.flows.service import ordinary_ticket
+    from relay_core.ticket_chat import open_tickets
+    from relay_core.tickets import episode_description, triage_owner
+    if reference(message) or len(candidates(message.relay_contact)) < 2:
+        return None
+    if rows := open_tickets(message.relay_contact, message.channel):
+        return rows[-1].name
+    actor, (subject, brief) = frappe.session.user, episode_description(message)
+    try:
+        frappe.set_user('Administrator')
+        owner = triage_owner(frappe.get_doc('Relay Channel', message.channel), message)
+        return ordinary_ticket(run, message, subject, brief, owner).name
+    finally:
+        frappe.set_user(actor)
 
 
 def configuration_failure(message, error):
@@ -223,18 +246,23 @@ def held_without_episode(contact, message):
     from relay_core.tickets import _episode_scope
     try:
         _, key = _episode_scope(message)
-    except ValueError:
-        return False
+    except ValueError:  # No episode takes a message without a business.
+        from relay_core.ai.hand_over import has_staff_reply
+        return bool(contact.automation_paused) or has_staff_reply(contact.name)
     return not frappe.db.exists('Relay Ticket', {'active_scope_key': key}) and staff_owned(contact, message=message)
 
 
 def create_run(doc):
     """The sole admission transaction for automatic inbound handlers and APIs."""
+    from relay_core.automatic_texts import is_automatic
     from relay_core.opt_out import is_keyword
+    from relay_core.service_window import is_old
     from relay_core.campaign_flows import claims as flow_campaign_claims
     from relay_core.campaign_polls import claims as poll_claims
     if doc.get('legacy_source') or doc.direction != 'Incoming' or is_keyword(doc) or poll_claims(doc) or flow_campaign_claims(doc):
         return {'status': 'Ignored'}  # A consent keyword gets no automatic reply; a campaign's answer gets only the campaign's.
+    if is_old(doc) or is_automatic(doc):
+        return {'status': 'Ignored'}
     from relay_core import features
     if not features.is_automation_allowed(doc.relay_contact):
         return {'status': 'Disabled'}

@@ -117,8 +117,9 @@ export function sentLine(campaign) {
 export function personLine(person, kind) {
   if (kind === 'late' && person.late_answer) return person.outcome && !['Waiting', 'Finished'].includes(person.outcome) ? `Said ${person.late_answer} after “${person.outcome}”` : `Said ${person.late_answer} later`
   if (kind === 'undelivered' || person.outcome === 'Not delivered') return 'The message did not arrive'
-  const said = (person.said || []).map(item => item.text).filter(Boolean)
-  return said.length ? said.join(': ') : person.note || person.outcome
+  const said = (person.said || []).map(item => item.text).filter(Boolean).join(': '), wrote = person.wrote && `“${person.wrote}”`
+  if (wrote) return said ? `${said}, then wrote ${wrote}` : `Wrote ${wrote}`
+  return said || person.note || person.outcome
 }
 // Fresh groups under the hands of somebody: rows keep their place, new ones wait, so the list does not jump.
 export function steadyGroups(current, fresh) {

@@ -41,8 +41,7 @@ def project_next_message(setting):
     try:
         frappe.set_user('Administrator')
         frappe.db.sql('SET SESSION innodb_snapshot_isolation=%s', setting)
-        row = {'id': f'{label}-{setting}', 'from': state['number'], 'type': 'text', 'text': {'body': 'Next'}}
-        business_routing.resolve(state['contact'], state['channel'], state['number'], dict(state['context']), row,
+        business_routing.resolve(state['contact'], state['channel'], state['number'], dict(state['context']),
                                  _dict(name=None, creation=frappe.utils.now_datetime()))
         inbox.message_created(_dict(relay_contact=state['contact'], name=state['message'],
                                     sent_at=frappe.utils.now_datetime()))

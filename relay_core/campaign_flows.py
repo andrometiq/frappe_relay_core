@@ -7,13 +7,13 @@ from frappe import _dict
 from relay_core.automation.contracts import canonical
 from relay_core.campaign_polls import template_buttons
 from relay_core.flows import attention, start_template, waiting
-from relay_core.flows.campaign_runs import (OPEN, RECIPIENT, RUN, STOP, as_object, open_runs,
+from relay_core.flows.campaign_runs import (NOT_DELIVERED, OPEN, OPTED_OUT, RECIPIENT, RUN, STOP, as_object, open_runs,
                                             reference, run_name, slug, with_buttons)
 from relay_core.flows.contracts import REFERENCE, definition, references
 from relay_core.flows.waiting import template_key
-from relay_core.message_types import preview
 
 QUESTION_TYPES = {'', None, 'text', 'image', 'photo', 'video', 'audio', 'voice', 'document', 'sticker', 'location', 'contact', 'contacts'}
+REMARK_DAYS = 7
 CONTROL = {'pause': (('Open', 'Finished'), 'Paused'), 'resume': (('Paused',), 'Open'), 'close': (('Open', 'Paused', 'Finished'), 'Closed')}
 
 
@@ -455,7 +455,8 @@ def control(name, action):
 
 def claim(message) -> _dict | None:
     """The run an incoming message belongs to, as its name and recipient row; None leaves the message to the others.
-    A tap belongs to the message that was tapped. A text belongs to the person's newest open run."""
+    A tap belongs to the message that was tapped. A text or a file belongs to the person's newest open run, else as a remark
+    to the run that ended last (`ended`)."""
     if message.get('legacy_source') or message.direction != 'Incoming' or message.message_type not in QUESTION_TYPES:
         return None
     from relay_core import features
@@ -472,9 +473,10 @@ def claim(message) -> _dict | None:
         return claimed_row(message, found[0], found[2])
     if message.get('name') and (run := frappe.db.get_value('Relay Flow Event', {'message': message.name}, 'run')):
         # Already taken: the run may have ended with this message.
-        row = frappe.db.get_value(RUN, run, 'campaign_recipient')
-        return _dict(run=run, recipient=row, opt_out=False) if row else None
-    return open_run(message) or ended_run(message)
+        row = frappe.db.get_value(RUN, run, ['campaign_recipient', 'ended_at'], as_dict=True)
+        ended = bool(row and row.ended_at and row.ended_at <= message.creation)
+        return _dict(run=run, recipient=row.campaign_recipient, opt_out=False, ended=ended) if row and row.campaign_recipient else None
+    return open_run(message) or ended_run(message) or remarked_run(message)
 
 
 def ended_run(message) -> _dict | None:
@@ -508,8 +510,8 @@ def open_run(message) -> _dict | None:
     """The newest open campaign run of the number, unless an ordinary flow asked later or staff took the chat over."""
     rows = frappe.db.sql(f'''SELECT f.name, f.campaign_recipient, f.waiting_since, f.generation FROM `tab{RUN}` f
         JOIN `tabRelay Campaign` c ON c.name=f.campaign WHERE f.destination=%s AND f.status IN %s AND c.channel=%s
-        AND c.flow_state IN ('Open', 'Paused', 'Finished') ORDER BY f.waiting_since DESC LIMIT 1''',
-        (message.sender_endpoint, OPEN, message.channel), as_dict=True)
+        AND c.flow_state IN ('Open', 'Paused', 'Finished') AND c.started_at<=%s ORDER BY f.waiting_since DESC LIMIT 1''',
+        (message.sender_endpoint, OPEN, message.channel, written_at(message)), as_dict=True)
     if not rows:
         return None
     from relay_core.flows.service import active, route
@@ -522,34 +524,42 @@ def open_run(message) -> _dict | None:
     return _dict(run=rows[0].name, recipient=rows[0].campaign_recipient, opt_out=False)
 
 
+def remarked_run(message) -> _dict | None:
+    """The run that ended last for this number, for a while after its end: what the person writes now may be about it."""
+    if as_object(message.get('message_data')).get('selection_id'):
+        return None
+    from relay_core.flows.service import claims as flow_claims
+    if flow_claims(message):
+        return None
+    at = written_at(message)
+    rows = frappe.db.sql(f'''SELECT f.name, f.campaign_recipient FROM `tab{RUN}` f JOIN `tabRelay Campaign` c ON c.name=f.campaign
+        WHERE f.destination=%s AND f.status NOT IN %s AND COALESCE(f.outcome, '') NOT IN %s AND c.channel=%s AND c.flow_state!='Closed'
+        AND c.started_at<=%s AND f.ended_at>=%s ORDER BY f.ended_at DESC LIMIT 1''', (message.sender_endpoint, OPEN, (OPTED_OUT, NOT_DELIVERED),
+        message.channel, at, frappe.utils.add_days(at, -REMARK_DAYS)), as_dict=True)
+    return _dict(run=rows[0].name, recipient=rows[0].campaign_recipient, opt_out=False, ended=True) if rows else None
+
+
+def written_at(message):
+    """A message can wait in Hub or for its business: one from before the campaign says nothing about it."""
+    # WhatsApp gives whole seconds.
+    return frappe.utils.add_to_date(frappe.utils.get_datetime(message.get('sent_at') or message.get('creation')), seconds=1)
+
+
 def claims(message) -> bool:
-    return claim(message) is not None
-
-
-def is_answer(contact: str, channel: str, endpoint: str, context: dict, row: dict, event) -> bool:
-    """Whether an incoming message that is not stored yet belongs to a campaign flow, or opts out of an open run.
-    A typed message can wait for its business for long; one from before the campaign answers nothing."""
-    from relay_core import opt_out
-    from relay_core.timeline import provider_time
-    data = row.get('message_data') or {}
-    message = _dict(direction='Incoming', relay_contact=contact, channel=channel, sender_endpoint=endpoint,
-                    message_type=data.get('kind'), message_data=data, content=preview(data), provider_context=context)
-    found = open_run(message) if opt_out.choice(message) else claim(message)
-    if not found or reference(message):
-        return bool(found)
-    started = frappe.db.get_value('Relay Campaign', frappe.db.get_value(RUN, found.run, 'campaign'), 'started_at')
-    return (provider_time({}, row) or frappe.utils.get_datetime(event.creation)) >= started
+    """Whether only the campaign answers the message. After the end of the run its remark is for the others too."""
+    found = claim(message)
+    return bool(found) and not found.ended
 
 
 def on_message(doc, method=None) -> None:
     """Queue a claimed message for its run; runs in the inbound message transaction."""
-    from relay_core import opt_out
+    from relay_core import automatic_texts, opt_out
     from relay_core.automation.queue import QUEUE
     from relay_core.automation.service import internal_save, message_hash
     if doc.direction != 'Incoming' or doc.get('legacy_source'):
         return
     found = claim(doc)
-    if opt_out.choice(doc) is True or found and found.opt_out:
+    if opt_out.choice(doc) is True and not opt_out.is_overtaken(doc) or found and found.opt_out:
         if found:
             opt_out.set_choice(doc.channel, doc.sender_endpoint, True)
         if found or frappe.db.exists(RUN, {'destination': doc.sender_endpoint, 'status': ['in', OPEN]}):
@@ -558,7 +568,7 @@ def on_message(doc, method=None) -> None:
             frappe.enqueue('relay_core.flows.campaign_runs.stop_number', channel=doc.channel, number=doc.sender_endpoint,
                            queue=QUEUE, enqueue_after_commit=True)
         return
-    if not found or frappe.db.exists('Relay Flow Event', {'message': doc.name}):
+    if not found or frappe.db.exists('Relay Flow Event', {'message': doc.name}) or automatic_texts.is_automatic(doc):
         return
     ensure_run(found)
     event = frappe.get_doc({'doctype': 'Relay Flow Event', 'message': doc.name, 'message_hash': message_hash(doc),

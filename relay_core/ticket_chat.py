@@ -254,8 +254,8 @@ def is_answer(doc):
     from relay_core.ai.hand_over import is_customer_turn, is_group
     if not is_customer_turn(doc) or doc.get('legacy_triage') or not doc.get('relay_contact') or is_group(doc):
         return False
-    from relay_core import campaign_polls, opt_out
-    return not opt_out.is_keyword(doc) and not campaign_polls.claims(doc)
+    from relay_core import automatic_texts, campaign_polls, opt_out
+    return not opt_out.is_keyword(doc) and not campaign_polls.claims(doc) and not automatic_texts.is_automatic(doc)
 
 
 def answers_flow(doc):

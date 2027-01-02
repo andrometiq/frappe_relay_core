@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from frappe import _dict
-from relay_core import business_access, business_routing as routing, business_routing_prompt as prompts
+from relay_core import business_access, business_routing as routing
 
 
 class RoutingFixtures:
@@ -23,15 +23,10 @@ class RoutingFixtures:
                 get_datetime=lambda value: value if isinstance(value, datetime) else datetime.fromisoformat(value),
                 convert_utc_to_system_timezone=lambda value: value))
         self.fake.set_user = lambda user: setattr(self.fake.session, 'user', user)
-        for module in (business_access, routing, prompts):
+        for module in (business_access, routing):
             self.enterContext(patch.object(module, 'frappe', self.fake))
-        for module in (business_access, routing, prompts):
             self.enterContext(patch.object(module, 'candidates', side_effect=lambda contact: list(self.links)))
-        for module in (routing, prompts):
-            self.enterContext(patch.object(module, 'internal_save', side_effect=self.save))
-        self.is_answer = self.enterContext(patch.object(routing, 'is_answer', return_value=False))
-        self.enterContext(patch.object(prompts, 'require_access'))
-        self.enterContext(patch.object(prompts, 'connection_value', return_value='account'))
+        self.enterContext(patch.object(routing, 'internal_save', side_effect=self.save))
 
     def get_value(self, dt, filters, fields=None, **kwargs):
         if dt == 'Relay Contact':
@@ -60,167 +55,70 @@ class RoutingFixtures:
         raise AssertionError((dt, name))
 
     def save(self, doc, new=False):
-        if doc.doctype == 'Relay Business Routing':
-            doc.name = doc.conversation_key
-            self.states[doc.name] = doc
-        else:
-            doc.owner = self.fake.session.user
-            doc.name = 'action-' + str(len(self.actions) + 1)
-            self.actions[doc.name] = doc
+        doc.name = doc.conversation_key
+        self.states[doc.name] = doc
         return doc
 
-    def resolve(self, identifier='message', context=None, selection=None, creation=None, timestamp=None, override=None,
-                event_name='event', position=0):
-        context = {'provider': 'WhatsApp', **(context or {})}
-        row = {'id': identifier, 'timestamp': str(int((timestamp or self.now).timestamp())),
-               'message_data': {'selection_id': selection} if selection else {}}
-        event = _dict(name=event_name, creation=creation or self.now)
-        return routing.resolve('contact', 'channel', '15550000001', context, row, event, override, position)
+    def resolve(self, context=None, creation=None, override=None):
+        return routing.resolve('contact', 'channel', '15550000001', {'provider': 'WhatsApp', **(context or {})},
+                               _dict(name='event', creation=creation or self.now), override)
 
     def state(self):
         return next(iter(self.states.values()))
 
 
-class RoutingTests(RoutingFixtures, unittest.TestCase):
-    def test_campaign_reply_routes_like_a_new_message(self):
-        from relay_core.message_updates import provider_key
-        self.links = self.links[:1]
-        self.db.sql.return_value = ((1,),)
-        # Before Hub reports the send's provider ID, the quoted message is unknown.
-        self.assertEqual(self.resolve(context={'reply_to_message_id': 'wamid.campaign-send'}), (self.links[0], 'single_link'))
-        query, values = self.db.sql.call_args.args
-        self.assertIn('Relay Campaign Recipient', query)
-        self.assertEqual(values, {'channel': 'channel', 'endpoint': '15550000001', 'reply': 'wamid.campaign-send'})
-        # After it, the quoted timeline message has no business of its own.
-        self.references[provider_key('channel', '15550000001', 'wamid.campaign-send')] = _dict(business_doctype=None, business_name=None)
-        self.assertEqual(self.resolve('second', context={'reply_to_message_id': 'wamid.campaign-send'}), (self.links[0], 'single_link'))
+SEVERAL = (None, 'triage_several_businesses')
 
-    def test_reply_quoting_a_message_without_business_routes_like_any_inbound(self):
+
+class RoutingTests(RoutingFixtures, unittest.TestCase):
+    def quoted(self, identifier, business=(None, None)):
         from relay_core.message_updates import provider_key
-        self.references[provider_key('channel', '15550000001', 'outgoing')] = _dict(business_doctype=None, business_name=None)
-        for links, expected in (([], (None, 'triage_no_business')), (self.links[:1], (self.links[0], 'single_link'))):
+        self.references[provider_key('channel', '15550000001', identifier)] = _dict(business_doctype=business[0], business_name=business[1])
+        return {'reply_to_message_id': identifier}
+
+    def test_several_records_without_a_choice_name_no_business_and_ask_nothing(self):
+        for context in ({}, {'provider': 'Telegram', 'chat_type': 'private'}, {'provider': 'Email', 'authentication': {'status': 'pass'}},
+                        {'group_id': 'group'}):
+            with self.subTest(context=context):
+                self.assertEqual(self.resolve(context), SEVERAL)
+        self.fake.enqueue.assert_not_called()
+        self.assertFalse(self.state().get('business_name'))
+
+    def test_a_reply_to_a_message_without_a_business_routes_like_a_new_message(self):
+        context = self.quoted('outgoing')
+        for links, expected in (([], (None, 'triage_no_business')), (self.links[:1], (self.links[0], 'single_link')), (self.links, SEVERAL)):
             with self.subTest(links=links):
                 self.links = links
-                self.assertEqual(self.resolve(context={'reply_to_message_id': 'outgoing'}), expected)
-        self.db.sql.assert_not_called()
+                self.assertEqual(self.resolve(context), expected)
 
-    def test_campaign_answer_of_a_shared_contact_goes_to_its_run_without_a_business(self):
-        self.assertEqual(self.resolve('before'), (None, 'triage_prompt_pending'))
-        self.is_answer.return_value = True
-        self.assertEqual(self.resolve('before'), (None, 'campaign_flow'), 'A message that waits for the prompt is taken')
-        self.states.clear()
-        self.assertEqual(self.resolve('first'), (None, 'campaign_flow'))
-        self.assertEqual(len(self.actions), 1, 'It asks for no business')
-        self.assertFalse(self.state().get('business_name'))
-        self.is_answer.return_value = False
-        self.assertEqual(self.resolve('other'), (None, 'triage_prompt_pending'), 'Other messages still ask')
-
-    def test_a_known_business_wins_over_the_campaign(self):
-        self.is_answer.return_value = True
-        self.marked = self.links[1]
-        self.assertEqual(self.resolve('primary'), (self.links[1], 'primary_link'))
-        self.assertEqual(self.resolve('manager', override=self.links[0]), (self.links[0], 'manager'))
+    def test_an_unknown_reply_reference_is_never_a_guess(self):
+        unknown, unresolved = {'reply_to_message_id': 'wamid.unknown'}, (None, 'triage_unresolved_reference')
+        self.resolve(override=self.links[0])
+        self.assertEqual(self.resolve(unknown), unresolved)
         self.links = self.links[:1]
-        self.states.clear()
-        self.assertEqual(self.resolve('single'), (self.links[0], 'single_link'))
+        self.assertEqual(self.resolve(unknown), (self.links[0], 'single_link'), 'The person has no other record')
+        self.assertEqual(self.resolve({**unknown, 'group_id': 'group'}), unresolved)
         self.links = []
-        self.marked = None
-        self.assertEqual(self.resolve('none'), (None, 'triage_no_business'))
-        self.is_answer.assert_not_called()
+        self.assertEqual(self.resolve(unknown), (None, 'triage_no_business'))
 
-    def test_unknown_reply_reference_still_waits_for_triage(self):
+    def test_a_reply_about_a_record_the_contact_left_names_no_other(self):
+        context = self.quoted('old', self.links[1])
         self.links = self.links[:1]
-        self.assertEqual(self.resolve(context={'reply_to_message_id': 'wamid.unknown'}), (None, 'triage_unresolved_reference'))
-
-    def test_unknown_reply_reference_without_links_routes_like_any_inbound(self):
-        self.links = []
-        self.assertEqual(self.resolve(context={'reply_to_message_id': 'wamid.unknown'}), (None, 'triage_no_business'))
+        self.assertEqual(self.resolve(context), (None, 'triage_unlinked_reference'))
 
     def test_unverified_email_never_uses_single_link_or_reply_context(self):
         self.links = self.links[:1]
         for status in ('fail', 'unverified', None):
-            self.assertEqual(self.resolve(context={'provider':'Email', 'authentication':{'status':status},
-                'in_reply_to':'<known@example.invalid>'}), (None, 'triage_unverified_sender'))
+            self.assertEqual(self.resolve({'provider': 'Email', 'authentication': {'status': status},
+                                           'in_reply_to': '<known@example.invalid>'}), (None, 'triage_unverified_sender'))
         self.assertEqual(self.states, {})
-        self.assertEqual(self.actions, {})
-
-    def test_prompt_once_even_across_replay_and_message_burst(self):
-        for index in range(100):
-            self.assertEqual(self.resolve(str(index)), (None, 'triage_prompt_pending'))
-        self.assertEqual(len(self.actions), 1)
-        self.assertEqual(next(iter(self.actions.values())).owner, 'Administrator')
-        self.assertEqual(self.fake.session.user, 'callback-service')
-        self.fake.enqueue.assert_called_once()
-        self.assertTrue(self.fake.enqueue.call_args.kwargs['enqueue_after_commit'])
-        choices = json.loads(self.state().choices)
-        self.assertEqual({(r['doctype'], r['name']) for r in choices}, set(self.links))
-        payload = json.loads(next(iter(self.actions.values())).payload)
-        rows = payload['arguments']['interactive']['action']['sections'][0]['rows']
-        self.assertEqual({r['id'] for r in rows}, {r['id'] for r in choices})
-        self.assertTrue(all('customer' not in r['id'] and 'supplier' not in r['id'] for r in rows))
-        self.assertTrue(any(call.kwargs.get('for_update') for call in self.db.get_value.call_args_list))
-
-    def test_rejected_prompt_stays_in_triage_without_another_send(self):
-        self.resolve()
-        next(iter(self.actions.values())).status = 'Rejected'
-        self.assertEqual(self.resolve('next'), (None, 'triage_prompt_rejected'))
-        self.assertEqual(len(self.actions), 1)
-
-    def test_choice_persists_and_original_request_and_following_messages_use_it(self):
-        self.resolve('original')
-        selected = json.loads(self.state().choices)[1]
-        self.now += timedelta(seconds=1)
-        self.assertEqual(self.resolve('choice', selection=selected['id']), (self.links[1], 'sender_choice'))
-        self.now += timedelta(seconds=1)
-        self.assertEqual(self.resolve('next'), (self.links[1], 'conversation'))
-        self.assertEqual(self.resolve('original', creation=self.now - timedelta(seconds=1)), (self.links[1], 'conversation'))
-        self.assertEqual(self.resolve('older', creation=self.now - timedelta(days=1)), (None, 'triage_prompt_pending'))
-        self.assertEqual(self.resolve('stale-choice', selection=selected['id']), (None, 'triage_invalid_choice'))
 
     def test_verified_reply_context_precedes_selected_business(self):
-        from relay_core.message_updates import provider_key
         self.resolve(override=self.links[0])
-        self.references[provider_key('channel', '15550000001', 'outgoing')] = _dict(
-            business_doctype='Supplier', business_name='supplier-two')
-        self.assertEqual(self.resolve(context={'reply_to_message_id': 'outgoing'}), (self.links[1], 'reply_context'))
+        self.assertEqual(self.resolve(self.quoted('outgoing', self.links[1])), (self.links[1], 'reply_context'))
         filters = next(call.args[1] for call in self.db.get_value.call_args_list if call.args[0] == 'Relay Message')
         self.assertEqual(filters['relay_contact'], 'contact')
         self.assertIn('conversation_key', filters)
-        self.assertFalse(self.actions)
-
-    def test_revoked_or_foreign_choices_never_select_a_business(self):
-        self.resolve()
-        choice = json.loads(self.state().choices)[1]
-        self.assertEqual(self.resolve(selection='relay-business:forged'), (None, 'triage_invalid_choice'))
-        self.links[1] = ('Supplier', 'replacement')
-        self.assertEqual(self.resolve(selection=choice['id']), (None, 'triage_invalid_choice'))
-        self.assertFalse(self.state().business_name)
-
-    def test_other_conversation_cannot_consume_choice(self):
-        self.resolve()
-        choice = json.loads(self.state().choices)[0]
-        self.assertEqual(self.resolve(context={'message_thread_id': 2}, selection=choice['id']),
-                         (None, 'triage_invalid_choice'))
-
-    def test_revoked_choice_cannot_fall_through_to_the_remaining_business(self):
-        self.resolve()
-        choice = json.loads(self.state().choices)[1]
-        self.links = self.links[:1]
-        self.assertEqual(self.resolve(selection=choice['id']), (None, 'triage_invalid_choice'))
-        self.assertEqual(self.resolve(selection='relay-business:forged'), (None, 'triage_invalid_choice'))
-        self.assertFalse(self.state().selected_at)
-        self.assertEqual(self.resolve('ordinary-message'), (self.links[0], 'single_link'))
-
-    def test_following_messages_in_the_same_batch_use_the_choice(self):
-        self.resolve('original', event_name='prompt-event')
-        choice = json.loads(self.state().choices)[1]
-        self.now += timedelta(seconds=1)
-        self.assertEqual(self.resolve('before', position=0), (None, 'triage_prompt_pending'))
-        self.assertEqual(self.resolve('choice', selection=choice['id'], position=1), (self.links[1], 'sender_choice'))
-        self.assertEqual(self.resolve('after', position=2), (self.links[1], 'conversation'))
-        self.assertEqual(self.resolve('before', position=0), (None, 'triage_prompt_pending'))
-        self.assertEqual(self.resolve('other-batch', event_name='other-event', position=2),
-                         (None, 'triage_prompt_pending'))
 
     def test_contact_is_locked_before_the_routing_row(self):
         self.resolve()
@@ -232,70 +130,42 @@ class RoutingTests(RoutingFixtures, unittest.TestCase):
         stale = _dict(self.state())
         self.resolve(override=self.links[1])
         self.now += timedelta(seconds=1)
+
         def read(dt, filters, fields=None, **kwargs):
             if dt == 'Relay Business Routing' and not kwargs.get('for_update'):
                 return None
             return self.get_value(dt, filters, fields, **kwargs)
+
         def document(dt, name=None, **kwargs):
             if dt == 'Relay Business Routing' and not kwargs.get('for_update'):
                 return stale
             return self.get_doc(dt, name, **kwargs)
         self.db.get_value.side_effect = read
         with patch.object(self.fake, 'get_doc', side_effect=document):
-            self.assertEqual(self.resolve('waiting-message'), (self.links[1], 'conversation'))
-        self.assertEqual(len(self.actions), 1)
-
-    def test_closed_window_future_clock_and_limit(self):
-        self.assertEqual(self.resolve(timestamp=self.now - timedelta(hours=24)), (None, 'triage_window_closed'))
-        self.assertEqual(self.resolve(timestamp=self.now + timedelta(days=1), creation=self.now - timedelta(days=2)),
-                         (None, 'triage_window_closed'))
-        self.links = [('Customer', str(i)) for i in range(11)]
-        self.assertEqual(self.resolve(), (None, 'triage_no_prompt'))
-        self.assertFalse(self.actions)
-
-    def test_unsupported_channel_and_groups_stay_in_triage(self):
-        for context in ({'provider': 'Email', 'authentication': {'status': 'pass'}}, {'provider': 'Telegram'}, {'group_id': 'group'}):
-            self.assertEqual(self.resolve(context=context), (None, 'triage_no_prompt'))
-        self.assertFalse(self.actions)
+            self.assertEqual(self.resolve(), (self.links[1], 'conversation'))
 
     def test_manager_selection_is_channel_neutral_and_rejects_unlinked_business(self):
+        email = {'provider': 'Email', 'authentication': {'status': 'pass'}}
         with self.assertRaises(ValueError):
             self.resolve(override=('Customer', 'stranger'))
-        self.assertEqual(self.resolve(context={'provider': 'Email', 'authentication': {'status': 'pass'}}, override=self.links[1]), (self.links[1], 'manager'))
+        self.assertEqual(self.resolve(email, override=self.links[1]), (self.links[1], 'manager'))
         self.now += timedelta(seconds=1)
-        self.assertEqual(self.resolve(context={'provider': 'Email', 'authentication': {'status': 'pass'}}), (self.links[1], 'conversation'))
-        self.assertFalse(self.actions)
+        self.assertEqual(self.resolve(email), (self.links[1], 'conversation'))
+        self.assertEqual(self.resolve(email, creation=self.now - timedelta(days=1)), SEVERAL, 'Not for what came before the choice')
+        self.links = [*self.links[:1], ('Supplier', 'replacement')]
+        self.assertEqual(self.resolve(email), SEVERAL, 'A record the contact left is no choice')
 
-    def test_primary_link_skips_the_choice_prompt(self):
+    def test_the_marked_primary_owns_the_rest(self):
         self.marked = self.links[1]
         self.assertEqual(self.resolve(), (self.links[1], 'primary_link'))
-        self.assertFalse(self.actions)
         self.marked = ('Customer', 'unlinked')
-        self.assertEqual(self.resolve('second'), (None, 'triage_prompt_pending'))
-        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.resolve(), SEVERAL)
 
     def test_single_link_and_revoked_endpoint(self):
         self.links = self.links[:1]
         self.assertEqual(self.resolve(), (self.links[0], 'single_link'))
         self.verified = False
         self.assertEqual(self.resolve(), (None, 'triage_unverified'))
-        self.assertFalse(self.actions)
-
-    def test_dispatch_revalidates_links_binding_and_window(self):
-        self.resolve()
-        action = next(iter(self.actions.values()))
-        self.assertEqual(prompts.target(action)[0].sender_endpoint, '15550000001')
-        self.assertEqual(prompts.prepared(action)[0], 'whatsapp.execute')
-        self.verified = False
-        with self.assertRaises(ValueError): prompts.target(action)
-        self.verified = True
-        self.links = self.links[:1]
-        with self.assertRaises(ValueError): prompts.prepared(action)
-        self.links.append(('Supplier', 'supplier-two'))
-        self.now += timedelta(hours=24)
-        with self.assertRaises(ValueError): prompts.prepared(action)
-        # Receipt reconciliation remains possible after the send window closes.
-        self.assertEqual(prompts.target(action)[1].name, 'channel')
 
 
 class RoutingBoundaryTests(unittest.TestCase):
@@ -311,20 +181,6 @@ class RoutingBoundaryTests(unittest.TestCase):
         with patch.object(business_access, 'frappe', fake):
             self.assertEqual(business_access.candidates('contact'), [('Customer', 'live')])
         self.assertEqual(db.exists.call_count, 2)
-
-    def test_internal_dispatch_restores_callback_identity_even_on_failure(self):
-        from relay_core import messaging
-        action = _dict(operation='business_prompt', owner='Administrator')
-        fake = SimpleNamespace(get_doc=Mock(return_value=action), set_user=Mock(),
-                               session=SimpleNamespace(user='hub-service'))
-        with patch.object(prompts, 'frappe', fake), patch.object(messaging, 'reconcile', side_effect=ValueError):
-            with self.assertRaises(ValueError): prompts.dispatch('action')
-        self.assertEqual([call.args[0] for call in fake.set_user.call_args_list], ['Administrator', 'hub-service'])
-        action.operation = 'text'
-        fake.set_user.reset_mock()
-        with patch.object(prompts, 'frappe', fake):
-            with self.assertRaises(ValueError): prompts.dispatch('action')
-        fake.set_user.assert_not_called()
 
     def test_projection_records_the_rule_in_message_and_event(self):
         from relay_core.automation import projection
@@ -351,21 +207,20 @@ class RoutingBoundaryTests(unittest.TestCase):
              patch('relay_core.ai_features.is_enabled', return_value=True), \
              patch('relay_core.tickets.source_episode', return_value=('provider-key', 'source-action')), \
              patch.object(whatsapp_templates, 'project', return_value=False), \
-             patch.object(routing, 'resolve', side_effect=[(('Supplier', 'supplier'), 'sender_choice'),
+             patch.object(routing, 'resolve', side_effect=[(('Supplier', 'supplier'), 'manager'),
                                                           (('Supplier', 'supplier'), 'conversation')]) as decide, \
              patch('relay_core.call_records.ingest', return_value=False), patch('relay_core.realtime.changed'):
             projection.project('event', business_overrides={'incoming': ('Supplier', 'supplier')})
         self.assertEqual(decide.call_args_list[0].args[-1], ('Supplier', 'supplier'))
-        self.assertEqual([call.kwargs['position'] for call in decide.call_args_list], [0, 1])
         self.assertEqual(len(created), 2)
         self.assertEqual(created[0].business_doctype, 'Supplier')
-        self.assertEqual(created[0].message_type, 'interactive')
-        self.assertEqual(json.loads(created[0].provider_context)['business_rule'], 'sender_choice')
+        self.assertEqual(created[0].message_type, 'text')
+        self.assertEqual(json.loads(created[0].provider_context)['business_rule'], 'manager')
         self.assertEqual(json.loads(created[1].provider_context)['business_rule'], 'conversation')
-        self.assertTrue(any(call.args[2:] == ('routing_decisions', '{"following": "conversation", "incoming": "sender_choice"}')
+        self.assertTrue(any(call.args[2:] == ('routing_decisions', '{"following": "conversation", "incoming": "manager"}')
                             for call in db.set_value.call_args_list))
 
-    def test_a_waiting_campaign_answer_is_stored_without_a_business_or_its_triage_ticket(self):
+    def test_a_waiting_message_of_several_records_is_stored_without_a_business_or_its_triage_ticket(self):
         from relay_core import whatsapp_templates
         from relay_core.automation import projection
         payload = {'entry': [{'changes': [{'value': {'messages': [{'id': 'tap', 'from': '15550000001', 'type': 'button',
@@ -388,7 +243,7 @@ class RoutingBoundaryTests(unittest.TestCase):
                 patch('relay_core.ai_features.is_enabled', return_value=True), patch('relay_core.polls.record_vote'), \
                 patch('relay_core.tickets.source_episode', return_value=('provider-key', 'source-action')), \
                 patch('relay_core.tickets.ensure_episode') as episode, patch.object(whatsapp_templates, 'project', return_value=False), \
-                patch.object(routing, 'resolve', return_value=(None, 'campaign_flow')), \
+                patch.object(routing, 'resolve', return_value=SEVERAL), \
                 patch('relay_core.call_records.ingest', return_value=False), patch('relay_core.realtime.changed'):
             projection.project('event')
         message, = created
@@ -397,122 +252,34 @@ class RoutingBoundaryTests(unittest.TestCase):
         self.assertEqual((message.business_doctype, message.business_name, message.ticket), (None, None, None))
         self.assertIn(('Relay Hub Event', 'event', 'projection_status', 'Projected'), [call.args for call in db.set_value.call_args_list])
 
-    def test_prompt_receipt_is_journaled_without_guessing_a_message_business(self):
-        from relay_core import messaging
-        action = _dict(name='action', operation='business_prompt', status='Queued', reload=Mock())
-        fake = SimpleNamespace(db=Mock(), get_doc=Mock())
-        with patch.object(messaging, 'frappe', fake), patch.object(messaging, 'internal_save') as save:
-            result = messaging.finish(action, _dict(), _dict(channel='WhatsApp'), {},
-                {'kind': 'text', 'text': 'Choose business'}, {'messages': [{'id': 'prompt'}]}, commit=False)
-        self.assertEqual(result['status'], 'Submitted')
-        self.assertEqual(json.loads(action.result)['messages'][0]['id'], 'prompt')
-        fake.get_doc.assert_not_called()
-        fake.db.commit.assert_not_called()
-        save.assert_called_once_with(action)
-
-    def test_prompt_cannot_be_manually_retried(self):
-        from relay_core import messaging
-        fake = SimpleNamespace(get_doc=Mock(return_value=_dict(operation='business_prompt', check_permission=Mock())),
-                               throw=Mock(side_effect=ValueError('once')))
-        with patch.object(messaging, 'frappe', fake), patch.object(messaging, 'require_access'):
-            with self.assertRaisesRegex(ValueError, 'once'):
-                messaging.retry('action')
 
 
-class PromptRecoveryTests(unittest.TestCase):
+class OldPromptTests(unittest.TestCase):
+    """Questions for the business that an older version made and that never left."""
+
     def setUp(self):
-        from relay_core import messaging, conversation_start
+        from relay_core import messaging
         self.api = messaging
-        self.payload = {'routing': 'conversation', 'tool': 'whatsapp.execute',
-                        'arguments': {'operation': 'messages.interactive', 'to': '15550000001'},
-                        'content': {'kind': 'text', 'text': 'Choose business'}}
-        self.action = _dict(name='action', status='Dispatching', operation='business_prompt',
-            request_key='stable-key', start_contact='contact', payload=json.dumps(self.payload),
-            check_permission=Mock(), reload=Mock())
-        self.fake = SimpleNamespace(get_doc=Mock(return_value=self.action), db=Mock())
-        self.hub = Mock()
+        self.action = _dict(name='action', status='Dispatching', operation='business_prompt', request_key='stable-key',
+                            payload='{"routing": "conversation"}', check_permission=Mock())
+        self.fake = SimpleNamespace(get_doc=Mock(return_value=self.action), db=Mock(), throw=Mock(side_effect=ValueError('Not any more')))
         self.enterContext(patch.object(messaging, 'frappe', self.fake))
-        self.enterContext(patch.object(messaging, 'internal_save'))
-        self.enterContext(patch.object(messaging, 'delivery_episodes', return_value=[]))
-        self.enterContext(patch.object(conversation_start, 'action_target', return_value=(
-            _dict(), _dict(channel='WhatsApp'), {})))
-        self.enterContext(patch.object(messaging.whatsapp, 'client', return_value=self.hub))
+        self.save = self.enterContext(patch.object(messaging, 'internal_save'))
+        self.hub = self.enterContext(patch.object(messaging.whatsapp, 'client'))
 
-    def test_crash_recovery_sends_same_prompt_identity_once(self):
-        self.hub.call_tool.side_effect = [{'deliveries': []}, {'delivery': {'state': 'queued'}}]
-        with patch.object(prompts, 'prepared', return_value=(self.payload['tool'], self.payload['arguments'])):
-            result = self.api.reconcile('action')
-        self.assertEqual(result['status'], 'Queued')
-        self.assertEqual(self.hub.call_tool.call_args.args, (
-            'whatsapp.execute', dict(self.payload['arguments'], request_key='stable-key')))
-        self.hub.reset_mock()
-        self.hub.call_tool.side_effect = None
-        self.hub.call_tool.return_value = {'deliveries': [{'key': 'stable-key', 'state': 'submitted',
-                                                          'result': {'messages': [{'id': 'prompt'}]}}]}
-        self.assertEqual(self.api.reconcile('action')['status'], 'Submitted')
-        self.hub.call_tool.assert_called_once_with('whatsapp.deliveries', {'request_key': 'stable-key'})
+    def test_a_waiting_question_is_rejected_and_never_sent(self):
+        from relay_core import business_routing_prompt
+        for settle in (self.api.reconcile, business_routing_prompt.dispatch):
+            for status in ('Dispatching', 'Queued', 'Uncertain'):
+                with self.subTest(status=status):
+                    self.action.status = status
+                    self.assertEqual(settle('action')['status'], 'Rejected')
+                    self.save.assert_called_with(self.action)
+        self.hub.assert_not_called()
 
-    def test_expired_prompt_is_rejected_without_sending(self):
-        self.hub.call_tool.return_value = {'deliveries': []}
-        with patch.object(prompts, 'prepared', side_effect=ValueError('expired')):
-            self.assertEqual(self.api.reconcile('action')['status'], 'Rejected')
-        self.hub.call_tool.assert_called_once_with('whatsapp.deliveries', {'request_key': 'stable-key'})
-
-    def test_uncertain_prompt_is_never_blindly_resent(self):
-        self.action.status = 'Uncertain'
-        self.hub.call_tool.return_value = {'deliveries': []}
-        with patch.object(prompts, 'prepared') as prepare:
-            with self.assertRaises(ValueError): self.api.reconcile('action')
-        prepare.assert_not_called()
-        self.hub.call_tool.assert_called_once_with('whatsapp.deliveries', {'request_key': 'stable-key'})
-
-
-class ChannelRoutingTests(RoutingFixtures, unittest.TestCase):
-    def test_unlinked_reply_does_not_fall_back_to_remaining_business(self):
-        from relay_core.message_updates import provider_key
-        self.references[provider_key('channel', '15550000001', 'old')] = _dict(
-            business_doctype='Supplier', business_name='supplier-two')
-        self.links = self.links[:1]
-        self.assertEqual(self.resolve(context={'reply_to_message_id': 'old'}), (None, 'triage_unlinked_reference'))
-
-    def telegram(self, **extra):
-        return {'provider': 'Telegram', 'chat_id': 15550000001, 'chat_type': 'private',
-                'participant_id': 15550000001, 'message_id': 12, **extra}
-
-    def email(self, thread='thread-one', **extra):
-        return {'provider': 'Email', 'message_id': '<' + thread + '@example.invalid>',
-                'email_thread_id': thread, 'authentication': {'status': 'pass'}, **extra}
-
-    def test_text_prompt_expiry_and_scope(self):
-        for context in (self.telegram(), self.email()):
-            with self.subTest(provider=context['provider']):
-                self.states.clear(); self.actions.clear()
-                self.assertEqual(self.resolve(context=context), (None, 'triage_prompt_pending'))
-                action = next(iter(self.actions.values()))
-                payload = json.loads(action.payload)
-                self.assertIn(payload['tool'], ('telegram.message', 'email.send'))
-                token = json.loads(self.state().choices)[0]['id']
-                row = {'id': 'selection', 'text': {'body': token}, 'message_data': {}}
-                foreign = dict(context, email_thread_id='another', message_thread_id=3)
-                self.assertEqual(routing.resolve('contact', 'channel', '15550000001', foreign, row,
-                    _dict(name='selection', creation=self.now)), (None, 'triage_invalid_choice'))
-                self.now += timedelta(hours=24)
-                self.assertEqual(routing.resolve('contact', 'channel', '15550000001', context, row,
-                    _dict(name='selection', creation=self.now)), (None, 'triage_invalid_choice'))
-
-    def test_automatic_or_unauthenticated_email_does_not_prompt(self):
-        for context in (self.email(auto_submitted=True), self.email(authentication={'status': 'unverified'})):
-            expected = 'triage_no_prompt' if context.get('auto_submitted') else 'triage_unverified_sender'
-            self.assertEqual(self.resolve(context=context), (None, expected))
-        self.assertFalse(self.actions)
-
-    def test_another_telegram_participant_cannot_select(self):
-        context = self.telegram()
-        self.resolve(context=context)
-        token = json.loads(self.state().choices)[0]['id']
-        row = {'id': 'selection', 'text': {'body': token}}
-        self.assertEqual(routing.resolve('contact', 'channel', '15550000001', self.telegram(participant_id=22), row,
-            _dict(name='selection', creation=self.now)), (None, 'triage_invalid_choice'))
+    def test_it_cannot_be_sent_by_hand(self):
+        with patch.object(self.api, 'require_access'), self.assertRaisesRegex(ValueError, 'Not any more'):
+            self.api.retry('action')
 
 
 class TriageEpisodeTests(unittest.TestCase):

@@ -767,7 +767,7 @@ def finish(action, source, channel, context, content, result, *, commit=True):
         frappe.db.set_value('Relay Message', source.name, 'reactions', json.dumps(state, ensure_ascii=False))
         from relay_core.realtime import changed
         changed(source)
-    elif action.operation != 'business_prompt':
+    else:
         stored = object_value(action.payload)
         business = stored.get('business')
         if not any(business or []):
@@ -1074,6 +1074,10 @@ def action_snapshots(names):
 def reconcile(action):
     document_name(action)
     doc = frappe.get_doc('Relay Message Action', action); doc.check_permission('read')
+    if doc.operation == 'business_prompt' and doc.status in ('Dispatching', 'Queued', 'Uncertain'):
+        # Relay asks nobody for the business any more: a question that still waits is never sent.
+        doc.status = 'Rejected'; internal_save(doc); frappe.db.commit()
+        return action_result(doc)
     source, channel, context = action_target(doc)
     if channel.channel == 'Email' and doc.operation == 'email':
         from relay_core.email import reconcile_action
@@ -1103,14 +1107,7 @@ def reconcile(action):
             doc.status = 'Rejected'; internal_save(doc); frappe.db.commit()
             return {'action': doc.name, 'status': doc.status, 'message': None}
         if channel.channel == 'WhatsApp' and context.get('group_id'): raise ValueError('WhatsApp group sending is unavailable in v1')
-        if payload.get('routing'):
-            from relay_core.business_routing_prompt import prepared as prepare_prompt
-            try:
-                tool, arguments = prepare_prompt(doc)
-            except ValueError:
-                doc.status = 'Rejected'; internal_save(doc); frappe.db.commit()
-                return {'action': doc.name, 'status': doc.status, 'message': None}
-        elif payload.get('group'):
+        if payload.get('group'):
             tool, arguments = payload['tool'], payload['arguments']
         elif doc.get('start_contact'):
             from relay_core.conversation_start import prepared
@@ -1271,7 +1268,7 @@ def retry(action=None, message=None):
     require_access()
     doc=frappe.get_doc('Relay Message Action',action);doc.check_permission('read')
     if doc.operation == 'business_prompt':
-        frappe.throw('Business prompts are sent once. Assign the business in manager triage.')
+        frappe.throw('Relay does not ask for the business any more')
     undelivered=doc.status=='Submitted' and bool(undelivered_reasons([doc.outbound_message] if doc.outbound_message else []))
     if doc.owner!=frappe.session.user or not (doc.status=='Rejected' or undelivered):
         frappe.throw('Only the original sender can retry a rejected or undelivered message',frappe.PermissionError)

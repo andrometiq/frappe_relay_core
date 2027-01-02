@@ -1,12 +1,10 @@
 """Email ownership and choice acceptance through authenticated local callbacks."""
 import json
-from datetime import timedelta
 from unittest.mock import patch
 import frappe
 from channel_site_fixtures import push_status, check_business_lifecycle
 from channel_identity_fixtures import scenario, configured, endpoint, incoming, email_raw, fails
-from relay_core import email, messaging, business_routing_prompt, whatsapp
-from relay_core.automation import projection
+from relay_core import email, whatsapp
 from relay_core.automation.provenance import context_of
 
 
@@ -23,56 +21,33 @@ def run():
         roots = []
         for index, business in enumerate((fixture.customer, fixture.supplier, fixture.customer, fixture.supplier)):
             first, root = receive('root' + str(index), 'Quantity ' + str(25 * (index + 1)), cc=['copy@example.invalid'])
-            assert first.projection_status == 'Uncategorized'
-            state = frappe.get_doc('Relay Business Routing', {'channel': binding.channel, 'prompt_message_id': json.loads(first.payload)['provider_id']})
-            token = next(row['id'] for row in json.loads(state.choices) if row['doctype'] == business.doctype)
-            prompt_id = '<prompt-' + str(index) + '-' + fixture.stamp + '@example.invalid>'
-            action = frappe.get_doc('Relay Message Action', state.prompt_action)
-            client.return_value.call_tool.side_effect = [{'deliveries': []}, {'pending': True, 'state': 'queued'}]
-            assert business_routing_prompt.dispatch(action.name)['status'] == 'Queued'
-            args = client.return_value.call_tool.call_args.args[1]
-            assert args['to'] == [address] and args['in_reply_to'] == root and args['references'] == [root]
-            assert args['auto_submitted'] is True and token in args['body']
-            push_status(fixture.account, [{'id': 801 + index, 'delivery_id': 801 + index, 'request_key': action.request_key,
-                'operation': 'email.send', 'state': 'submitted', 'receipt': {'message_id': prompt_id},
-                'occurred_at': '2026-10-24T10:00:00Z'}])
-            action.reload(); assert action.status == 'Submitted' and not action.outbound_message
-            chosen, selected_id = receive('choice' + str(index), token, prompt_id, [root, prompt_id] if index < 2 else None)
-            assert chosen.projection_status == 'Projected'
-            projection.project(first.name); frappe.db.commit(); first.reload()
-            assert first.projection_status == 'Projected'
+            assert first.projection_status == 'Projected' and 'triage_several_businesses' in first.routing_decisions
+            client.return_value.call_tool.assert_not_called()
             source = frappe.get_doc('Relay Message', {'channel': binding.channel, 'provider_id': json.loads(first.payload)['provider_id']})
-            assert source.business_name == business.name
+            assert not source.business_name
+            # This thread belongs to one business; a reply follows it.
+            frappe.db.set_value('Relay Message', source.name, {'business_doctype': business.doctype, 'business_name': business.name}); frappe.db.commit()
+            source.reload()
+            selected, selected_id = receive('choice' + str(index), 'More', root, [root])
+            assert 'reply_context' in selected.routing_decisions
             data = json.loads(source.message_data)['email']
             assert data['to'] == ['local-inbox@example.invalid'] and data['cc'] == ['copy@example.invalid']
             assert context_of(source)['authentication']['status'] == 'pass'
-            roots.append((source, root, token, selected_id))
+            roots.append((source, root, selected_id))
         assert roots[0][0].conversation_key != roots[1][0].conversation_key
-        source, root, token, selected_id = roots[0]
-        replay, _ = receive('replay', token, root, [root])
-        # A known parent takes precedence; a bare reused selection cannot select again.
+        source, root, selected_id = roots[0]
+        replay, _ = receive('replay', 'Same thread', root, [root])
         assert 'reply_context' in replay.routing_decisions
-        foreign, _ = receive('foreign-choice', token)
-        assert 'triage_invalid_choice' in foreign.routing_decisions
-        assert foreign.projection_status == 'Uncategorized'
-        alias = 'alias-' + fixture.stamp + '@example.invalid'
+        alias = 'alias-' + fixture.stamp.lower() + '@example.invalid'
         endpoint(fixture, 'Email', alias); frappe.db.commit()
-        foreign_sender, _ = incoming(fixture, 'Email', alias, token,
+        foreign_sender, _ = incoming(fixture, 'Email', alias, 'Quantity 60',
             raw=email_raw('<foreign-sender-' + fixture.stamp + '@example.invalid>', parent=selected_id, refs=[root]))
-        assert 'triage_invalid_choice' in foreign_sender.routing_decisions
-        conflicting, _ = receive('conflicting', 'Mixed ancestry', selected_id, [root, roots[1][3]])
+        assert 'triage_unresolved_reference' in foreign_sender.routing_decisions
+        conflicting, _ = receive('conflicting', 'Mixed ancestry', selected_id, [root, roots[1][2]])
         assert 'triage_conflicting_references' in conflicting.routing_decisions
-        assert conflicting.projection_status == 'Uncategorized'
+        assert not frappe.db.get_value('Relay Message', {'provider_id': json.loads(conflicting.payload)['provider_id']}, 'business_name')
         no_auth, _ = receive('unverified', 'Cannot ask sender', authenticated=False)
         assert 'triage_unverified_sender' in no_auth.routing_decisions
-        expired, _ = receive('expired', 'Quantity 75')
-        state = frappe.get_doc('Relay Business Routing', {'channel': binding.channel, 'prompt_message_id': json.loads(expired.payload)['provider_id']})
-        expired_root = json.loads(expired.payload)['payload']['message_id']
-        expired_token = json.loads(state.choices)[0]['id']
-        frappe.db.set_value('Relay Business Routing', state.name, 'prompt_expires_at', frappe.utils.now_datetime() - timedelta(seconds=1))
-        frappe.db.commit()
-        rejected, _ = receive('expired-choice', expired_token, expired_root, [expired_root])
-        assert 'triage_invalid_choice' in rejected.routing_decisions
         client.return_value.call_tool.side_effect = None
         client.return_value.call_tool.return_value = {'message_id': '<reply-' + fixture.stamp + '@example.invalid>'}
         sent = email.send([address], 'Re: Quantity 25', 'Confirmed quantity 25', message=source.name,
@@ -99,7 +74,7 @@ def run():
         person = frappe.get_doc({'doctype': 'Contact', 'first_name': 'Local C2 recipient ' + fixture.stamp,
             'links': [{'link_doctype': 'Supplier', 'link_name': fixture.supplier.name}]}).insert()
         other = frappe.get_doc({'doctype': 'Relay Contact', 'contact': person.name, 'display_name': 'Local C2 recipient'}).insert()
-        other_address = 'recipient-' + fixture.stamp + '@example.invalid'
+        other_address = 'recipient-' + fixture.stamp.lower() + '@example.invalid'
         endpoint(fixture, 'Email', other_address, other.name); frappe.db.commit()
         client.return_value.call_tool.return_value = {'message_id': '<forward-' + fixture.stamp + '@example.invalid>'}
         forwarded = email.send([other_address], 'Fwd: Quantity 25', 'Forwarded quantity 25', message=source.name, forward=1,
@@ -146,7 +121,7 @@ def run():
         fails(lambda: frappe.get_doc('Relay Message Action', sent['action']).check_permission('read'))
         assert not frappe.get_list('Relay Message Action', filters={'target_channel': binding.channel}, pluck='name')
         fails(lambda: frappe.get_doc('Relay Hub Event', first.name).check_permission('read'))
-        fails(lambda: frappe.get_doc('Relay Business Routing', state.name).check_permission('read'))
+        fails(lambda: frappe.get_doc('Relay Business Routing', {'channel': binding.channel}).check_permission('read'))
         fails(lambda: email.send([other_address], 'Fwd: Forbidden', 'Quantity 50', message=source.name, forward=1,
                                  business_doctype='Supplier', business_name=fixture.supplier.name))
         fails(lambda: email.prepare([address], 'CC forbidden', 'Quantity 25', cc=[other_address], message=source.name))
