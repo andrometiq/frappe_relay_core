@@ -51,6 +51,7 @@ def options(name):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback  # The request key finds a message that is already on its way.
 def send(name, kind, data, request_key):
     """Send through the chat's own send, link the sent message to the ticket and note the response on it.
 

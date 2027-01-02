@@ -76,6 +76,16 @@ class TicketResponseTests(unittest.TestCase):
         self.assertEqual([row.message for row in self.ticket.messages], ['MSG-1', 'MSG-2'])
         self.comments.assert_called_once()
 
+    def test_a_send_that_meets_another_write_starts_again_with_the_same_key(self):
+        inbound = relay_core.inbound
+        sent = self.messaging.send.return_value
+        self.messaging.send.side_effect = [inbound.frappe.QueryDeadlockError, sent]
+        with patch.object(inbound.frappe, 'db', Mock()) as db:
+            self.assertEqual(self.module.send('TKT-00001', 'text', {'text': 'It ships today'}, 'key-1'), sent)
+        db.rollback.assert_called_once_with()
+        self.assertEqual([call.args[3] for call in self.messaging.send.call_args_list], ['key-1', 'key-1'])
+        self.comments.assert_called_once()
+
     def test_a_ticket_that_refuses_the_link_still_gets_the_comment_once(self):
         self.ticket.save.side_effect = Refused('Ticket scope must match its conversation')
         for _ in range(2):
