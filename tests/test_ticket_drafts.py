@@ -47,6 +47,16 @@ class Cache:
         assert expires_in_sec, 'a draft never stays'
         self.rows[key] = value
 
+    def make_key(self, key):
+        return key
+
+    def incr(self, key):
+        self.rows[key] = self.rows.get(key, 0) + 1
+        return self.rows[key]
+
+    def expire(self, key, seconds):
+        assert seconds == drafts.STARTS_SECONDS
+
     def delete_value(self, key):
         self.rows.pop(key, None)
 
@@ -55,6 +65,7 @@ class DraftCase(unittest.TestCase):
     def setUp(self):
         self.frappe = self.enterContext(patch.object(drafts, 'frappe', Mock()))
         self.frappe.PermissionError, self.frappe.throw.side_effect = frappe.PermissionError, raise_error
+        self.frappe.TooManyRequestsError = frappe.TooManyRequestsError
         self.frappe.session.user = 'meena@relay.test'
         self.frappe.cache = Cache()
         self.frappe.get_all.return_value = []
@@ -98,6 +109,16 @@ class LifeTests(DraftCase):
         self.frappe.publish_realtime.assert_not_called()
         drafts.write(TICKET, DRAFT)
         self.assertEqual(self.compose.call_count, 1, 'a cancelled draft costs no AI call')
+
+    def test_start_and_cancel_in_a_loop_ends_soon(self):
+        for number in range(drafts.MAX_STARTS):
+            drafts.start(TICKET, f'{DRAFT}{number}')
+            drafts.cancel(TICKET, f'{DRAFT}{number}')
+        with self.assertRaises(frappe.TooManyRequestsError):
+            drafts.start(TICKET, SECOND)
+        self.assertEqual(self.frappe.enqueue.call_count, drafts.MAX_STARTS)
+        self.frappe.session.user = 'ravi@relay.test'
+        self.assertEqual(drafts.start(TICKET, SECOND)['status'], 'Writing', 'Each person has an own limit')
 
     def test_an_old_run_does_not_overwrite_the_next_draft(self):
         drafts.start(TICKET, DRAFT)
@@ -187,6 +208,8 @@ class ComposeTests(ComposeCase):
         self.rows.return_value = ([row('M1', 'Incoming', 'இரண்டு பெட்டிகள் வரவில்லை'), row('M3', 'Incoming', 'ok')], False)
         drafts.compose(self.doc, 'tell him tomorrow', 50)
         self.assertEqual(self.input()['language'], 'Tamil in TAMIL script')
+        for letters in (None, 'LATIN'):
+            self.assertIn('Roman Tamil stays Roman Tamil', drafts.spoken_language({'script': letters, 'language': 'the Latin-script language'}))
 
     def test_a_given_number_comes_back_and_an_invented_one_ends_the_draft(self):
         self.ask.return_value = {'reply': 'We call you on [PHONE_1].'}
