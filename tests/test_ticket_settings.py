@@ -6,6 +6,8 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+import relay_core.business_access  # noqa: F401  Loads with the real frappe, before the tests replace it.
+
 
 class Doc(types.SimpleNamespace):
     def get(self, key):
