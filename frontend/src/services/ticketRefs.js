@@ -5,16 +5,23 @@ import { ticketRoute } from './ticketForm.js'
 const NUMBER = /#?(?<![\w/=-])TKT-[0-9]{5,12}(?![\w-])/g
 const BATCH = 50
 
-// A note's text in parts: plain text, and ticket numbers with the text they were written as.
-export function ticketParts(text) {
+const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+function withPeople(text, people) {
+  if (!people.length) return [{ text }]
+  const pattern = new RegExp('(@(?:' + [...people].sort((a, b) => b.length - a.length).map(escaped).join('|') + ')(?![\\p{L}\\p{N}_]))', 'u')
+  return text.split(pattern).map((part, index) => index % 2 ? { text: part, person: true } : { text: part }).filter(part => part.text)
+}
+
+// A note's text in parts: plain text, ticket numbers with the text they were written as, and the "@Name" of `people`.
+export function ticketParts(text, people = []) {
   const value = String(text || ''), parts = []
   let end = 0
   for (const match of value.matchAll(NUMBER)) {
-    if (match.index > end) parts.push({ text: value.slice(end, match.index) })
+    if (match.index > end) parts.push(...withPeople(value.slice(end, match.index), people))
     parts.push({ text: match[0], ticket: match[0].replace('#', '') })
     end = match.index + match[0].length
   }
-  if (end < value.length) parts.push({ text: value.slice(end) })
+  if (end < value.length) parts.push(...withPeople(value.slice(end), people))
   return parts
 }
 

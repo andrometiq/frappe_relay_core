@@ -1,25 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { aiReplyAction, customerCell, linkedRecords, nextOpenTicket, NO_OWNER, ownerChoices, ticketAge, ticketAiReplyStore, waitingLook } from '../src/services/ticketPanel.js'
+import { aiReplyAction, customerNames, factLines, linkedRecords, nextOpenTicket, NO_OWNER, ownerChoices, shortName, ticketAiReplyStore, upcomingTicket, waitingLook } from '../src/services/ticketPanel.js'
 
 const settings = { statuses: [{ name: 'Open', state: 'Open' }, { name: 'Closed', state: 'Closed' }] }
 
-test('a ticket age counts minutes, hours then days without a date, and turns stale after two days', () => {
-  const now = Date.parse('2026-12-05T10:00:00')
-  assert.deepEqual(ticketAge('2026-12-05 09:55:00', now), { label: '5m', stale: false })
-  assert.deepEqual(ticketAge('2026-12-05 07:30:00', now), { label: '2h', stale: false })
-  assert.deepEqual(ticketAge('2026-12-03 10:00:00', now), { label: '2d', stale: true })
-  assert.deepEqual(ticketAge('2026-11-20 09:00:00', now), { label: '15d', stale: true })
-  assert.deepEqual(ticketAge('', now), { label: '', stale: false })
+test('a ticket names its person and its business once, and an answer names the person shortly', () => {
+  assert.equal(customerNames('Meena P', 'Lotus Trade House'), 'Meena P, Lotus Trade House')
+  assert.equal(customerNames('Lotus Trade House', 'Lotus Trade House'), 'Lotus Trade House')
+  assert.equal(customerNames('', undefined), '')
+  assert.equal(shortName('Meena Prabhu'), 'Meena')
+  assert.equal(shortName('K. Ravi'), 'Ravi')
+  assert.equal(shortName('Sri Murugan Textiles Salem'), 'Sri Murugan Textiles Salem')
+  assert.equal(shortName('முருகேசன்'), 'முருகேசன்')
+  assert.equal(shortName(''), '')
 })
 
-test('the customer column names the business record, then the person or the record kind', () => {
-  const label = doctype => doctype + ' record'
-  assert.deepEqual(customerCell({ business_title: 'Lotus Trade House', contact_title: 'Meena P', business_doctype: 'Customer' }, label), { name: 'Lotus Trade House', note: 'Meena P' })
-  assert.deepEqual(customerCell({ business_title: 'Lotus Trade House', contact_title: 'Lotus Trade House', business_doctype: 'Customer' }, label), { name: 'Lotus Trade House', note: 'Customer record' })
-  assert.deepEqual(customerCell({ contact_title: 'Meena P' }, label), { name: 'Meena P', note: 'Not linked' })
-  assert.deepEqual(customerCell({}, label), { name: '', note: 'Not linked' })
+test('facts come as texts or with their note mark, and empty ones are left out', () => {
+  assert.deepEqual(factLines([{ text: ' 6 of 8 ', note: 0 }, { text: 'Asking the godown', note: true }, { text: '' }]), [{ text: '6 of 8', note: false }, { text: 'Asking the godown', note: true }])
+  assert.deepEqual(factLines(['One']), [{ text: 'One', note: false }])
+  assert.deepEqual(factLines(null), [])
 })
 
 test('linked records list the business record once, before the contact links', () => {
@@ -33,8 +33,11 @@ test('linked records list the business record once, before the contact links', (
 test('the waiting time counts from the first unanswered message and is late after a day', () => {
   const now = Date.parse('2026-12-05T10:00:00')
   assert.equal(waitingLook(null, now), null)
-  assert.deepEqual(waitingLook('2026-12-05 07:00:00', now), { label: 'Waiting 3h', late: false })
-  assert.deepEqual(waitingLook('2026-12-04 10:00:00', now), { label: 'Waiting 1d', late: true })
+  assert.deepEqual(waitingLook('2026-12-05 07:00:00', now), { label: '3 h', late: false })
+  assert.deepEqual(waitingLook('2026-12-04 10:00:00', now), { label: '1 day', late: true })
+  assert.deepEqual(waitingLook('2026-12-02 09:00:00', now), { label: '3 days', late: true })
+  assert.deepEqual(waitingLook('2026-12-05 09:48:00', now), { label: '12 min', late: false })
+  assert.equal(waitingLook('2026-12-05 10:00:30', now).label, '1 min', 'A clock that runs ahead')
 })
 
 test('after a ticket is closed the next open one follows, then the first of the list', () => {
@@ -45,7 +48,16 @@ test('after a ticket is closed the next open one follows, then the first of the 
   assert.equal(nextOpenTicket(settings, [rows[2]], 'X'), null)
 })
 
-test('the owner picker starts with Assign to me and Remove owner, and a search shows people only', () => {
+test('a ticket that left the list keeps the one that came after it, unless that one is closed too', () => {
+  const rows = [{ name: 'A', ticket_status: 'Open' }, { name: 'B', ticket_status: 'Open' }, { name: 'C', ticket_status: 'Open' }]
+  const next = upcomingTicket(settings, rows, 'B', null)
+  assert.equal(next.name, 'C')
+  assert.equal(upcomingTicket(settings, [rows[0], rows[2]], 'B', next).name, 'C')
+  assert.equal(upcomingTicket(settings, [rows[0], { ...rows[2], ticket_status: 'Closed' }], 'B', next).name, 'A')
+  assert.equal(upcomingTicket(settings, [], 'B', next), null)
+})
+
+test('the owner picker starts with Take it and Without owner, and a search shows people only', () => {
   const people = [{ value: 'me', label: 'Asha' }, { value: 'b', label: 'Bala' }, { value: 'c', label: 'Chitra' }]
   assert.deepEqual(ownerChoices(people, { me: 'me', owner: '' }).map(row => row.value), ['me', 'b', 'c'])
   assert.deepEqual(ownerChoices(people, { me: 'me', owner: 'b' }).map(row => row.value), ['me', NO_OWNER, 'c'])
@@ -99,5 +111,5 @@ test('the ticket composer opens the chat Reply with AI dialog for its ticket', a
   const panel = await readFile(new URL('../src/components/tickets/TicketComposer.vue', import.meta.url), 'utf8')
   assert.match(panel, /import\('\.\.\/messages\/AiReplyDialog\.vue'\)/)
   assert.match(panel, /<AiReplyDialog [^>]*:ticket="ticket\.name"[^>]*@sent="aiSent"/)
-  assert.match(panel, /<Button v-if="aiAction" label="Reply with AI"[^>]*:disabled="busy \|\| aiAction\.disabled" :title="aiAction\.title"/)
+  assert.match(panel, /<Button v-else-if="aiAction"[^>]*aria-label="Write it with AI" :disabled="busy \|\| aiAction\.disabled" :title="aiAction\.title"/)
 })

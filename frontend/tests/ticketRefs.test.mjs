@@ -69,10 +69,15 @@ test('a narrow note field on a phone still gets a readable list', () => {
 
 test('every note shows its text through the escaped ticket text, and only notes search tickets', async () => {
   const read = path => readFile(new URL('../src/components/' + path, import.meta.url), 'utf8')
-  for (const file of ['messages/MessageThread.vue', 'messages/InternalNotes.vue', 'tickets/TicketThread.vue', 'tickets/TicketDetails.vue']) assert.match(await read(file), /<TicketText /, file)
+  for (const file of ['messages/MessageThread.vue', 'messages/InternalNotes.vue', 'tickets/TicketEarlier.vue', 'tickets/TicketNeed.vue', 'tickets/TicketDetails.vue']) assert.match(await read(file), /<TicketText /, file)
   assert.doesNotMatch(await read('tickets/TicketText.vue'), /v-html/)
   const composer = await read('tickets/TicketComposer.vue')
   assert.equal(composer.match(/:tickets="/g).length, 1)
-  assert.match(composer, /<textarea v-model="text" class="chat-draft"/, 'The reply box stays plain')
+  assert.match(composer, /<textarea v-else v-model="text" class="ticket-composer__text"/, 'The reply box stays plain')
   assert.doesNotMatch(await read('messages/MessageComposer.vue'), /useNoteTickets|ticketQuery/)
+})
+
+test('the colleagues a note names stand out, the longest name first, and a part of a word never', () => {
+  assert.deepEqual(ticketParts('@Sam Iyer and @Samantha, see TKT-00042 @Sam', ['Sam', 'Sam Iyer']), [{ text: '@Sam Iyer', person: true }, { text: ' and @Samantha, see ' },
+    { text: 'TKT-00042', ticket: 'TKT-00042' }, { text: ' ' }, { text: '@Sam', person: true }])
 })

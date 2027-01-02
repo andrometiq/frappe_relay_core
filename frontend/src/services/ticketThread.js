@@ -1,9 +1,9 @@
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
+import { messageData } from '../components/messageContent.js'
 import { isClosed, statusLook } from './ticketSettings.js'
 
 // The server cuts a linked message's text here; a longer one is read in its chat.
 export const MESSAGE_LIMIT = 500
-const GROUP_GAP = 5 * 60000
 const RESPONSE = /^Responded via (?:text|template [^\n]*)\n/
 
 const timeOf = value => new Date(String(value || '').replace(' ', 'T')).getTime()
@@ -58,32 +58,76 @@ export function ticketChatStore(api) {
   return { chat, error, open, load }
 }
 
-// The ticket's messages, internal notes and changes as one conversation, oldest first. `start` opens a sender's group and
-// `day` a new day. `history` are the changes with their `text`.
-export function ticketConversation(messages = [], comments = [], customer = 'Contact', history = []) {
-  const { senders, hidden } = responseSenders(messages, comments)
-  const entries = [
-    ...messages.map(row => {
-      const incoming = row.direction === 'Incoming', sender = row.author_name ? { user: row.author, name: row.author_name } : senders.get(row.message)
-      return { key: row.message, kind: 'message', mine: !incoming, user: sender?.user || '', author: incoming ? customer : sender?.name || 'Team', failed: !incoming && row.status === 'Failed',
-        text: row.content || '', cut: (row.content || '').length >= MESSAGE_LIMIT, creation: row.creation, href: '#/messages?message=' + encodeURIComponent(row.message) }
-    }),
-    ...comments.filter(row => !hidden.has(row.name)).map(row => ({ key: row.name, kind: 'note', user: row.author, author: row.author_name, text: row.body, creation: row.creation })),
-    ...history.map((row, index) => ({ key: 'change-' + row.creation + index, kind: 'change', text: row.text, creation: row.creation })),
-  ].map(entry => ({ ...entry, time: timeOf(entry.creation) || 0 })).sort((a, b) => a.time - b.time)
-  return entries.map((entry, index) => {
-    const previous = entries[index - 1]
-    const day = Boolean(entry.time) && (!previous || new Date(previous.time).toDateString() !== new Date(entry.time).toDateString())
-    const start = day || !previous || previous.kind !== entry.kind || previous.author !== entry.author || previous.mine !== entry.mine || entry.time - previous.time > GROUP_GAP
-    return { ...entry, day, start }
-  })
+// What a message without text is, in one word.
+const KINDS = { photo: 'Photo', image: 'Photo', animation: 'Video', video: 'Video', audio: 'Audio', voice: 'Voice message', document: 'Document',
+  sticker: 'Sticker', location: 'Location', contact: 'Contact', contacts: 'Contact', order: 'Order', poll: 'Poll' }
+export const kindLabel = type => KINDS[type] || 'Message'
+
+// The name of a message's file, or what kind of file it is; '' for a message without one.
+const FILES = ['photo', 'image', 'animation', 'video', 'audio', 'voice', 'document']
+export function fileLabel(entry, snapshot) {
+  const type = snapshot ? messageData(snapshot).kind : entry.type
+  if (!FILES.includes(type)) return ''
+  const media = snapshot && messageData(snapshot).media
+  return media?.file_name || media?.filename || kindLabel(type)
 }
 
-// "Today", "Yesterday" or the date of a day line.
-export function dayLabel(time, now = Date.now()) {
-  const day = new Date(time), today = new Date(now), yesterday = new Date(now)
-  yesterday.setDate(yesterday.getDate() - 1)
-  if (day.toDateString() === today.toDateString()) return 'Today'
-  if (day.toDateString() === yesterday.toDateString()) return 'Yesterday'
-  return day.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', ...(day.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) })
+// The ticket's messages and internal notes, oldest first. `whole` says that the text here is all there is to the message.
+export function ticketEntries(messages = [], comments = [], customer = 'Customer') {
+  const { senders, hidden } = responseSenders(messages, comments)
+  return [
+    ...messages.map(row => {
+      const incoming = row.direction === 'Incoming', sender = row.author_name ? { user: row.author, name: row.author_name } : senders.get(row.message)
+      const text = row.content || '', type = row.message_type || 'text'
+      return { key: row.message, kind: 'message', incoming, user: sender?.user || '', author: incoming ? customer : sender?.name || 'Team', failed: !incoming && row.status === 'Failed',
+        type, text, whole: type === 'text' && Boolean(text) && text.length < MESSAGE_LIMIT, creation: row.creation, unmatched: Boolean(row.unmatched), href: '#/messages?message=' + encodeURIComponent(row.message) }
+    }),
+    ...comments.filter(row => !hidden.has(row.name)).map(row => ({ key: row.name, kind: 'note', user: row.author, author: row.author_name, text: row.body, whole: true, creation: row.creation })),
+  ].map(entry => ({ ...entry, time: timeOf(entry.creation) || 0 })).sort((a, b) => a.time - b.time)
+}
+
+// What the page shows by itself: the customer's last message and the answer after it. Everything else is `earlier`.
+export function pageEntries(entries) {
+  const messages = entries.filter(entry => entry.kind === 'message')
+  const last = messages.findLast(entry => entry.incoming) || messages.at(-1) || null
+  const answer = last?.incoming && messages.at(-1) !== last ? messages.at(-1) : null
+  return { last, answer, earlier: entries.filter(entry => entry !== last && entry !== answer) }
+}
+
+// "3 earlier messages and 1 note".
+export function earlierLabel(entries, more = false) {
+  const notes = entries.filter(entry => entry.kind === 'note').length, messages = entries.length - notes
+  const count = (value, word) => `${value} ${word}${value === 1 ? '' : 's'}`
+  return [messages && count(messages, 'earlier message').replace(/^\d+/, number => number + (more ? '+' : '')), notes && count(notes, 'note')].filter(Boolean).join(' and ')
+}
+
+// The whole messages behind shortened or file rows: read once each, at most 50 per request. One that cannot be read stays away.
+export function wholeMessages(api) {
+  const rows = reactive(new Map()), asked = new Set()
+  let contact = ''
+  function open(name) { contact = name || ''; rows.clear(); asked.clear() }
+  async function show(entries) {
+    const names = entries.filter(entry => entry && !entry.whole && !asked.has(entry.key)).map(entry => entry.key), of = contact
+    if (!contact) return
+    for (const name of names) asked.add(name)
+    for (let start = 0; start < names.length; start += 50) {
+      const batch = names.slice(start, start + 50)
+      try {
+        const { items } = await api('api.message_snapshots', { contact, names: JSON.stringify(batch) })
+        if (of !== contact) return
+        for (const row of items) rows.set(row.name, row)
+      } catch { if (of === contact) for (const name of batch) asked.delete(name) }
+    }
+  }
+  return { rows, open, show }
+}
+
+// The clock time of today, and the day before it for an older entry.
+export function entryTime(value, now = new Date()) {
+  const date = new Date(timeOf(value))
+  if (Number.isNaN(date.getTime())) return { short: '', full: '' }
+  const clock = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (date.toDateString() === now.toDateString()) return { short: clock, full: clock }
+  const day = date.toLocaleDateString([], { day: 'numeric', month: 'short' })
+  return { short: day, full: day + ', ' + clock }
 }

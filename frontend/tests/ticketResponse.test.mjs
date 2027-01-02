@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { closedWindow, isDone, responseBlocked, responseData, responseNotice } from '../src/services/ticketResponse.js'
+import { closedWindow, fileAccept, fileChoice, isDone, responseBlocked, responseData, responseNotice } from '../src/services/ticketResponse.js'
 import { templateParameterDescriptors } from '../src/services/templateParameters.js'
 
 const open = { provider: 'WhatsApp', label: 'Shop', channel: 'CH-1', window: { open: true }, kinds: ['text', 'template'] }
@@ -24,9 +24,29 @@ test('the send button says what is missing', () => {
   assert.equal(responseBlocked({ chat: closed, kind: 'text', text: 'Hi' }), 'Choose an approved template')
   assert.equal(responseBlocked({ chat: closed, kind: 'template', text: '' }), 'Choose a template first')
   assert.equal(responseBlocked({ chat: closed, kind: 'template', text: '', template }), '')
-  assert.equal(responseBlocked({ chat: open, kind: 'text', text: '  ' }), 'Type a response first')
-  assert.equal(responseBlocked({ chat: telegram, kind: 'text', text: 'x'.repeat(4097) }), 'The response is too long')
+  assert.equal(responseBlocked({ chat: open, kind: 'text', text: '  ' }), 'Type an answer first')
+  assert.equal(responseBlocked({ chat: telegram, kind: 'text', text: 'x'.repeat(4097) }), 'The answer is too long')
   assert.equal(responseBlocked({ chat: telegram, kind: 'text', text: 'It ships today' }), '')
+})
+
+const capabilities = { max_file_bytes: 1000, channels: { Chat: { media: { photo: ['image/jpeg'], audio: ['audio/mpeg'], document: ['application/pdf', 'image/jpeg'] }, max_media_bytes: { photo: 100 } },
+  Mail: { media: { document: ['*/*'] }, email_threading: true }, Plain: { media: {} } } }
+
+test('a file goes as the kind its channel takes, and a mail or a channel without files offers none', () => {
+  assert.equal(fileAccept(capabilities, 'Mail'), null)
+  assert.equal(fileAccept(capabilities, 'Plain'), null)
+  assert.match(fileAccept(capabilities, 'Chat'), /\.jpg.*\.mp3.*\.pdf/)
+  assert.deepEqual(fileChoice(capabilities, 'Chat', { name: 'a.JPG', size: 50 }), { kind: 'photo' })
+  assert.deepEqual(fileChoice(capabilities, 'Chat', { name: 'a.jpg', size: 500 }), { kind: 'document' }, 'A photo over the photo limit goes as a document')
+  assert.match(fileChoice(capabilities, 'Chat', { name: 'a.pdf', size: 5000 }).error, /at most/)
+  assert.match(fileChoice(capabilities, 'Chat', { name: 'a.exe', size: 5 }).error, /does not take/)
+})
+
+test('a file needs no text, and an audio file takes none', () => {
+  const blocked = values => responseBlocked({ chat: open, kind: 'text', text: '', ...values })
+  assert.equal(blocked({ file: { kind: 'photo' } }), '')
+  assert.equal(blocked({ file: { kind: 'photo' }, text: 'x'.repeat(1025) }), 'With a file, the text may have 1,024 characters')
+  assert.match(blocked({ file: { kind: 'audio' }, text: 'Listen' }), /without text/)
 })
 
 test('the response data is the text, or the template with every value filled', () => {
@@ -52,8 +72,9 @@ test('the reply is written under the conversation by editors of a ticket with a 
   const read = path => readFile(new URL('../src/components/' + path, import.meta.url), 'utf8')
   const composer = await read('tickets/TicketComposer.vue')
   assert.match(composer, /const canReply = computed\(\(\) => Boolean\(props\.ticket\.can_edit && props\.ticket\.messages\?\.length\)\)/)
-  assert.match(composer, /coreApi\('ticket_responses\.send'/)
+  assert.match(composer, /'ticket_responses\.send'/)
+  assert.match(composer, /coreApi\('ticket_problems\.add_messages'/, 'A sent file is linked to its ticket')
   assert.match(composer, /<TemplateFields /)
   assert.match(composer, /useApprovedTemplates\(/)
-  for (const name of ['TicketComposer', 'TicketPanel', 'TicketThread', 'TicketDetails', 'TicketRow']) assert.doesNotMatch(await read(`tickets/${name}.vue`), /WhatsApp/)
+  for (const name of ['TicketComposer', 'TicketPage', 'TicketEarlier', 'TicketMessage', 'TicketDetails', 'TicketRow']) assert.doesNotMatch(await read(`tickets/${name}.vue`), /WhatsApp/)
 })

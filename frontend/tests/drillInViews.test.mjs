@@ -3,15 +3,15 @@ import { useDebouncedSearch } from '../src/composables/useDebouncedSearch.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { computed, effectScope, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, ref, watch } from 'vue'
 import { closeRoute, openRoute } from '../src/useViewRoute.js'
 import { browser } from './browserHistory.js'
 import { hasManyNumbers, numberName, whatsappNumbers } from '../src/services/whatsappNumbers.js'
 import { inputTime, siteTime } from '../src/services/campaignAudience.js'
-import { defaultDashboardRange, emptySettings, emptyTicketFilters, isClosed, pickerOptions, readTicketRoute, statusLook, ticketFilterRoute, ticketRoute, ticketViewFilters, ticketViewKey, ticketViews } from '../src/services/ticketSettings.js'
+import { defaultDashboardRange, emptySettings, emptyTicketFilters, readTicketRoute, statusLook, ticketFilterRoute, ticketRoute } from '../src/services/ticketSettings.js'
 import { businessTypeOptions } from '../src/services/ticketForm.js'
-import { customerCell, nextOpenTicket, ticketAge, waitingLook } from '../src/services/ticketPanel.js'
-import { windowLabel } from '../src/services/ticketDashboard.js'
+import { upcomingTicket } from '../src/services/ticketPanel.js'
+import { TICKET_TABS, activeTab, pickFilters, startFilters, tabFilters } from '../src/services/ticketList.js'
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 
@@ -42,10 +42,11 @@ function tickets(t, calls = [], failure = null, taken = null) {
     if (method === 'tickets.dashboard') return { totals: { open: 2, assigned: 1, unassigned: 1, resolved_today: 0, needs_reply: 1, waiting: 1 }, statuses: [], assignees: [], business_types: [], oldest_open: null, recent: [] }
     return { items: [], next: null }
   }
-  return component(t, 'TicketsWorkspace.vue', { coreApi: api, inject: () => ref({ ai: true }), pickerOptions, statusLook, isClosed, customerCell, ticketAge, waitingLook, nextOpenTicket, dateTime: value => String(value), useMobileLayout: () => ref(false), useWideScreen: () => ref(true), DOCKED_PANEL_WIDTH: 1360, emptyTicketFilters, readTicketRoute, ticketRoute, linkedTitle: () => '', toast: () => {},
-    ticketViewFilters, ticketViewKey, ticketViews, businessTypeOptions, defaultDashboardRange, windowLabel, recordTitle: row => row.subject || row.name, relativeTime: () => '1h ago',
-    useTicketSettings: () => ({ settings: ref(emptySettings()), load: async () => {} }) }, ['selected', 'select', 'close', 'error', 'page', 'setFilter', 'pickStatus', 'view', 'filters', 'readRoute', 'update', 'saveError', 'load', 'pickView', 'sections', 'activeView', 'pickedStatus', 'nextTicket', 'filterLabel', 'refreshView'])
+  return component(t, 'TicketsWorkspace.vue', { coreApi: api, inject: () => ref({ ai: true }), nextTick, statusLook, upcomingTicket, emptyTicketFilters, readTicketRoute, ticketRoute, linkedTitle: () => '', toast: () => {},
+    startFilters, tabFilters, pickFilters, businessTypeOptions, defaultDashboardRange, useTicketSettings: () => ({ settings: ref(emptySettings()), load: async () => {} }) },
+  ['selected', 'select', 'close', 'error', 'page', 'setFilter', 'pickTab', 'pick', 'openView', 'view', 'filters', 'readRoute', 'update', 'take', 'saveError', 'load', 'nextTicket', 'refreshView'])
 }
+const tab = key => TICKET_TABS.find(row => row.key === key)
 
 test('a ticket opened from the list adds one entry, switching replaces it and Back shows the list', async t => {
   const page = browser(t, '#/tickets?view=tickets')
@@ -58,36 +59,48 @@ test('a ticket opened from the list adds one entry, switching replaces it and Ba
   assert.equal(state.view.value, 'tickets')
 })
 
-test('the Dashboard button, sidebar views and list filters replace the URL, so the view and URL agree', async t => {
+test('the dashboard adds a history entry, the tabs and the filters replace the URL, and the list to answer needs no filter in it', async t => {
   const page = browser(t, '#/tickets')
   const state = await tickets(t)
-  assert.equal(state.view.value, 'tickets')
-  state.view.value = 'dashboard'
+  assert.equal(activeTab(state.filters.value).key, 'answer')
+  state.openView('dashboard')
   await settle()
-  assert.deepEqual(page.entries(), ['#/tickets?view=dashboard'])
-  state.pickView({ filters: { state: 'Open', mine: 1 } })
+  assert.deepEqual(page.entries(), ['#/tickets', '#/tickets?view=dashboard'])
+  state.openView('tickets')
   await settle()
-  assert.equal(state.view.value, 'tickets')
+  assert.deepEqual([page.location.hash, state.view.value], ['#/tickets', 'tickets'])
+  state.pickTab(tab('mine'))
+  await settle()
   assert.deepEqual(page.entries(), ['#/tickets?mine=1&state=Open'])
-  assert.equal(state.activeView.value, 'mine')
-  state.setFilter({ query: 'parcel' })
-  state.pickView({ filters: { state: 'Open', assigned_to: '' } })
+  state.setFilter({ query: 'parcel' }); state.pickTab(tab('unowned'))
   await settle()
   assert.deepEqual(page.entries(), ['#/tickets?query=parcel&state=Open&assigned_to='])
-  assert.equal(state.activeView.value, 'unassigned')
+  state.setFilter({ query: '' }); state.pickTab(tab('answer'))
+  await settle()
+  assert.deepEqual(page.entries(), ['#/tickets'])
+  state.pick({ types: ['Delivery', 'Payment'], tags: ['Urgent'] })
+  await settle()
+  const filters = readTicketRoute(page.location.hash).filters
+  assert.deepEqual([filters.ticket_type, filters.tags, activeTab(filters).key], ['["Delivery","Payment"]', '["Urgent"]', 'answer'])
 })
 
-test('a status pick keeps Assigned to me active and other filters are named with Clear filter', async t => {
+test('a ticket that left the list still offers the one that came after it', async t => {
   browser(t, '#/tickets')
   const state = await tickets(t)
-  state.pickView({ filters: { state: 'Open', mine: 1 } })
-  state.pickStatus('Closed')
-  assert.equal(state.activeView.value, 'mine', 'The view stays active with its status')
-  state.setFilter({ assigned: 1 })
-  assert.equal(state.activeView.value, '')
-  assert.equal(state.filterLabel.value, 'Assigned to me · With an owner')
-  state.setFilter({ assigned: 0, mine: 0, business_type: 'Customer', ticket_status: '', state: '', unlinked: 1 })
-  assert.equal(state.filterLabel.value, 'Business type: Customer · Not linked to a business record')
+  state.select(state.page.value.items[0])
+  await settle()
+  assert.equal(state.nextTicket.value.name, 'T-2')
+  state.page.value = { items: [{ name: 'T-0' }, { name: 'T-2' }] }
+  await settle()
+  assert.equal(state.nextTicket.value.name, 'T-2')
+})
+
+test('a long list is read again at its full length', async t => {
+  browser(t, '#/tickets')
+  const calls = [], state = await tickets(t, calls)
+  state.page.value = { items: Array.from({ length: 90 }, (_, index) => ({ name: 'T-' + index })) }
+  await state.load()
+  assert.equal(calls.filter(([method]) => method === 'tickets.directory').at(-1)[1].limit, 90)
 })
 
 test('a ticket event refreshes the list only while it shows, and the counts once', async t => {
@@ -108,31 +121,6 @@ test('a ticket event refreshes the list only while it shows, and the counts once
   assert.equal(count('tickets.directory') - before[0], 1, 'The list reloads once when it shows again')
 })
 
-test('the dashboard counts the sidebar views, with the tickets that wait for an answer', async t => {
-  browser(t, '#/tickets')
-  const state = await tickets(t)
-  const items = state.sections.value[0].items
-  assert.equal(items.find(item => item.key === 'open').count, 2)
-  assert.deepEqual(items.slice(0, 4).map(item => [item.label, item.count]), [['All tickets', 0], ['Open', 2], ['Needs reply', 1], ['Waiting for customer', 1]])
-})
-
-test('who waits for an answer narrows Assigned to me, is in the URL and gives way to a status', async t => {
-  const page = browser(t, '#/tickets')
-  const state = await tickets(t)
-  state.pickView({ filters: { state: 'Open', mine: 1 } })
-  state.pickStatus('reply:needed')
-  await settle()
-  assert.deepEqual(page.entries(), ['#/tickets?reply=needed&mine=1&state=Open'])
-  assert.equal(state.activeView.value, 'mine')
-  assert.equal(state.pickedStatus.value, 'reply:needed')
-  state.pickStatus('Open')
-  assert.deepEqual([state.filters.value.reply, state.filters.value.ticket_status, state.activeView.value], [undefined, 'Open', 'mine'])
-  state.pickView({ filters: { state: 'Open', reply: 'needed' } })
-  assert.deepEqual([state.activeView.value, state.pickedStatus.value], ['needs-reply', ''])
-  state.pickStatus('Open')
-  assert.deepEqual([state.activeView.value, state.filters.value.reply, state.pickedStatus.value], ['needs-reply', 'needed', 'Open'], 'A status narrows the reply view')
-})
-
 test('a ticket that somebody else took first shows the reason and is read again', async t => {
   browser(t, '#/tickets?ticket=T-1')
   const calls = [], state = await tickets(t, calls, null, 'Bala Kumaran already has this ticket. Only a manager can move it.')
@@ -142,7 +130,7 @@ test('a ticket that somebody else took first shows the reason and is read again'
   assert.equal(reads(), before + 1)
 })
 
-test('closing a ticket returns to the exact filtered list, also after a status pick clears dashboard filters', async t => {
+test('closing a ticket returns to the exact filtered list, also after another tab', async t => {
   const list = '#/tickets?state=Open&assigned_to=a%40example.invalid'
   const page = browser(t, list)
   const state = await tickets(t)
@@ -151,9 +139,9 @@ test('closing a ticket returns to the exact filtered list, also after a status p
   state.close()
   assert.deepEqual(page.entries(), [list])
   assert.equal(state.view.value, 'tickets')
-  state.pickStatus('Closed')
+  state.pickTab(tab('done'))
   await settle()
-  assert.deepEqual(page.entries(), ['#/tickets?ticket_status=Closed&assigned_to=a%40example.invalid'])
+  assert.deepEqual(page.entries(), ['#/tickets?state=Closed&assigned_to=a%40example.invalid'])
 })
 
 test('a ticket opened from the dashboard closes back to the dashboard', async t => {
@@ -166,13 +154,13 @@ test('a ticket opened from the dashboard closes back to the dashboard', async t 
   assert.equal(state.view.value, 'dashboard')
 })
 
-test('status tabs and Assigned to me filter the ticket list', async t => {
+test('a filter is sent with the list', async t => {
   browser(t, '#/tickets')
   const calls = []
   const state = await tickets(t, calls)
   state.setFilter({ ticket_status: 'Closed', mine: 1 })
   await new Promise(resolve => setTimeout(resolve, 350))
-  assert.deepEqual(calls.filter(([method]) => method === 'tickets.directory').at(-1)[1], { query: '', ticket_status: 'Closed', mine: 1 })
+  assert.deepEqual(calls.filter(([method]) => method === 'tickets.directory').at(-1)[1], { query: '', ticket_status: 'Closed', mine: 1, state: 'Open', reply: 'needed' })
 })
 
 test('a ticket opened from a chat link closes to the ticket list', async t => {
@@ -214,7 +202,7 @@ test('failed saves remain in the open ticket dialog across list refreshes and cl
   const state = await tickets(t, [], 'Choose an enabled owner')
   state.select(state.page.value.items[0])
   await settle()
-  await state.update('close_and_release')
+  await state.update('close')
   assert.equal(state.selected.value.name, 'T-1')
   assert.equal(state.saveError.value, 'Choose an enabled owner')
   assert.equal(state.error.value, '')
