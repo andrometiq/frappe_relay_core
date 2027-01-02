@@ -363,8 +363,9 @@ def turn_on(values,name=None,remove_unused=0):
     return put_on(values,name,frappe.utils.cint(remove_unused))
 
 
-def put_on(values,name=None,remove_unused=0,check=None):
-    """`check(nodes, settings)` raises what the campaign that wants the flow would refuse."""
+def put_on(values,name=None,remove_unused=0,check=None,keep=True):
+    """`check(nodes, settings)` raises what the campaign that wants the flow would refuse. Without `keep` a refused flow is not
+    saved either: nobody asked for a draft of it."""
     from relay_core.flows import attention,start_template
     if name:document_name(name)
     if isinstance(values,str):values=frappe.parse_json(values)
@@ -374,6 +375,7 @@ def put_on(values,name=None,remove_unused=0,check=None):
     if isinstance(nodes,str):nodes=frappe.parse_json(nodes)
     open_buttons=unsettled(nodes)
     if open_buttons:return {'saved':False,'on':False,'errors':open_buttons,'flow':None}
+    if not keep:start_template.content(values.get('template_name'),values.get('language'),values.get('channel'),live=True)  # No Hub call while the flow is open.
     try:
         if remove_unused and nodes:values=dict(values,nodes=attention.used(definition(nodes,complete=False)))
         name=save(values,name or None)['name']
@@ -381,7 +383,7 @@ def put_on(values,name=None,remove_unused=0,check=None):
         if isinstance(error,frappe.DoesNotExistError):raise
         frappe.db.rollback()
         return {'saved':False,'on':False,'errors':[refused(error,nodes or ())],'flow':None}
-    frappe.db.commit()  # The draft is kept, whatever publishing says.
+    if keep:frappe.db.commit()  # The draft is kept, whatever publishing says.
     flow=read(name);nodes=definition(flow['nodes']);errors=[]
     if not flow['campaign']:errors.append(start_template.place('This flow does not start from a campaign. Publish it under Automation'))
     elif not flow['template_name']:errors.append({'step':'','part':'template','message':'Choose the message this flow starts from.'})
@@ -393,6 +395,9 @@ def put_on(values,name=None,remove_unused=0,check=None):
     except (ValueError,frappe.ValidationError) as error:
         frappe.db.rollback()
         errors=[refused(error,nodes)]
+    if errors and not keep:
+        frappe.db.rollback()
+        return {'saved':False,'on':False,'errors':errors,'flow':None}
     return {'saved':True,'on':not errors,'errors':errors,'flow':read(name)}
 
 

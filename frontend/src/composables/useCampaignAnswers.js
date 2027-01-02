@@ -76,8 +76,7 @@ export function useCampaignAnswers(work, capabilities) {
     const answer = await work.write('campaign_flows.turn_on', { values: flow.values(), flow: target || undefined, remove_unused: 1 }, found => found.campaign)
     if (!answer) return false
     if (answer.on) { if (mode.value !== 'lines' || flow.dirty || fresh.value) await sync(); return true }
-    // The draft is kept on the server, so the next try changes the same flow.
-    if (answer.flow?.name) target = answer.flow.name
+    // Nothing was saved; the lines stay here to be corrected.
     flow.refuse(answer.errors)
     if (answer.errors.some(row => !row.step)) work.error.value = answer.errors.filter(row => !row.step).map(row => row.message).join(' ')
     return false

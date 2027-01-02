@@ -327,7 +327,7 @@ def choose(name, flow, buttons=None, changed=False) -> None:
 @frappe.whitelist(methods=['POST'])
 def turn_on(name, values, flow=None, remove_unused=0):
     """Save what happens after the answer and use it: save the flow, publish it, switch it on and take it for this Draft.
-    Refused: the errors by line, with the draft of the flow kept."""
+    Refused: the errors by line, and nothing is saved."""
     from relay_core import features, locks
     from relay_core.bulk_campaigns import read
     from relay_core.flows.service import put_on
@@ -352,7 +352,7 @@ def turn_on(name, values, flow=None, remove_unused=0):
         def check(nodes, settings):
             labels = template_buttons(snapshot)
             fitted(doc, snapshot, nodes, settings, check_buttons(snapshot, nodes, suggested(labels, nodes)))
-        result = put_on(values, flow, frappe.utils.cint(remove_unused), check)
+        result = put_on(values, flow, frappe.utils.cint(remove_unused), check, keep=False)
         if result['on']:
             choose(name, result['flow']['name'], changed=True)
             frappe.db.commit()
@@ -558,4 +558,4 @@ def ensure_run(found) -> None:
         return
     from relay_core.flows.campaign_runs import campaign_row
     row = frappe.db.get_value(RECIPIENT, found.recipient, ['name', 'destination', 'arguments', 'status'], as_dict=True)
-    open_runs(campaign_row(found.campaign), [_dict(row, age=0)])
+    open_runs(campaign_row(found.campaign), [_dict(row, modified=frappe.utils.now_datetime())])

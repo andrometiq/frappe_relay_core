@@ -167,8 +167,9 @@ def flows_for_template(channel, template_name, language):
                'Campaigns that are already running keep the version they started with.',
     'use_when': 'the user agreed to the flow that flows_try showed. Without name a new flow is made; with name that one is changed.',
     'avoid_when': 'the user wants to keep a draft only; use flows_save.',
-    'returns': '{saved, on, errors: [{step, part, number?, button?, message}], flow, campaign?}. saved true and on false: the draft is kept, and a '
-               'version in use stays in use. Correct what errors names and call again with name = flow.name.',
+    'returns': '{saved, on, errors: [{step, part, number?, button?, message}], flow, campaign?}. When on is false, '
+               'a version in use stays in use; correct what errors names. saved true: the draft is kept, call again with name = flow.name. saved false '
+               '(always so with campaign): nothing was saved, call again with the same arguments.',
     'errors': '"arguments.confirm must be true"; "Invalid flow fields"; "This flow belongs to the message <template>".'})
 def flows_turn_on(values, confirm, name=None, campaign=None, remove_unused=False):
     from relay_core import campaign_flows
