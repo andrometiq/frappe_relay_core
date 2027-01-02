@@ -119,7 +119,16 @@ Message flow campaigns also have these methods. They need a Relay Communication 
 | Method | Arguments |
 | --- | --- |
 | `relay_core.campaign_flows.choices` (GET) | `name`: the flows this campaign can use, with steps and suggested buttons |
-| `relay_core.campaign_flows.configure` | `name, flow, buttons`; only for a Draft campaign |
+| `relay_core.campaign_flows.configure` | `name, flow, buttons=None`; only for a Draft campaign. Without `buttons` they lead where the flow says; an empty `flow` only sends |
+| `relay_core.campaign_flows.for_template` (GET) | `channel, template_name, language`: the template, its flows with the usual one first, and the values of a new flow |
+| `relay_core.campaign_flows.turn_on` | `name, values, flow=None, remove_unused=0`: save, publish and turn on the flow, and use it for this Draft campaign |
+| `relay_core.flows.service.turn_on` | `values, name=None, remove_unused=0`: the same without a campaign; returns `saved`, `on`, `errors`, `flow` |
+| `relay_core.campaign_drafts.change` | `name, title=None, template_name=None, language=None, message=None, reply_window_hours=None`; only for a Draft campaign, also without a flow |
+| `relay_core.campaign_drafts.set_rows` | `name, rows, mapping=None`: replace the customers of a Draft campaign |
+| `relay_core.campaign_attention.people` (GET) | `name, group=None, after=0`: who needs somebody, by reason |
+| `relay_core.campaign_attention.done` | `name, row, done=1`; `done=0` takes it back |
+| `relay_core.campaign_attention.make_ticket` | `name, row, subject=None`: a ticket with this person's answers; a second call returns the same ticket |
+| `relay_core.campaign_again.send` | `name, expected, row=None, sure=0`: send the message again to one person or to all failed ones |
 | `relay_core.campaign_flows.control` | `name, action`: `pause`, `resume` or `close` |
 | `relay_core.campaign_flow_report.report` (GET) | `name, outcome=None, variable=None, answer=None, query='', after=0, late=0`: 50 people a page; `late=1`: only late answers |
 | `relay_core.campaign_flow_report.download` (GET) | the same filters; an Excel file |

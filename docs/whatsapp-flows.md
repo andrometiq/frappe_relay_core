@@ -75,6 +75,10 @@ The due time is kept on the Relay Flow Run. A scheduler job each minute takes th
 
 Choose **New flow → From a campaign**, or the example **Balance confirmation**. The first step waits for a tap on a button of the campaign's template. Such a flow has no command or keyword, and every waiting step needs a time limit. AI steps are not available. `{{row.body_1}}` inserts value 1 of the template text from the person's row.
 
+The flow stores the template it starts from (`template_name`, `language`). Its first step has one line for each button of that template; `STOP` opts the number out. A flow also serves the other languages of its template when they have the same buttons. Upper and lower case count as the same. Another set of buttons needs its own flow. A flow without a template takes the template of the first campaign that uses it.
+
+`relay_core.flows.service.turn_on` saves, publishes and turns on a campaign flow in one call. When something does not fit, it returns each error with its step, keeps the draft, and the version in use stays in use. The setting `attention` says which results need a person; without it these are the orange and red results, **Answered late**, **Not delivered**, **Reminder not sent**, **Stopped** and **Handed over**.
+
 The channel needs the feature `campaign_flows` in the channel registry; today only WhatsApp has it. See [message flow campaigns](bulk-campaigns.md#message-flow-campaigns).
 
 The example is not installed or enabled by itself. It names the template `balance_reminder`; choose your own approved reminder template in the editor.

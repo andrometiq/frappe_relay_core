@@ -63,9 +63,24 @@ Relay accepts a template button tap only when it quotes the campaign message tha
 
 Each recipient row keeps its poll state in `arguments.poll`: the state (`Asked`, `Chosen`, `Confirmed` or `Opted out`), the option number, and the message and time of the last tap. The campaign page shows, for each option, the confirmed and the not confirmed answers. It also shows the people who opened the poll but did not pick an option, and the opt-outs. The counts update with the existing campaign progress event. A poll has no end time. `campaign_polls.close(name)` closes it: later taps are not recorded and are no longer claimed, so the usual automation and AI answer them like any other message. No new DocTypes or fields are required.
 
+## Change a draft
+
+`relay_core/campaign_drafts.py` changes a Draft campaign: its title, its message, or its customers. The name of a campaign is its first title and does not change; show `title`.
+
+- After another message, buttons with the same text keep their next step. The campaign cannot start until every button has one.
+- The customers stay when the new message needs the same values. Otherwise the same sheet is checked again, or a new one is needed.
+- `read` returns `check`, a code of the message, the answers and the customers. `control` with `check` and `expected_recipients` refuses to start or schedule when one of them changed. After a change of the draft, `check` is required.
+- A template that is paused, rejected, deleted or changed at WhatsApp stops the start with a plain message. Choose the message again to take its new text.
+
+## Campaign list
+
+`relay_core.campaigns.directory` with `sort=newest` lists all campaigns by the time they were sent, or made when they were not sent. The search finds titles and template names. The number of people who need attention is stored with the campaign.
+
 ## Message flow campaigns
 
 A message flow campaign sends an approved template with quick reply buttons. A tap on a button leads into a published [flow](whatsapp-flows.md#start-a-flow-from-a-campaign). Choose **Message flow** as the message type. `relay_core/campaign_flows.py` owns the set-up and the claims, `relay_core/flows/campaign_runs.py` the runs, `relay_core/campaign_flow_report.py` the report.
+
+The flow must belong to the template of the campaign: a flow of another template is refused when you choose it and again before sending. `campaign_flows.for_template` lists the flows of a template, the usual one first. A new campaign takes the usual flow with `usual=1`.
 
 Before sending, choose the flow in the section **Message flow** of the Draft campaign, and for each button the step it leads to, or **Opt the number out**. Relay then checks the flow with this template and sheet: the steps, the values, the reply window, and that each template of the flow is approved and has only buttons the campaign knows. The campaign keeps the version of the flow that is published at this moment. Save the flow again to take a newer version.
 
@@ -78,6 +93,10 @@ Before sending, choose the flow in the section **Message flow** of the Draft cam
 - While the channel is off, the runs wait, for 3 days at most. When it is on again, they wait 10 more minutes, so that answers held by Hub come first.
 - When Hub cannot be reached, every reminder is tried again with the same key. A reminder that fails for another reason is tried 8 times in about 2 hours, without holding the others; then its run ends as **Stopped** with the reason.
 - Waiting times do not depend on the time zone of the database server.
+
+`relay_core/campaign_attention.py` lists the people who need somebody, by reason, with the chat and the ticket of this answer. **Done** keeps who settled it and when, and takes the person off the list. A newer answer or result brings the person back.
+
+`relay_core/campaign_again.py` sends the message again to one person, or to everybody whose message failed. A person who got the message or answered never gets it again. A message that was sent but not delivered can still arrive, so it goes again to one person at a time and only with `sure=1`.
 
 The section **Answers** shows the count for each result and answer and the list of people, with filters and an Excel file. `Waiting`, `Not delivered`, `Reminder not sent`, `Stopped`, `Opted out` and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. The page updates with the existing campaign progress event, without polling.
 

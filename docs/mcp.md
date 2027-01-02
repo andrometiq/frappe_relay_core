@@ -100,17 +100,17 @@ The older `relay.*` tool names still work but are not listed.
 **Run a campaign**
 1. `channels_list`: the channel must have bulk_campaigns. `campaigns_create` with a title, an approved template (or a message) and rows of phone numbers and values. It never sends.
 2. `campaigns_validate` for the sendable recipient count, skipped rows and issues. Show this to the user.
-3. `campaigns_control` with action start, `confirm: true` and `expected_recipients` from step 2.
+3. `campaigns_control` with action start, `confirm: true`, and `expected_recipients` and `check` from step 2. Before that, `campaigns_change` gives the draft another title or message and `campaigns_set_rows` other customers; then step 2 again, the earlier yes no longer counts.
 4. `campaigns_read` to follow the counts; pause, resume or cancel with `campaigns_control`.
-5. `campaigns_retry_failed` with `confirm: true` once a completed campaign has failed rows.
+5. `campaigns_send_again` with `confirm: true` and the exact count, for everybody whose message failed or for one person.
 
 **Ask many people and collect the answers** (a message flow campaign, such as a balance confirmation)
-1. `templates_list`: an approved template with the question and a quick reply button per answer, such as Yes and No. Without one, create it first (see Create a template) and wait for the approval.
+1. `templates_list`: an approved template with the question and a quick reply button per answer, such as Yes and No. `flows_for_template` then shows the flows made for it, the usual one first; take that one if it fits and go on with step 5. Without a template, create it first (see Create a template) and wait for the approval.
 2. `flows_guide` with the example that comes closest, such as `balance_confirmation`. Change its texts, buttons, reminders and time limits to what the user wants. Each time counts from the message before: reminders 2 and 5 hours after the start and the end at 24 hours are 2, 3 and 19.
 3. `flows_validate`: its `times` say when each reminder goes out and when it ends; show the user these. Then `flows_try` for each button, for silence and for a wrong answer, with `channel`, the campaign's `template` and a `row`: without the channel the template texts stay empty.
-4. `flows_save`, and after the user's yes `flows_publish` with action publish and then enable.
-5. `campaigns_create` with the template, the rows, `flow` and what each button does in `buttons`; then `campaigns_validate` and `campaigns_control` as in Run a campaign.
-6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. Silence counts only for people who got the message: "Not delivered" means it was still not delivered at the time limit, "Reminder not sent" that no reminder could be sent; never count these as accepted. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
+4. After the user's yes `flows_turn_on` with the template's name and language in `values`: it saves, publishes and enables. A flow belongs to its template; every button of the template needs a next step.
+5. `campaigns_create` with the template, the rows, and `flow`; the buttons lead where the flow says. Then `campaigns_validate` and `campaigns_control` as in Run a campaign.
+6. `campaigns_attention` for the people who need somebody, with reason, chat and ticket; `campaigns_make_ticket` and `campaigns_done` settle them one by one. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. Silence counts only for people who got the message: "Not delivered" means it was still not delivered at the time limit, "Reminder not sent" that no reminder could be sent; never count these as accepted. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
 
 **Set up an event, knowledge and a skill from the owner's description**
 1. `events_list`, `knowledge_list` and `skills_list` to find what exists; change an existing record instead of adding a duplicate.
@@ -259,7 +259,7 @@ Read who answered what in a message flow campaign: a page of 50 people with resu
 
 - **Use when:** the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).
 - **Do not use when:** you only need the numbers; campaigns_read gives the count per result and per answer in flow.
-- **Returns:** {name, questions: [{variable, label}], columns: {name of a value: its column in the sheet}, items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders: sent, reminders_refused: not sent, reason: why it stopped or what failed, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, delivery: status of the message, document: name of its file}], next}. Call again with after = next until it is null.
+- **Returns:** {name, questions: [{variable, label}], columns: {name of a value: its column in the sheet}, items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders: sent, reminders_refused: not sent, reason: why it stopped or what failed, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, delivery: status of the message, document: name of its file, sheet_row, attention, done, ticket, again}], next}. Call again with after = next until it is null.
 - **Common errors:** "Not found"; "This campaign has no message flow".
 - **Arguments:** `name`, `after`?, `outcome`?, `variable`?, `answer`?, `query`?, `late`?
 
@@ -273,6 +273,26 @@ Add up to 5000 more rows to a Draft campaign made with campaigns_create.
 - **Common errors:** "Campaign is Running"; "A campaign supports at most <n> rows".
 - **Arguments:** `name`, `rows`
 
+### `campaigns_attention` (R)
+
+Read who needs somebody in a message flow campaign, by reason: 50 people of each, such as not confirmed, answered late or not delivered.
+
+- **Use when:** the user asks what is left to do after a campaign. Settle them one by one, then campaigns_done.
+- **Do not use when:** you want everybody and every answer; use campaigns_answers.
+- **Returns:** {total, groups: [{name, kind: result|late|undelivered, count, next, items: [{sheet_row, person, destination, outcome, note: the last answer or the reason, said: [{question, text, at}], late_answer, contact: id of the chat, ticket: {name, subject, status}|null, done, again: yes|ask|no, again_note}]}]}. Next page: the same group with after = next.
+- **Common errors:** "Not found"; "This campaign has no message flow".
+- **Arguments:** `name`, `group`?, `after`?
+
+### `campaigns_change` (W)
+
+Change the title or the message of a Draft campaign. Answers and customers stay where they fit. It never sends.
+
+- **Use when:** the user wants another name or template, or the template was changed at WhatsApp: pass the same template_name and language again.
+- **Do not use when:** the campaign is scheduled; unschedule it first with campaigns_control.
+- **Returns:** the campaign as campaigns_read returns it, and changed: {title, template, flow: kept|usual|choose|removed, customers: kept|checking|needed, example: {person, text}}. choose: some buttons have no next step; flow.next has the values for flows_turn_on. needed: pass the customers again with campaigns_set_rows. Show the user the example, and run campaigns_validate again: the earlier count no longer holds.
+- **Common errors:** "Campaign is Running"; "A campaign with this title already exists"; "Template is not approved".
+- **Arguments:** `name`, `title`?, `template_name`?, `language`?, `message`?, `reply_window_hours`?
+
 ### `campaigns_control` (S)
 
 Start, schedule, unschedule, pause, resume or cancel a campaign. Start and schedule send to real people.
@@ -280,8 +300,8 @@ Start, schedule, unschedule, pause, resume or cancel a campaign. Start and sched
 - **Use when:** the user agreed to the count from campaigns_validate. start/schedule need confirm: true and expected_recipients; resume needs confirm: true.
 - **Do not use when:** you have not run campaigns_validate just before.
 - **Returns:** the campaign as campaigns_read returns it.
-- **Common errors:** "Pass expected_recipients" when it is missing; "Recipient count changed" when it differs; "Campaign is <status>" for a wrong transition; "Relay is still checking the rows"; "Validate recipients before sending".
-- **Arguments:** `name`, `action`, `scheduled_at`?, `confirm`?, `expected_recipients`?
+- **Common errors:** "Pass expected_recipients" when it is missing; "Recipient count changed" when it differs; "Campaign is <status>" for a wrong transition; "Relay is still checking the rows"; "Validate recipients before sending"; "This campaign was changed after you looked at it"; a template that is paused, rejected or changed, and a flow that does not belong to it.
+- **Arguments:** `name`, `action`, `scheduled_at`?, `confirm`?, `expected_recipients`?, `check`?
 
 ### `campaigns_create` (W)
 
@@ -290,8 +310,18 @@ Create a Draft campaign from up to 5000 rows with an approved template (or a tex
 - **Use when:** the user wants to message many numbers.
 - **Do not use when:** you message one person; use chat_send_template.
 - **Returns:** the campaign as campaigns_read returns it, status Draft. Its name is the title. Counts fill in a moment later; use campaigns_validate for the recipient count.
-- **Common errors:** "A campaign with this title already exists"; "Template is not approved"; mapping problems name the column; "Choose what each button of the template does" lists the buttons.
+- **Common errors:** "A campaign with this title already exists"; "Template is not approved"; mapping problems name the column; "Choose what each button of the template does" lists the buttons; "The flow ... belongs to the message ..." when it was made for another template.
 - **Arguments:** `title`, `channel`, `rows`, `template_name`?, `language`?, `message`?, `mapping`?, `reply_window_hours`?, `flow`?, `buttons`?, `request_key`?
+
+### `campaigns_done` (W)
+
+Mark what one person answered in a message flow campaign as settled, or take that back. The person gets no message.
+
+- **Use when:** the user says that this person is settled.
+- **Do not use when:** nobody looked at the answer yet.
+- **Returns:** {person, total: people who still need somebody}. A newer answer brings the person back by itself.
+- **Common errors:** "This person is not in the campaign"; "This campaign was not sent yet".
+- **Arguments:** `name`, `row`, `done`?
 
 ### `campaigns_flow_control` (S)
 
@@ -309,9 +339,19 @@ List campaigns with status and counts. Communication managers only. limit sets t
 
 - **Use when:** finding a campaign by title or status.
 - **Do not use when:** you know the campaign name; use campaigns_read.
-- **Returns:** {items: [{name, title, status, template_name, total_count, sent_count, replied_count, flow_state: Open or Paused while its message flow waits for answers, also when Completed}], next, total: campaigns that match on all pages}.
+- **Returns:** {items: [{name, title, status, template_name, total_count, sent_count, replied_count, flow_state: Open or Paused while its message flow waits for answers, also when Completed, attention_count: people who need somebody, now with sort newest: {state, count}}], next, total: campaigns that match on all pages}.
 - **Common errors:** "Not permitted" for users without the manager role.
-- **Arguments:** `query`?, `after`?, `status`?, `limit`?
+- **Arguments:** `query`?, `after`?, `status`?, `limit`?, `sort`?
+
+### `campaigns_make_ticket` (W)
+
+Make a ticket from what one person answered in a message flow campaign. The person gets no message.
+
+- **Use when:** the answer needs work, such as a wrong balance.
+- **Do not use when:** campaigns_attention shows a ticket for this person already.
+- **Returns:** {ticket: {name, subject, status}, made}. made false: it was there already; a repeat never makes a second one.
+- **Common errors:** "There is no chat with this person yet, so a ticket has nothing to belong to"; "This person is not in the campaign".
+- **Arguments:** `name`, `row`, `subject`?
 
 ### `campaigns_read` (R)
 
@@ -319,7 +359,7 @@ Read one campaign's status, counts, issues and a page of 50 recipients.
 
 - **Use when:** following a running campaign or checking its results.
 - **Do not use when:** you are about to start it; use campaigns_validate.
-- **Returns:** {name, status, counts: {total, skipped, queued, sent, delivered, read, failed, replied}, issues, recipients, next}. A message flow campaign also has flow: {title, mapping, state, outcomes: [{outcome, count}], questions: [{variable, label, answers: [{answer, count}]}], reminders}.
+- **Returns:** {name, status, counts: {total, skipped, queued, sent, delivered, read, failed, replied}, issues, recipients, next}. A message flow campaign also has flow: {title, mapping, state, outcomes: [{outcome, count}], questions: [{variable, label, answers: [{answer, count}]}], reminders, attention: people who need somebody, next: what is still open after the message was changed}. again: {failed, waiting}: whom campaigns_send_again can reach.
 - **Common errors:** "Not found" for an unknown name; "This is not a WhatsApp bulk campaign".
 - **Arguments:** `name`, `after`?, `status`?
 
@@ -328,20 +368,40 @@ Read one campaign's status, counts, issues and a page of 50 recipients.
 Send the failed rows of a Completed campaign again. A repeat call changes nothing.
 
 - **Use when:** campaigns_read shows failed rows and the user wants them sent again.
-- **Do not use when:** the campaign is still running.
+- **Do not use when:** the campaign is still running, or only some people should get it: campaigns_send_again names the exact count.
 - **Returns:** the campaign as campaigns_read returns it.
 - **Common errors:** "arguments.confirm must be true".
 - **Arguments:** `name`, `confirm`
 
+### `campaigns_send_again` (S)
+
+Send the message of a started campaign again: to one person (row), or to everybody whose message failed. Never to somebody who got it.
+
+- **Use when:** the user agreed to send it again to exactly this many people.
+- **Do not use when:** the person answered already; write in the chat with the contact of the row.
+- **Returns:** {sent: how many, campaign}. A repeat sends nothing.
+- **Common errors:** "arguments.confirm must be true"; "<n> people would get the message again now, not <m>"; "This person got the message"; "The message was sent but not delivered yet"; "This campaign was ended".
+- **Arguments:** `name`, `row`?, `expected_recipients`, `sure`?, `confirm`
+
 ### `campaigns_set_flow` (W)
 
-Choose another flow, or other buttons, for a Draft message flow campaign. It keeps the version that is published now. It never sends.
+Choose the flow of a Draft campaign, or other buttons for it. It keeps the version that is published now. It never sends.
 
-- **Use when:** the flow was changed and published after the campaign was created, or a button should lead elsewhere.
-- **Do not use when:** the campaign was created without a flow; create a new one with campaigns_create.
+- **Use when:** the flow was changed and published after the campaign was created, a button should lead elsewhere, or a campaign that only sends should collect answers.
+- **Do not use when:** the flow itself has to change; use flows_turn_on with campaign.
 - **Returns:** the campaign as campaigns_read returns it.
-- **Common errors:** "This is not a message flow campaign"; "Campaign is Running"; "Choose what each button of the template does".
-- **Arguments:** `name`, `flow`, `buttons`
+- **Common errors:** "A message flow campaign needs a template with a quick reply button"; "Campaign is Running"; "The flow ... belongs to the message ..."; "Choose what each button of the template does".
+- **Arguments:** `name`, `flow`, `buttons`?
+
+### `campaigns_set_rows` (W)
+
+Replace all customers of a Draft campaign with up to 5000 new rows. It never sends.
+
+- **Use when:** the list was wrong, or campaigns_change says customers: needed.
+- **Do not use when:** you only add people; use campaigns_append.
+- **Returns:** the campaign as campaigns_read returns it. Run campaigns_validate again.
+- **Common errors:** "Campaign is Running"; mapping problems name the column.
+- **Arguments:** `name`, `rows`, `mapping`?
 
 ### `campaigns_validate` (R)
 
@@ -349,7 +409,7 @@ Check a campaign before sending: how many recipients will be sent, skipped rows 
 
 - **Use when:** always right before campaigns_control start; show the result to the user.
 - **Do not use when:** the campaign is already running; use campaigns_read.
-- **Returns:** {name, status, state: checking|not_checked|failed|nobody|needs_flow|ready|started, message: what it means, ready, recipients: rows that will be sent (pass as expected_recipients), skipped, issues, error_rows, window}.
+- **Returns:** {name, status, state: checking|not_checked|failed|nobody|needs_flow|template|ready|started, message: what it means, ready, recipients: rows that will be sent (pass as expected_recipients), skipped, issues, error_rows, window, check: pass it on to campaigns_control}.
 - **Common errors:** "Not found"; "Not permitted" for non-managers.
 - **Arguments:** `name`
 
@@ -683,6 +743,16 @@ Read the memory build of an event: its state, the published memory text the AI u
 - **Common errors:** "Not found"; "Not permitted".
 - **Arguments:** `name`
 
+### `flows_for_template` (R)
+
+What can follow the answer to a template: the flows made for it, the usual one first, and the start of a new one.
+
+- **Use when:** the user wants to send a template and collect the answers, before campaigns_create or flows_turn_on.
+- **Do not use when:** the template has no quick reply buttons; it can only be sent.
+- **Returns:** {template: {name, language, status, text, buttons, fields, problem}, can_flow, why_not, flows: [{name, title, state, usual, language, same_language, times, results, errors}], new: values for flows_turn_on with one line per button, or null}. A flow serves every language of its template that has the same buttons.
+- **Common errors:** "Not found" for an unknown channel; "Not permitted" for non-managers.
+- **Arguments:** `channel`, `template_name`, `language`
+
 ### `flows_guide` (R)
 
 Read how the steps of a flow are written: questions, buttons, reminders, time limits, wrong answers and results.
@@ -708,7 +778,7 @@ List saved conversation flows. limit sets the page size (default 30, max 200). C
 Publish a saved flow, or enable or disable its published version. A live flow answers customers. disable is the safe direction: it sends nothing and ends the open runs, also those of running campaigns.
 
 - **Use when:** the user explicitly asked to make the flow live (publish, then enable) or to stop it (disable).
-- **Do not use when:** the draft was not validated.
+- **Do not use when:** the draft was not validated; or the flow starts from a campaign: flows_turn_on saves, publishes and enables it in one call.
 - **Returns:** the flow state.
 - **Common errors:** "arguments.confirm must be true"; the problems flows_validate lists; "Published workflow version is invalid".
 - **Arguments:** `name`, `action`, `confirm`
@@ -719,7 +789,7 @@ Read one flow definition and its published version.
 
 - **Use when:** before you change or publish a flow.
 - **Do not use when:** you need its runs; use flows_runs.
-- **Returns:** the flow definition.
+- **Returns:** the flow definition. A campaign flow also has template: {name, language, status, text, buttons, problem}, state: Draft|On|Off|Changed (Changed: saved after it was turned on), results: [{name, attention}] and errors: [{step, part, button?, message}], what stops it from being turned on.
 - **Common errors:** "Not found"; "Not permitted" for non-managers.
 - **Arguments:** `name`
 
@@ -752,6 +822,16 @@ Play a flow with a made-up customer. Nothing is sent, saved or called.
 - **Returns:** {lines: [{from: flow|person|time|note, text, after: seconds from the start, buttons?, template?, reminder?}], status, outcome, step, next_in: seconds until the next reminder or limit, answers, times: for each waiting step when each reminder goes out and when it ends, counted from sending or from its question, hint?: why a template text is missing}.
 - **Common errors:** the step that does not fit, in plain words; "Pass the name of a saved flow or its nodes".
 - **Arguments:** `name`?, `nodes`?, `settings`?, `moves`?, `row`?, `channel`?, `template`?
+
+### `flows_turn_on` (S)
+
+Save a campaign flow, publish it and turn it on, in one call. It sends nothing by itself: people get it only from a campaign. Campaigns that are already running keep the version they started with.
+
+- **Use when:** the user agreed to the flow that flows_try showed. Without name a new flow is made; with name that one is changed.
+- **Do not use when:** the user wants to keep a draft only; use flows_save.
+- **Returns:** {saved, on, errors: [{step, part, number?, button?, message}], flow, campaign?}. saved true and on false: the draft is kept, and a version in use stays in use. Correct what errors names and call again with name = flow.name.
+- **Common errors:** "arguments.confirm must be true"; "Invalid flow fields"; "This flow belongs to the message <template>".
+- **Arguments:** `values`, `name`?, `campaign`?, `remove_unused`?, `confirm`
 
 ### `flows_validate` (R)
 
