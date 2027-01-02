@@ -43,7 +43,7 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     content, direction: direction === 'in' ? 'Incoming' : 'Outgoing', creation: minutesAgo(now, age) })
   const settings = structuredClone({ ...SETTINGS, can_manage: canManage })
   const tagOf = label => { const { name, colour } = settings.tags.find(tag => tag.label === label); return { name, label, colour } }
-  const files = new Map(), drafts = new Map()
+  const files = new Map()
   const tickets = (empty ? [] : SEEDS).map(([subject, customer, person, ticket_type, ticket_status, assigned_to, age, business_doctype, state, brief, messages], index) => {
     const contact = messages.length ? 'RELAY-CON-' + String(index + 1).padStart(10, '0') : null
     return { name: 'TKT-' + String(1042 - index).padStart(5, '0'), subject, brief, ticket_type, ticket_status, assigned_to, owner: 'Administrator', creation: minutesAgo(now, age),
@@ -54,6 +54,8 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     // The last message of the first ticket is a photo with a text, and a chat with two open tickets has one message that fits neither.
     Object.assign(tickets[0].messages.at(-1), { message_type: 'photo' }); files.set(tickets[0].messages.at(-1).message, 'LR-copy.jpg')
     Object.assign(tickets[6].messages[0], { unmatched: true })
+    for (const field of ['contact', 'contact_title', 'business_name', 'business_title']) tickets[7][field] = tickets[6][field]
+    for (const row of tickets[7].messages) row.contact = tickets[6].contact
     comments.set(tickets[0].name, [{ name: 'C1', body: 'Responded via text\nGood morning Meena. I am checking with the transporter now.', author: ME, author_name: PEOPLE[ME], creation: minutesAgo(now, 29.9) },
       { name: 'C2', body: '@Bala Kumaran please ask the godown if two cartons stayed back. The same lorry was late for TKT-01035. Not ours: TKT-99999.', author: ME, author_name: PEOPLE[ME], creation: minutesAgo(now, 20) }])
   }
@@ -80,7 +82,7 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     const rows = tickets.filter(row => words.every(word => (row.name + ' ' + row.subject + ' ' + row.brief).toLowerCase().includes(word))
       && (!query.ticket_status || row.ticket_status === query.ticket_status)
       && (!query.state || query.ticket_status || closed(row) === (query.state === 'Closed'))
-      && (!query.contact || row.contact === query.contact) && (!query.reply || reply(row) === query.reply) && (!Number(query.mine) || row.assigned_to === ME) && (query.assigned_to === undefined || row.assigned_to === query.assigned_to)
+      && (!query.contact || row.contact === query.contact) && (query.group === undefined || row.state === query.group) && (!query.reply || reply(row) === query.reply) && (!Number(query.mine) || row.assigned_to === ME) && (query.assigned_to === undefined || row.assigned_to === query.assigned_to)
       && (!query.ticket_type || (query.ticket_type.startsWith('[') ? JSON.parse(query.ticket_type) : [query.ticket_type]).includes(row.ticket_type)) && (!query.tags || JSON.parse(query.tags).every(label => row.tags.some(tag => tag.label === label)))
       && (!query.business_type || row.business_doctype === query.business_type) && (!Number(query.mentioned) || row.name === tickets[3]?.name))
       .sort((a, b) => query.reply === 'needed' ? waitingSince(a).localeCompare(waitingSince(b)) : b.creation.localeCompare(a.creation))
@@ -179,10 +181,9 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
       return { status: 'Submitted', message: sent.message }
     },
     'whatsapp.execute': () => ({ data: [{ id: 'T1', name: 'order_update', language: 'en', status: 'APPROVED', category: 'UTILITY', components: [{ type: 'BODY', text: 'Hello {{1}}, here is an update on your order {{2}}.' }] }], paging: {} }),
-    // The draft of the AI stays "Writing" until the check ends it with desk.write(name, values); the live event is the check's too.
-    'ticket_drafts.read': ({ name }) => ({ available: true, reason: '', draft: drafts.get(name) || null }),
-    'ticket_drafts.start': ({ name, draft }) => { drafts.set(name, { id: draft, status: 'Writing', text: '', error: '', seconds: 90 }); return drafts.get(name) },
-    'ticket_drafts.cancel': ({ name }) => { drafts.delete(name); return { draft: null } },
+    'ai_reply.availability': () => ({ available: true, reason: '', window_open: windowOpen }),
+    'ai_reply.request': ({ ticket, body }) => { addComment(ticket, 'Asked the AI to reply\n' + body); return { name: 'N' + ++serial } },
+    'business_groups.directory': () => ({ field: 'state', items: [...new Set(tickets.map(row => row.state).filter(Boolean))].map(value => ({ value, label: value })) }),
     'api.contact_details': () => ({ links: [{ doctype: 'Address', name: 'Main Road Shop' }] }),
     'display.titles': ({ records }) => ({ items: JSON.parse(records).map(({ doctype, name }) => ({ doctype, name, title: PEOPLE[name] || name })) }),
     'user_profiles.cards': ({ users }) => ({ items: JSON.parse(users).map(user => ({ user, full_name: PEOPLE[user] || user, status: 'Available' })) }),
@@ -211,7 +212,7 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     'message_reads.cursors': () => ({ readers: [] }), 'inbox.presence': () => ({ users: [] }), 'inbox.read': () => ({ unread: 0, can_assign: true, assignment: {} }),
   })
   return {
-    tickets, calls, write(name, values) { Object.assign(drafts.get(name), values) }, fail(method, message = 'The server did not answer. Try again.') { failure = method ? { method, message } : null },
+    tickets, calls, fail(method, message = 'The server did not answer. Try again.') { failure = method ? { method, message } : null },
     reply(method, values) {
       calls.push({ method, values })
       if (failure?.method === method) throw Error(failure.message)
