@@ -122,7 +122,7 @@ The older `relay.*` tool names still work but are not listed.
 
 ## Scoped agents
 
-A user with the Relay Scoped Agent role answers one customer turn. The trusted MCP proxy, never the model, sends `X-Relay-Scope-Message: <RELAY-MSG-##########>` and `X-Relay-Scope-Signature: <hex HMAC-SHA256 of that message name>` on every request. The HMAC key is the site config value `relay_scope_secret`, which only the site and the proxy know. The scope is the chat of that message, the Frappe Contact behind the chat, and the business records that Contact is linked to plus the record of the message.
+A user with the Relay Scoped Agent role answers one customer turn. The trusted MCP proxy, never the model, sends `X-Relay-Scope-Message: <RELAY-MSG-##########>` and `X-Relay-Scope-Signature: <hex HMAC-SHA256 of that message name>` on every request. The HMAC key is the site config value `relay_scope_secret`, which only the site and the proxy know. The scope is the chat of that message, the Frappe Contact behind the chat, and the business record that the message names. Other records of that Contact are outside, and a message that names none has no record in its scope.
 
 - Without both headers, with a wrong signature, with an unknown message, or on a site without `relay_scope_secret`, every tool except `guide_read` is refused.
 - `tools/list` shows only the tools below. Every other tool, the `relay.*` names included, is refused with "Not permitted".
@@ -135,10 +135,10 @@ Tools without a scope target: `business_lookup`, `business_lookup_types`, `event
 
 Tools with a scope target:
 
-- `app_tool_call`: `message` is a message of the scope chat.
-- `app_tool_send_file`: `message` is a message of the scope chat.
-- `app_tools_list`: `message` is a message of the scope chat.
-- `app_tools_run_code`: `message` is a message of the scope chat.
+- `app_tool_call`: `message` is a message of the scope chat; the business record that `message` names, when it names one, is a scope record.
+- `app_tool_send_file`: `message` is a message of the scope chat; the business record that `message` names, when it names one, is a scope record.
+- `app_tools_list`: `message` is a message of the scope chat; the business record that `message` names, when it names one, is a scope record.
+- `app_tools_run_code`: `message` is a message of the scope chat; the business record that `message` names, when it names one, is a scope record.
 - `chat_claim`: `contact` is the scope chat.
 - `chat_comment_add`: `contact` is the scope chat; every one of `messages` is a message of the scope chat.
 - `chat_mark_read`: `contact` is the scope chat.
@@ -260,7 +260,7 @@ Read who answered what in a message flow campaign: a page of 50 people with resu
 
 - **Use when:** the user asks who confirmed, who said no and why, who stayed silent, or who objected after the end (late).
 - **Do not use when:** you only need the numbers; campaigns_read gives the count per result and per answer in flow.
-- **Returns:** {name, questions: [{variable, label}], columns: {name of a value: its column in the sheet}, items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders: sent, reminders_refused: not sent, reason: why it stopped or what failed, ended_at, late_answer, contact: id of the chat if there is one, values: what the row filled into the message, delivery: status of the message, document: name of its file, sheet_row, attention, done, ticket, again}], next}. Call again with after = next until it is null.
+- **Returns:** {name, questions: [{variable, label}], columns: {name of a value: its column in the sheet}, items: [{person, destination, outcome, answers: {variable: {text, at}}, reminders: sent, reminders_refused: not sent, reason: why it stopped or what failed, ended_at, late_answer, remarks: [{message, text, at}] of what the person wrote beside the answers, changes: [{at, from, to, outcome, answers}] of a changed answer, contact: id of the chat if there is one, values: what the row filled into the message, delivery: status of the message, document: name of its file, sheet_row, attention, done, ticket, again}], next}. Call again with after = next until it is null.
 - **Common errors:** "Not found"; "This campaign has no message flow".
 - **Arguments:** `name`, `after`?, `outcome`?, `variable`?, `answer`?, `query`?, `late`?
 
@@ -280,7 +280,7 @@ Read who needs somebody in a message flow campaign, by reason: 50 people of each
 
 - **Use when:** the user asks what is left to do after a campaign. Settle them one by one, then campaigns_done.
 - **Do not use when:** you want everybody and every answer; use campaigns_answers.
-- **Returns:** {total, groups: [{name, kind: result|late|undelivered, count, next, items: [{sheet_row, person, destination, outcome, note: the last answer or the reason, said: [{question, text, at}], late_answer, contact: id of the chat, ticket: {name, subject, status}|null, done, again: yes|ask|no, again_note}]}]}. Next page: the same group with after = next.
+- **Returns:** {total, groups: [{name, kind: result|late|undelivered, count, next, items: [{sheet_row, person, destination, outcome, note: the last answer or the reason, said: [{question, text, at}], late_answer, wrote: the newest words that need somebody, remarks: [{message, text, at}], changes: [{at, from, to}], contact: id of the chat, ticket: {name, subject, status}|null, done, again: yes|ask|no, again_note}]}]}. Next page: the same group with after = next.
 - **Common errors:** "Not found"; "This campaign has no message flow".
 - **Arguments:** `name`, `group`?, `after`?
 

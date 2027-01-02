@@ -31,13 +31,14 @@ class FakeSite:
         self.get_roles = lambda: list(roles)
         self.get_request_header = self.headers.get
         self.messages = {MESSAGE: CHAT, OWN: CHAT, FOREIGN: OTHER_CHAT}
+        self.records = dict.fromkeys(self.messages, OWN_RECORD)
         self.endpoints = {endpoint_key(OWN_NUMBER): CHAT, endpoint_key(OTHER_NUMBER): OTHER_CHAT}
         self.db = types.SimpleNamespace(get_value=self.get_value)
 
     def get_value(self, doctype, name, field, as_dict=False):
         if doctype == 'Relay Message' and as_dict:
-            return Row(name=name, relay_contact=self.messages[name], business_doctype=OWN_RECORD[0],
-                       business_name=OWN_RECORD[1]) if name in self.messages else None
+            return Row(name=name, relay_contact=self.messages[name], business_doctype=self.records[name][0],
+                       business_name=self.records[name][1]) if name in self.messages else None
         if doctype == 'Relay Message' and field == 'channel':
             return CH if name in self.messages else None
         if doctype == 'Relay Message':
@@ -153,7 +154,7 @@ class ScopedAgentTests(unittest.TestCase):
         self.site = FakeSite()
         self.patches = [
             patch.object(scope, 'frappe', self.site), patch('relay_core.permissions.can_write', return_value=True),
-            patch('relay_core.business_access.candidates', return_value=[OWN_RECORD]),
+            patch('relay_core.business_access.primary', return_value=None),
             patch('relay_core.tickets.contact_tickets', side_effect=lambda chat: ['TKT-1'] if chat == CHAT else ['TKT-2']),
             patch('relay_core.email.bound', side_effect=lambda chat, channel, address: (chat, address) == (CHAT, 'ram@x.test')),
             patch('relay_core.messaging_api.destination_number', side_effect=lambda number: number.lstrip('+')),
@@ -192,6 +193,23 @@ class ScopedAgentTests(unittest.TestCase):
                 self.assertFalse(result['isError'], (name, result))
                 handler.assert_called_once()
                 self.assert_refused(name, outside)
+
+    def test_only_the_record_of_the_scope_message_is_in_reach(self):
+        uses = {'app_tool_call': {'message': OWN, 'tool': 'acme.open_orders'}, 'app_tools_run_code': {'message': OWN, 'code': 'result = 1'},
+                'app_tools_list': {'message': OWN}, 'app_tool_send_file': {'message': OWN, 'file': '/private/files/a.pdf', 'request_key': KEY}}
+        for chosen, older, allowed in ((OWN_RECORD, OWN_RECORD, True), (OWN_RECORD, (None, None), True), (OWN_RECORD, OTHER_RECORD, False),
+                                       ((None, None), OWN_RECORD, False), ((None, None), (None, None), True)):
+            self.site.records.update({MESSAGE: chosen, OWN: older})
+            for tool, arguments in uses.items():
+                with self.subTest(tool=tool, chosen=chosen, older=older):
+                    if allowed:
+                        self.assertFalse(self.call(tool, arguments)[0]['isError'])
+                    else:
+                        self.assert_refused(tool, arguments)
+        self.site.records[MESSAGE] = (None, None)
+        for tool in ('memory_read', 'chat_send_template', 'chat_start'):
+            with self.subTest(tool=tool):
+                self.assert_refused(tool, FAMILIES[tool][0])
 
     def test_memory_read_of_one_chat_needs_the_scope_chat(self):
         self.assertFalse(self.call('memory_read', {'contact': CHAT})[0]['isError'])

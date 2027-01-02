@@ -48,7 +48,8 @@ def with_chats(rows):
     'errors': '"Not found" or "Not permitted" for a contact outside the user\'s scope.'})
 def contacts_read(contact):
     from relay_core.api import contact_profile
-    return {**contact_profile(contact), 'endpoints': endpoints_of(contact)}
+    from relay_core.mcp_tools.scope import scoped_profile
+    return {**scoped_profile(contact_profile(contact)), 'endpoints': endpoints_of(contact)}
 
 
 @tool('contacts_create', WRITE, obj({'name': {'type': 'string', 'minLength': 1, 'maxLength': 140,

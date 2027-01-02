@@ -23,7 +23,6 @@ TIMEOUT = 10
 CLAIM = 'relay-ai-hand-over-claim:'  # Set by the job that hands the message over.
 CLAIM_SECONDS = 2 * 24 * 60 * 60
 SKIPPED_KINDS = ('system', 'reaction')
-GROUP_CHAT_TYPES = ('group', 'supergroup', 'channel')
 CONTACT_DETAIL = re.compile(r'@|^[\d\s()+.-]+$')
 STAFF_REPLY_HOURS = 24
 _CONVERSATION_AVAILABLE = None
@@ -44,9 +43,8 @@ def _conversation_module():
 
 
 def is_group(doc) -> bool:
-    from relay_core.automation.provenance import context_of
-    context = context_of(doc)
-    return bool(context.get('group_id') or context.get('chat_type') in GROUP_CHAT_TYPES)
+    from relay_core.automation.provenance import context_of, is_private
+    return not is_private(context_of(doc))
 
 
 def live_agent_skill(doc):
@@ -82,10 +80,13 @@ def agent_skill(doc):
         return None  # While automation is limited to test contacts, only those contacts go to an agent.
     from relay_core.automation.provenance import context_of
     from relay_core.email_preferences import automatic_allowed
+    from relay_core.automatic_texts import is_automatic
     from relay_core.opt_out import is_keyword
+    from relay_core.service_window import is_old
     from relay_core.campaign_flows import claims as flow_campaign_claims
     from relay_core.campaign_polls import claims as poll_claims
-    if is_keyword(doc) or is_group(doc) or poll_claims(doc) or flow_campaign_claims(doc) or not automatic_allowed(context_of(doc)):
+    if (is_keyword(doc) or is_group(doc) or poll_claims(doc) or flow_campaign_claims(doc) or not automatic_allowed(context_of(doc))
+            or is_old(doc) or is_automatic(doc)):
         return None
     skill = live_agent_skill(doc)
     if not skill or is_taken_over(doc.relay_contact, doc):

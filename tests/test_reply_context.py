@@ -15,13 +15,13 @@ def message(name, direction='Incoming', **values):
 
 
 class ReadTests(unittest.TestCase):
-    def read(self, rows, readable=('Relay AI Persona', 'Relay AI Event', 'Relay AI Playbook'), primary=None):
+    def read(self, rows, readable=('Relay AI Persona', 'Relay AI Event', 'Relay AI Playbook'), primary=None, scoped=False):
         profile = {'name': CON, 'display_name': 'Sample Contact', 'primary': primary}
         database = Mock()
         database.get_value.return_value = 'Example Co'
         with patch('relay_core.api.contact_profile', return_value=profile), \
                 patch('relay_core.api.messages', return_value={'items': rows, 'has_more': False}) as messages, \
-                patch.object(frappe, 'db', database), \
+                patch.object(frappe, 'db', database), patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=scoped), \
                 patch.object(frappe, 'has_permission', side_effect=lambda doctype, *args, **kwargs: doctype in readable), \
                 patch.object(reply_context, 'record_summary', side_effect=lambda doctype, name: {'doctype': doctype, 'name': name}), \
                 patch.object(reply_context, 'persona_of', return_value={'persona_name': 'Mira'}) as persona, \
@@ -68,6 +68,17 @@ class ReadTests(unittest.TestCase):
         for name in ('persona', 'events', 'knowledge', 'window'):
             calls[name].assert_not_called()
         self.assertEqual(result['reply_window'], {'open': False})
+
+    def test_a_scoped_agent_sees_only_the_record_its_message_names(self):
+        primary = {'doctype': 'Customer', 'name': 'CUST-0002', 'title': 'Sample Traders'}
+        older = message('RELAY-MSG-0000000001', business_doctype='Customer', business_name='CUST-0001')
+        for records, rows, shown, kept in ((set(), [message('RELAY-MSG-0000000002')], None, None), (set(), [older], None, None),
+                                           ({('Customer', 'CUST-0001')}, [older], 'CUST-0001', None),
+                                           ({('Customer', 'CUST-0002')}, [message('RELAY-MSG-0000000002')], 'CUST-0002', primary)):
+            with self.subTest(records=records), patch('relay_core.mcp_tools.scope.current', return_value=frappe._dict(records=records)):
+                result, _ = self.read(rows, primary=primary, scoped=True)
+                self.assertEqual((result['business_record'] or {}).get('name'), shown)
+                self.assertEqual(result['contact']['primary'], kept)
 
 
 class SectionTests(unittest.TestCase):
