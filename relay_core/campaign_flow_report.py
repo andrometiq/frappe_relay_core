@@ -14,7 +14,7 @@ WAITING, FINISHED, NOT_SENT = 'Waiting', 'Finished', 'Not sent'
 PAGE = 50
 CHUNK = 1000
 # What the report calls the state of a row: the run's outcome, else where the person or the message is.
-OUTCOME = (f"CASE WHEN f.name IS NULL THEN CASE WHEN r.status IN ('Skipped', 'Cancelled') THEN '{NOT_SENT}' "
+OUTCOME = (f"CASE WHEN f.outcome='{NOT_DELIVERED}' AND r.status IN ('Pending', 'Queued') THEN '{WAITING}' WHEN f.name IS NULL THEN CASE WHEN r.status IN ('Skipped', 'Cancelled') THEN '{NOT_SENT}' "
            f"WHEN r.status IN ('Failed', 'Rejected') THEN '{NOT_DELIVERED}' ELSE '{WAITING}' END "
            f"WHEN f.status IN ('Waiting', 'Running') THEN '{WAITING}' ELSE COALESCE(NULLIF(f.outcome, ''), '{FINISHED}') END")
 # The sheet's name for a number the contacts only know as a number.
@@ -45,11 +45,17 @@ def summary(doc, snapshot: dict) -> dict:
     setup = {'buttons': template_buttons(snapshot), 'mapping': snapshot['flow'].get('buttons') or {}, 'flow': doc.get('flow'),
              'state': doc.get('flow_state') or ''}
     if not doc.get('flow_version'):
-        return setup
+        from relay_core.campaign_flows import next_values
+        return {**setup, 'next': next_values(doc, snapshot)}
     nodes = version_nodes(doc)
-    colors = waiting.check_settings(frappe.db.get_value('Relay Flow Version', doc.flow_version, 'settings')).get('colors') or {}
+    version = frappe.db.get_value('Relay Flow Version', doc.flow_version, ['settings', 'template_name', 'language'], as_dict=True)
+    settings = waiting.check_settings(version.settings)
+    colors = settings.get('colors') or {}
     flow = frappe.db.get_value('Relay Flow', doc.flow, ['title', 'enabled', 'published_version'], as_dict=True) or frappe._dict()
     from relay_core.campaign_flows import step_title
+    from relay_core.flows.attention import ticks
+    setup.update({'template_name': version.template_name, 'language': version.language, 'attention': 0, 'times': waiting.times(nodes),
+                  'results': [{'name': name, 'attention': tick} for name, tick in ticks(nodes, settings).items()]})
     setup.update({'title': flow.title, 'enabled': bool(flow.enabled), 'newer_version': flow.published_version != doc.flow_version, 'colors': colors,
                   'steps': {**{node['id']: step_title(node) for node in nodes}, STOP: 'Opt the number out'}})
     if not doc.started_at:
@@ -63,6 +69,8 @@ def summary(doc, snapshot: dict) -> dict:
         WHERE campaign=%s''', doc.name)[0]
     late = frappe.db.sql(f'''SELECT late_answer AS answer, COUNT(*) AS count FROM `tab{RUN}` WHERE campaign=%s AND late_at IS NOT NULL
         GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5''', doc.name, as_dict=True) if extra[1] else []
+    from relay_core import campaign_attention
+    setup.update({'attention': campaign_attention.total(doc), 'waiting': next((row['count'] for row in outcomes if row['outcome'] == WAITING), 0)})
     setup.update({'outcomes': outcomes, 'questions': asked, 'reminders': int(extra[0]), 'reminders_refused': int(extra[3]), 'late': extra[1], 'late_answers': late,
                   'wrote': extra[2]})
     return setup
@@ -75,8 +83,9 @@ def answers(campaign: str, variable: str) -> list[dict]:
     return rows
 
 
-def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after=0, limit=PAGE, late=0):
-    """Rows of the report after a sheet row, filtered; limit + 1 rows tell whether more follow."""
+def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after=0, limit=PAGE, late=0, only=None, row=None):
+    """Rows of the report after a sheet row, filtered; limit + 1 rows tell whether more follow. `only` is an SQL condition of
+    this package with its values, `row` one sheet row."""
     where, values = ['r.campaign=%s', 'r.sheet_row>%s'], [doc.name, frappe.utils.cint(after)]
     if outcome:
         where.append(f'{OUTCOME}=%s')
@@ -88,12 +97,18 @@ def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after
         values += ['$.' + variable, str(answer or '')]
     if frappe.utils.cint(late):
         where.append('f.late_at IS NOT NULL')
+    if only:
+        where.append(only[0])
+        values += only[1]
+    if row is not None:
+        where.append('r.sheet_row=%s')
+        values.append(frappe.utils.cint(row))
     if query:
         needle = '%' + str(query)[:80].replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
         where.append(f'(r.destination LIKE %s OR {PERSON} LIKE %s)')
         values += [needle, needle]
-    return frappe.db.sql(f'''SELECT r.sheet_row, r.destination, {PERSON} AS person, r.status AS delivery, r.arguments,
-        {OUTCOME} AS outcome, f.name AS run, f.values, f.reminders_sent, f.reminders_refused, f.ended_at, f.late_at, f.late_answer, f.due_at, f.reason, f.relay_contact
+    return frappe.db.sql(f'''SELECT r.name AS recipient, r.sheet_row, r.destination, r.request_key, r.done_at, r.done_by, r.replied_at, r.modified AS changed_at, f.start_message, {PERSON} AS person, r.status AS delivery, r.arguments,
+        {OUTCOME} AS outcome, f.name AS run, f.values, f.reminders_sent, f.reminders_refused, f.ended_at, f.late_at, f.late_answer, f.due_at, f.reason, r.reason AS refused, f.relay_contact
         FROM {JOIN} LEFT JOIN `tabContact` p ON p.name=r.contact WHERE {' AND '.join(where)}
         ORDER BY r.sheet_row LIMIT {int(limit) + 1}''', values, as_dict=True)
 
@@ -152,8 +167,11 @@ def report(name, outcome=None, variable=None, answer=None, query='', after=0, la
     nodes, fields = version_nodes(doc), json.loads(doc.arguments)['fields']
     rows, asked = people(doc, nodes, outcome, variable, answer, query, after, late=late), questions(nodes)
     chats = contacts(doc.channel, rows[:PAGE])
+    from relay_core import campaign_attention
+    more = campaign_attention.extras(doc, rows[:PAGE])
     return {'name': doc.name, 'questions': asked, 'columns': columns(doc, fields), 'items': [
-                {**shown(row, asked, fields), 'contact': row.relay_contact or chats.get(row.destination), 'document': document_name(row.arguments)}
+                {**shown(row, asked, fields), 'contact': row.relay_contact or chats.get(row.destination), 'document': document_name(row.arguments),
+                 **more[row.recipient]}
                 for row in rows[:PAGE]],
             'next': rows[PAGE - 1].sheet_row if len(rows) > PAGE else None}
 

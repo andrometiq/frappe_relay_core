@@ -33,3 +33,4 @@ relay_core.patches.v1_0.keep_business_access_with_teams_on
 relay_core.patches.v1_0.add_template_manager_role
 relay_core.patches.v1_0.use_chat_summary_periods
 relay_core.patches.v1_0.add_ticket_types_with_descriptions
+relay_core.patches.v1_0.fill_campaign_list_and_flow_templates

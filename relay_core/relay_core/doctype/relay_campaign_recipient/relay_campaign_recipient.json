@@ -22,7 +22,9 @@
     "sheet_row",
     "error_code",
     "replied_at",
-    "reply_provider_id"
+    "reply_provider_id",
+    "done_at",
+    "done_by"
   ],
   "fields": [
     {
@@ -136,6 +138,20 @@
       "fieldtype": "Data",
       "read_only": 1,
       "length": 300
+    },
+    {
+      "fieldname": "done_at",
+      "fieldtype": "Datetime",
+      "label": "Done at",
+      "description": "When somebody settled what this person answered; a newer answer counts again",
+      "read_only": 1
+    },
+    {
+      "fieldname": "done_by",
+      "fieldtype": "Link",
+      "label": "Done by",
+      "options": "User",
+      "read_only": 1
     }
   ],
   "permissions": [
@@ -159,5 +175,5 @@
     }
   ],
   "track_changes": 0,
-  "modified": "2026-11-25 12:00:00.000000"
+  "modified": "2027-01-02 15:00:00.000000"
 }

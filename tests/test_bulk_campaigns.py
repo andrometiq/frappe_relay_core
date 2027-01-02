@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 import frappe
 from frappe import _dict
-from relay_core import bulk_campaigns, bulk_sheet, bulk_updates, inbound, locks
+from relay_core import bulk_campaigns, bulk_sheet, bulk_updates, campaign_drafts, inbound, locks
 from relay_core.hub import HubError
 
 
@@ -70,7 +70,8 @@ class SheetTests(unittest.TestCase):
             raise frappe.ValidationError(message)
         fake = SimpleNamespace(db=Mock(exists=Mock(return_value=False)), utils=frappe.utils, throw=throw)
         with patch.object(bulk_campaigns, 'require_access'), patch.object(bulk_campaigns, 'campaign_channel', return_value='WA'), \
-                patch.object(bulk_campaigns, 'frappe', fake), \
+                patch.object(bulk_campaigns, 'frappe', fake), patch.object(campaign_drafts, 'frappe', fake), \
+                patch.object(campaign_drafts, 'keep'), \
                 patch.object(bulk_campaigns.whatsapp, 'checked_client', return_value=(hub, {})), \
                 patch('relay_core.whatsapp_templates.overlay', side_effect=lambda page: page):
             with self.assertRaisesRegex(frappe.ValidationError, 'OTP buttons'):
@@ -270,7 +271,7 @@ class ApplyTests(unittest.TestCase):
         fake = SimpleNamespace(cache=cache, db=db, utils=frappe.utils, enqueue=Mock())
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'recount', return_value={}) as recount, \
                 patch.object(bulk_updates, 'publish') as publish, patch.object(bulk_updates.time, 'sleep') as sleep, \
-                patch('relay_core.flows.campaign_runs.sync'), \
+                patch('relay_core.flows.campaign_runs.sync'), patch('relay_core.campaign_attention.store', return_value=4), \
                 patch.object(bulk_updates.time, 'time', return_value=100.0):
             bulk_updates.changed('Winter launch')
             fake.enqueue.assert_not_called()  # Nothing before commit: a rollback leaves no mark.
@@ -288,6 +289,7 @@ class ApplyTests(unittest.TestCase):
             bulk_updates.recover()
             self.assertEqual(fake.enqueue.call_count, 2)  # Nothing left marked.
         self.assertEqual((publish.call_count, recount.call_count), (2, 2))
+        publish.assert_called_with('Winter launch', {'attention': 4})
         self.assertTrue(db.commit.called)  # The count after the wait reads a fresh snapshot.
 
     def test_a_full_queue_leaves_the_campaign_marked_for_recovery(self):
@@ -300,7 +302,8 @@ class ApplyTests(unittest.TestCase):
         fake = SimpleNamespace(cache=FakeCache(), db=Mock(), utils=frappe.utils, enqueue=Mock(), QueryDeadlockError=frappe.QueryDeadlockError)
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'recount', return_value={'status': 'Running'}), \
                 patch.object(bulk_updates, 'publish') as publish, patch.object(bulk_updates.time, 'sleep'), \
-                patch('relay_core.flows.campaign_runs.sync', side_effect=[frappe.QueryDeadlockError('1020'), None]):
+                patch('relay_core.flows.campaign_runs.sync', side_effect=[frappe.QueryDeadlockError('1020'), None]), \
+                patch('relay_core.campaign_attention.store', return_value=0):
             bulk_updates.refresh('Winter launch')
             fake.db.rollback.assert_called_once_with()
             self.assertEqual((publish.call_count, fake.enqueue.call_count), (1, 1))

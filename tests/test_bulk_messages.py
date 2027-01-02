@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 import frappe
 from frappe import _dict
-from relay_core import bulk_campaigns, bulk_sheet, locks, service_window
+from relay_core import bulk_campaigns, bulk_sheet, campaign_drafts, locks, service_window
 from test_bulk_campaigns import NAMED, POSITIONAL, UTILS, FakeCache
 from site_file_limit import use_relay_file_limit
 
@@ -94,8 +94,8 @@ class CreateTests(unittest.TestCase):
                                       get_value=Mock(side_effect=['Acme Retail', 'United Kingdom'])),
                                session=_dict(user='manager@example.invalid'), utils=frappe.utils, parse_json=frappe.parse_json,
                                get_doc=lambda values: _dict(values), throw=Mock(side_effect=frappe.ValidationError))
-        with patch.object(bulk_campaigns, 'frappe', fake), patch.object(bulk_campaigns, 'require_access'), \
-                patch.object(bulk_campaigns, 'campaign_channel', return_value='WA'), \
+        with patch.object(bulk_campaigns, 'frappe', fake), patch.object(campaign_drafts, 'frappe', fake), \
+                patch.object(bulk_campaigns, 'require_access'), patch.object(bulk_campaigns, 'campaign_channel', return_value='WA'), \
                 patch.object(bulk_campaigns.whatsapp, 'checked_client') as hub, \
                 patch.object(bulk_campaigns, 'connection_value', return_value='acct'), \
                 patch.object(bulk_campaigns, 'default_region', return_value='IN'), \

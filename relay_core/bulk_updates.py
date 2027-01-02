@@ -183,8 +183,10 @@ def refresh(name):
     frappe.db.commit()  # A fresh snapshot: count what committed during the wait.
     progress = recount(name)
     from relay_core.flows.campaign_runs import sync
+    from relay_core.campaign_attention import store
     try:
         sync(name)
+        progress = {**progress, 'attention': store(name)}
     except frappe.QueryDeadlockError:  # It met an answer being written: the next refresh does it again.
         frappe.db.rollback()
         mark(name)

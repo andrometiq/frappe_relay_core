@@ -312,6 +312,7 @@ def changed_flow(channel):
     delivered()
     nodes = plain()
     nodes[1]['text'] = 'A new thank you.'
+    nodes[0]['choices'].append({'label': 'Stop messages', 'next': 'STOP'})
     flows.save({'nodes': nodes}, name)
     flows.publish(name)
     tap(number, 'Yes')
@@ -723,7 +724,8 @@ def poll_rush(channel):
         frappe.db.commit()
         assert not problems, problems
         assert [HUB.texts(number) for number in people] == [['Question ' + name] for name in names]
-        assert all(frappe.db.count('Relay Message', {'sender_endpoint': number, 'direction': 'Outgoing', 'automatic': 1}) == 1 for number in people)
+        kept = [frappe.db.count('Relay Message', {'sender_endpoint': number, 'direction': 'Outgoing', 'automatic': 1}) for number in people]
+        assert kept == [1] * 8, kept
     print(f'PASS 32 poll replies by 8 workers at once: each goes out once ({len(met)} met in the database and were repeated)')
 
 

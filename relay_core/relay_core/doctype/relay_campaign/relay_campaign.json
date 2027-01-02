@@ -38,6 +38,8 @@
     "read_count",
     "failed_count",
     "replied_count",
+    "attention_count",
+    "listed_at",
     "flow",
     "flow_version",
     "flow_state",
@@ -256,6 +258,20 @@
       "default": "0"
     },
     {
+      "fieldname": "attention_count",
+      "fieldtype": "Int",
+      "label": "Needs attention",
+      "default": "0",
+      "read_only": 1
+    },
+    {
+      "fieldname": "listed_at",
+      "fieldtype": "Datetime",
+      "label": "Listed at",
+      "description": "When it was sent, before that when it was made; the order of the campaign list",
+      "read_only": 1
+    },
+    {
       "fieldname": "flow",
       "fieldtype": "Link",
       "label": "Message flow",
@@ -314,5 +330,5 @@
   ],
   "track_changes": 1,
   "title_field": "title",
-  "modified": "2027-01-02 12:00:00.000000"
+  "modified": "2027-01-02 15:00:00.000000"
 }

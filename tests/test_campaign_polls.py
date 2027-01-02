@@ -8,7 +8,7 @@ import frappe
 from frappe import _dict
 
 from channel_fakes import FakeSite
-from relay_core import bulk_campaigns, campaign_polls, messaging
+from relay_core import bulk_campaigns, campaign_drafts, campaign_polls, messaging
 from relay_core.automation import queue, service
 from relay_core.contact_lifecycle import endpoint_key
 
@@ -63,6 +63,7 @@ class PollCampaignTests(unittest.TestCase):
                                get_doc=lambda values: _dict(values))
         with patch.object(bulk_campaigns, 'require_access'), patch.object(bulk_campaigns, 'campaign_channel', return_value='WA'), \
                 patch.object(bulk_campaigns, 'frappe', fake), patch.object(bulk_campaigns, 'channel_region', return_value='IN'), \
+                patch.object(campaign_drafts, 'frappe', fake), patch.object(campaign_drafts, 'keep'), \
                 patch.object(bulk_campaigns, 'connection_value', return_value='acct'), patch.object(bulk_campaigns, 'phase'), \
                 patch.object(bulk_campaigns, 'internal_save', side_effect=lambda doc, new=False: saved.append(doc)), \
                 patch.object(bulk_campaigns, 'read', side_effect=lambda name: saved[-1]), \
