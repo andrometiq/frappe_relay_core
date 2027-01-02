@@ -1,6 +1,7 @@
 """The chat behind a ticket: who waits for an answer, reopening and the change log. The queries run on SQLite."""
 from contextlib import contextmanager
 import json
+import random
 import re
 import sqlite3
 import types
@@ -161,6 +162,61 @@ class WaitingTests(unittest.TestCase):
             rows = [Row(name='T1'), Row(name='T3'), Row(name='T9')]
             ticket_chat.add_reply_state(rows)
             self.assertEqual([row.reply for row in rows], ['needed', 'waiting', ''])
+
+
+def waiting(data):
+    """What `open_chats` promises, message by message: {ticket: time of the first unanswered message, or None}."""
+    rows = lambda query: [Row(row) for row in data.execute(query)]
+    links, applied, campaign = {}, {row.message for row in rows('SELECT message FROM `tabRelay Flow Event` WHERE input_applied=1')}, {
+        row.provider_id for row in rows('SELECT provider_id FROM `tabRelay Campaign Recipient`')}
+    for row in rows('SELECT parent, message FROM `tabRelay Ticket Message`'):
+        links.setdefault(row.message, set()).add(row.parent)
+    messages = {row.name: row for row in rows('SELECT * FROM `tabRelay Message`')}
+    result = {}
+    for ticket in rows("""SELECT t.name, l.message FROM `tabRelay Ticket` t JOIN `tabRelay Ticket Message` l ON l.parent=t.name AND l.idx=1
+                          WHERE t.ticket_status IN ('Open', 'Started') AND t.name<>'HIDDEN'"""):
+        first = messages[ticket.message]
+        chat = [row for row in messages.values() if (row.relay_contact, row.channel) == (first.relay_contact, first.channel)]
+        answers = [row for row in chat if row.direction == 'Outgoing' and not row.automatic and row.status != 'Failed'
+                   and not (row.provider_id and row.provider_id in campaign)]
+        in_chat = max((row.creation for row in answers), default='')
+        to_ticket = max((row.creation for row in answers if ticket.name in links.get(row.name, {ticket.name})), default='')
+        result[ticket.name] = min((row.creation for row in chat if row.direction == 'Incoming' and row.creation >= first.creation
+            and row.creation > to_ticket and row.message_type not in ticket_chat.NO_ANSWER_TYPES and (ticket.name in links.get(row.name, ())
+                or row.name not in links and row.creation > in_chat and row.name not in applied)), default=None)
+    return result
+
+
+class PlainRuleTests(unittest.TestCase):
+    def test_the_query_follows_the_rule_in_chats_with_none_one_and_three_open_tickets(self):
+        chance, seen = random.Random(7), {'needed': 0, 'waiting': 0, 'several': 0}
+        for _ in range(250):
+            with site() as s:
+                at = lambda: f'2027-01-{chance.randint(8, 10):02} {chance.randint(8, 11):02}:{chance.choice("012345")}0:00'
+                for chat, opened in (('C0', 0), ('C1', 1), ('C3', 3)):
+                    tickets = [f'{chat}-{index}' for index in range(opened + 1)]
+                    for name in tickets:  # The last one is closed.
+                        s.ticket(name, chat=chat, at=at(), status='Done' if name == tickets[-1] else chance.choice(['Open', 'Started']))
+                    for _ in range(chance.randint(0, 14)):
+                        name = s.message(chat, chance.choice(['Incoming', 'Outgoing']), at(), channel=chance.choice(['WA', 'WA', 'WA', 'TG']),
+                                         kind=chance.choice(['text', 'text', 'text', ticket_chat.NO_ANSWER_TYPES[0]]), provider_id=chance.choice(['', '', 'P1']),
+                                         status=chance.choice(['Delivered', 'Delivered', 'Failed', None]), automatic=chance.choice([0, 0, 0, 1]))
+                        for ticket in chance.sample(tickets, chance.choice([0, 0, 1, min(2, len(tickets))])):
+                            s.link(ticket, name)
+                        if chance.random() < .2:
+                            s.data.execute('INSERT INTO `tabRelay Flow Event` VALUES (?, ?)', (name, chance.choice([0, 1])))
+                if chance.random() < .5:
+                    s.data.execute("INSERT INTO `tabRelay Campaign Recipient` VALUES ('P1')")
+                expected = waiting(s.data)
+                with patch.object(s.db, 'sql', Mock(side_effect=s.sql)) as queries:
+                    found = ticket_chat.open_chats()
+                self.assertEqual(found, expected)
+                self.assertEqual(queries.call_count, 1, 'One query, however many tickets there are')
+                self.assertEqual({name: ticket_chat.open_chats([name])[name] for name in expected}, expected)
+                seen['needed'] += sum(1 for since in expected.values() if since)
+                seen['waiting'] += sum(1 for since in expected.values() if not since)
+                seen['several'] += len({expected[name] for name in ('C3-0', 'C3-1', 'C3-2')}) > 1
+        self.assertGreater(min(seen.values()), 30, f'The chats must differ enough to prove something: {seen}')
 
 
 class SeveralTicketsTests(unittest.TestCase):

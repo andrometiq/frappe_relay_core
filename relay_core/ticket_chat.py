@@ -161,36 +161,43 @@ def open_chats(names=None):
     values = {'open': tuple(_status_names('Open')) or ('',), 'quiet': NO_ANSWER_TYPES}
     if names is not None:
         values['names'] = tuple(names)
-    in_chat = lambda alias, chat: (f"""`tabRelay Message` {alias}{index_hint('relay_channel_time')}""",
-                                   f'{alias}.relay_contact={chat}.relay_contact AND {alias}.channel={chat}.channel')
-    (answers, answers_chat), (later, later_chat) = in_chat('o', 'f'), in_chat('k', 'chat')
+    chat_index = index_hint('relay_channel_time')
+    in_chat = lambda message, chat: f'{message}.relay_contact={chat}.relay_contact AND {message}.channel={chat}.channel'
+    linked = lambda message, parent: f"""(SELECT 1 FROM `tabRelay Ticket Message` x WHERE x.message={message}
+        AND x.parenttype='Relay Ticket' AND x.parent{parent} LIMIT 1)"""
+    of_another = lambda message: f"({linked(message, '<>chat.name')} IS NOT NULL AND {linked(message, '=chat.name')} IS NULL)"
+    answer = lambda field, chat, also='': f"""(SELECT {field} FROM `tabRelay Message` o{chat_index}
+        WHERE {in_chat('o', chat)} AND o.direction='Outgoing' AND o.automatic=0 AND COALESCE(o.status, '')<>'Failed'
+            AND NOT EXISTS (SELECT 1 FROM `tabRelay Campaign Recipient` c WHERE c.provider_id=o.provider_id AND o.provider_id<>'') {also}
+        ORDER BY {timeline_sql('o')} DESC LIMIT 1)"""
     time = timeline_sql('k')
-    # Linked to another ticket of the chat and not to this one.
-    elsewhere = lambda message, ticket: f"""(EXISTS (SELECT 1 FROM `tabRelay Ticket Message` x WHERE x.message={message}
-        AND x.parenttype='Relay Ticket' AND x.parent<>{ticket}) AND NOT {own(message, ticket)})"""
-    own = lambda message, ticket: f"EXISTS (SELECT 1 FROM `tabRelay Ticket Message` own WHERE own.message={message} AND own.parent={ticket})"
-    answer = lambda also='': f"""(SELECT {timeline_sql('o')} FROM {answers} WHERE {answers_chat} AND o.direction='Outgoing' AND o.automatic=0
-                    AND COALESCE(o.status, '')<>'Failed' AND NOT EXISTS (SELECT 1 FROM `tabRelay Campaign Recipient` c
-                        WHERE c.provider_id=o.provider_id AND o.provider_id<>'') {also}
-                    ORDER BY {timeline_sql('o')} DESC LIMIT 1)"""
-    # DISTINCT keeps `chat` a table of its own, so each answer is looked up once. `k` reads only the index: MariaDB cannot
-    # use the time in it before it loads a row, and a long chat would load them all. `answered` is the last answer to this
-    # ticket, `chat_answered` the last one in the chat, which also answers a message that no ticket links.
+    # DISTINCT keeps `chat` and `state` tables of their own, so each lookup runs once. `answered` is the last answer to the
+    # ticket, `chat_answered` the last one in the chat, which also answers a message that no ticket links. They differ only
+    # when the last one belongs to another ticket, so only then the chat is searched again. A chat with nothing newer than
+    # the answer is not read. `k` reads only the index: MariaDB cannot use the time in it before it loads a row, and a long
+    # chat would load them all.
     rows = frappe.db.sql(f"""WITH chat AS (SELECT DISTINCT t.name, f.relay_contact, f.channel, {timeline_sql('f')} AS start,
-                {answer(f"AND NOT {elsewhere('o.name', 't.name')}")} AS answered, {answer()} AS chat_answered
+                (SELECT {timeline_sql('n')} FROM `tabRelay Message` n{chat_index} WHERE {in_chat('n', 'f')}
+                    ORDER BY {timeline_sql('n')} DESC LIMIT 1) AS newest,
+                {answer('o.name', 'f')} AS last_answer
             FROM `tabRelay Ticket` t
             JOIN `tabRelay Ticket Message` l ON l.parent=t.name AND l.parenttype='Relay Ticket' AND l.idx=1
             JOIN `tabRelay Message` f ON f.name=l.message
             WHERE t.ticket_status IN %(open)s {'AND t.name IN %(names)s' if names is not None else ''}
-                AND t.name IN ({permitted_tickets(values)}))
-        SELECT chat.name, MIN(CASE WHEN m.name IS NOT NULL THEN {time} END) AS since FROM chat
-        LEFT JOIN {later} ON {later_chat} AND {time}>=chat.start AND (chat.answered IS NULL OR {time}>chat.answered)
-        LEFT JOIN `tabRelay Message` m ON m.name=k.name AND m.direction='Incoming' AND COALESCE(m.message_type, '') NOT IN %(quiet)s
-            AND ({own('m.name', 'chat.name')}
-                OR (chat.chat_answered IS NULL OR {time}>chat.chat_answered)
-                    AND NOT EXISTS (SELECT 1 FROM `tabRelay Ticket Message` x WHERE x.message=m.name AND x.parenttype='Relay Ticket')
-                    AND NOT EXISTS (SELECT 1 FROM `tabRelay Flow Event` e WHERE e.message=m.name AND e.input_applied=1))
-        GROUP BY chat.name""", values, as_dict=True)
+                AND t.name IN ({permitted_tickets(values)})),
+        state AS (SELECT DISTINCT chat.*, {timeline_sql('a')} AS chat_answered,
+                CASE WHEN {of_another('chat.last_answer')} THEN {answer(timeline_sql('o'), 'chat', f"AND NOT {of_another('o.name')}")}
+                    ELSE {timeline_sql('a')} END AS answered
+            FROM chat LEFT JOIN `tabRelay Message` a ON a.name=chat.last_answer)
+        SELECT chat.name, CASE WHEN chat.answered IS NULL OR chat.newest>chat.answered THEN
+            (SELECT {time} FROM `tabRelay Message` k{chat_index} JOIN `tabRelay Message` m ON m.name=k.name
+                WHERE {in_chat('k', 'chat')} AND {time}>=chat.start AND (chat.answered IS NULL OR {time}>chat.answered)
+                    AND m.direction='Incoming' AND COALESCE(m.message_type, '') NOT IN %(quiet)s
+                    AND ({linked('m.name', '=chat.name')} IS NOT NULL
+                        OR (chat.chat_answered IS NULL OR {time}>chat.chat_answered) AND {linked('m.name', "<>''")} IS NULL
+                            AND (SELECT 1 FROM `tabRelay Flow Event` e WHERE e.message=m.name AND e.input_applied=1 LIMIT 1) IS NULL)
+                ORDER BY {time} LIMIT 1)
+            END AS since FROM state chat""", values, as_dict=True)
     return {row.name: row.since for row in rows}
 
 
