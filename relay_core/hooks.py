@@ -127,4 +127,4 @@ for _doctype in ('Relay AI Skill', 'Relay AI Knowledge',
 
 # frappe.clear_cache() (migrate, install, site setup) deletes every site-scoped key. relay_core.locks keys and the
 # bulk refresh marks keep theirs so running jobs never lose a lock across a migrate or cache clear.
-persistent_cache_keys = ['relay-lock:*', 'relay-bulk-dirty', 'relay-ticket-comment:*']
+persistent_cache_keys = ['relay-lock:*', 'relay-bulk-dirty', 'relay-ticket-comment:*', 'relay-ticket-draft:*']
