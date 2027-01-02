@@ -2,17 +2,20 @@
 from pathlib import Path
 
 from relay_core.mcp_tools.registry import CONFIRM, CURSOR, NAME_FIELD, PAGE_LIMIT, PAGING, READ, SEND, WRITE, ToolError, obj, tool
+from relay_core.mcp_tools.send import CHANNEL
 
 ACTIONS = ('publish', 'enable', 'disable')
 STEPS_GUIDE = Path(__file__).parents[1] / 'flows' / 'steps_guide.md'
 STEPS = {'type': 'array', 'items': {'type': 'object'}, 'minItems': 1, 'maxItems': 100,
          'description': 'The steps in order; flows_guide explains every kind.'}
 SETTINGS = {'type': 'object', 'description': 'Optional {quiet_from: "21:00", quiet_to: "08:00", late_text: "reply to an answer '
-                                             'after the end", colors: {"Confirmed": "green"}}. Leave it out for none.'}
+                                             'after the end", colors: {"Confirmed": "green"}, attention: {"Not confirmed": true}}: attention '
+                                             'says whose answers a person has to look at. Leave it out for none.'}
 VALUES = {'type': 'object', 'description': 'The flow: {title, channel, nodes: [steps], settings?, execution_user? (who it runs as; without it you, '
                                            'the signed-in user), and for a flow '
                                            'that starts from a chat command "/orders", keywords or template_button}. A flow for a campaign has none of these '
-                                           'three; its first step has kind template. flows_guide explains the steps and has a full '
+                                           'three; its first step has kind template, and template_name and language name the approved template it starts '
+                                           'from: one line in choices per button. flows_guide explains the steps and has a full '
                                            'example. When you change a flow, send only the fields that change.'}
 MOVES = {'type': 'array', 'maxItems': 40, 'description': 'What the made-up customer does, in order: {"answer": "Yes"} taps a button '
          'or writes, {"silence": true} waits until the next reminder or time limit. Empty shows the start.',
@@ -82,7 +85,9 @@ def flows_list(query='', after=None, limit=30):
     'summary': 'Read one flow definition and its published version.',
     'use_when': 'before you change or publish a flow.',
     'avoid_when': 'you need its runs; use flows_runs.',
-    'returns': 'the flow definition.',
+    'returns': 'the flow definition. A campaign flow also has template: {name, language, status, text, buttons, problem}, state: Draft|On|Off|Changed '
+               '(Changed: saved after it was turned on), results: [{name, attention}] and errors: [{step, part, button?, message}], what stops it '
+               'from being turned on.',
     'errors': '"Not found"; "Not permitted" for non-managers.'})
 def flows_read(name):
     from relay_core.flows import service
@@ -131,7 +136,7 @@ def flows_save(values, name=None, request_key=None):  # run_once keeps the key; 
     'summary': 'Publish a saved flow, or enable or disable its published version. A live flow answers customers. disable is the '
                'safe direction: it sends nothing and ends the open runs, also those of running campaigns.',
     'use_when': 'the user explicitly asked to make the flow live (publish, then enable) or to stop it (disable).',
-    'avoid_when': 'the draft was not validated.',
+    'avoid_when': 'the draft was not validated; or the flow starts from a campaign: flows_turn_on saves, publishes and enables it in one call.',
     'returns': 'the flow state.',
     'errors': '"arguments.confirm must be true"; the problems flows_validate lists; "Published workflow version is invalid".'})
 def flows_publish(name, action, confirm):
@@ -139,3 +144,35 @@ def flows_publish(name, action, confirm):
     if action == 'publish':
         return service.publish(name)
     return service.set_enabled(name, int(action == 'enable'))
+
+
+@tool('flows_for_template', READ, obj({'channel': CHANNEL, 'template_name': NAME_FIELD, 'language': NAME_FIELD}, ('channel', 'template_name', 'language')), {
+    'summary': 'What can follow the answer to a template: the flows made for it, the usual one first, and the start of a new one.',
+    'use_when': 'the user wants to send a template and collect the answers, before campaigns_create or flows_turn_on.',
+    'avoid_when': 'the template has no quick reply buttons; it can only be sent.',
+    'returns': '{template: {name, language, status, text, buttons, fields, problem}, can_flow, why_not, flows: [{name, title, state, usual, language, '
+               'same_language, times, results, errors}], new: values for flows_turn_on with one line per button, or null}. A flow serves every language '
+               'of its template that has the same buttons.',
+    'errors': '"Not found" for an unknown channel; "Not permitted" for non-managers.'})
+def flows_for_template(channel, template_name, language):
+    from relay_core.campaign_flows import for_template
+    return for_template(channel, template_name, language)
+
+
+@tool('flows_turn_on', SEND, obj({'values': VALUES, 'name': NAME_FIELD, 'campaign': {**NAME_FIELD, 'description': 'A Draft campaign that takes the flow '
+                                  'at once. Its channel and template are used, so values needs neither.'},
+                                  'remove_unused': {'type': 'boolean', 'description': 'true takes out steps that no button, limit or step leads to any more.'},
+                                  'confirm': CONFIRM}, ('values', 'confirm')), {
+    'summary': 'Save a campaign flow, publish it and turn it on, in one call. It sends nothing by itself: people get it only from a campaign. '
+               'Campaigns that are already running keep the version they started with.',
+    'use_when': 'the user agreed to the flow that flows_try showed. Without name a new flow is made; with name that one is changed.',
+    'avoid_when': 'the user wants to keep a draft only; use flows_save.',
+    'returns': '{saved, on, errors: [{step, part, number?, button?, message}], flow, campaign?}. saved true and on false: the draft is kept, and a '
+               'version in use stays in use. Correct what errors names and call again with name = flow.name.',
+    'errors': '"arguments.confirm must be true"; "Invalid flow fields"; "This flow belongs to the message <template>".'})
+def flows_turn_on(values, confirm, name=None, campaign=None, remove_unused=False):
+    from relay_core import campaign_flows
+    from relay_core.flows import service
+    if campaign:
+        return campaign_flows.turn_on(campaign, values, flow=name, remove_unused=int(remove_unused))
+    return service.turn_on(values, name=name, remove_unused=int(remove_unused))

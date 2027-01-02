@@ -6,7 +6,7 @@ A flow is a list of steps (`nodes`). Each step has an `id` (small letters, digit
 
 ## Kinds
 - `input` asks a question and waits: `text`, `variable` (the name of the answer), `input_type` (`text`, `number`, `email`, `date`, `choice`, `multi_choice`, `content` for a file or photo), `choices` for a choice, `button` for the title of a long list.
-- `template` is only the first step of a flow that starts from a campaign. It waits for a tap on a button of the campaign's template: `variable`, `choices: [{"label": "Yes", "next": "confirmed"}]`.
+- `template` is only the first step of a flow that starts from a campaign. It waits for a tap on a button of the campaign's template: `variable`, `choices: [{"label": "Yes", "next": "confirmed"}]`, one line for every button. `"next": "STOP"` opts the number out. The flow's `template_name` and `language`, beside `nodes`, name that template; a campaign with another template refuses the flow. The other languages of the template can use it when their buttons are the same.
 - `reply` sends `text`. In a campaign flow it can send a `template` instead.
 - `condition` goes to `then` or `otherwise` by `variable`, `operator` (`eq`, `ne`, `contains`, `is_set`, `gt`, `gte`, `lt`, `lte`) and `value`.
 - `wait` waits `seconds`. `handoff` gives the chat to a person. `end` ends the flow; its `text` may be empty.
@@ -26,7 +26,7 @@ All of this is optional, except that every waiting step of a campaign flow needs
 `{{reason}}` inserts an answer. In a campaign flow `{{row.body_1}}` inserts value 1 of the template's text from the person's row.
 
 ## Settings of the flow
-`{"quiet_from": "21:00", "quiet_to": "08:00"}`: no reminder goes out in these hours, it moves to their end. `late_text` answers a person who replies after the end. `"colors": {"Confirmed": "green", "Not confirmed": "orange"}` gives a result its colour in the report: gray, green, orange, red or blue. All are off without a value.
+`{"quiet_from": "21:00", "quiet_to": "08:00"}`: no reminder goes out in these hours, it moves to their end. `late_text` answers a person who replies after the end. `"colors": {"Confirmed": "green", "Not confirmed": "orange"}` gives a result its colour in the report: gray, green, orange, red or blue. All are off without a value. `"attention": {"Not confirmed": true, "Confirmed": false}` says whose answers a person has to look at. Without it that is every orange or red result, and Answered late, Not delivered, Reminder not sent, Stopped and Handed over.
 
 ## The reply window
 Where the channel has one (WhatsApp: 24 hours after the person last wrote), a text reaches only people who wrote inside it. A reminder before the first answer, or a long time after it, must be an approved template. flows_validate names each step where this goes wrong.
@@ -35,5 +35,5 @@ Where the channel has one (WhatsApp: 24 hours after the person last wrote), a te
 1. flows_validate, then flows_try with every button, with silence, and with a wrong answer.
 2. flows_save with a request_key. Show the user the steps in plain words.
 3. flows_publish with action publish, then enable, after the user's yes.
-4. For a campaign: campaigns_create with template, rows, `flow` and `buttons` (its `reply_window_hours` only counts replies and follows the flow's own times); then campaigns_validate and campaigns_control as for every campaign. campaigns_read counts the results, campaigns_answers lists the people.
+4. For a campaign: flows_turn_on in place of 2 and 3, then campaigns_create with template, rows and `flow` (its `reply_window_hours` only counts replies and follows the flow's own times); then campaigns_validate and campaigns_control as for every campaign. campaigns_read counts the results, campaigns_attention lists who needs somebody, campaigns_answers everybody.
 5. A campaign keeps the version of the flow it was set up with; a later change does not reach it. Disabling the flow ends its open runs.

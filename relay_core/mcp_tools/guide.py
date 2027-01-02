@@ -102,17 +102,17 @@ GUIDE = """# Relay guide
 **Run a campaign**
 1. `channels_list`: the channel must have bulk_campaigns. `campaigns_create` with a title, an approved template (or a message) and rows of phone numbers and values. It never sends.
 2. `campaigns_validate` for the sendable recipient count, skipped rows and issues. Show this to the user.
-3. `campaigns_control` with action start, `confirm: true` and `expected_recipients` from step 2.
+3. `campaigns_control` with action start, `confirm: true`, and `expected_recipients` and `check` from step 2. Before that, `campaigns_change` gives the draft another title or message and `campaigns_set_rows` other customers; then step 2 again, the earlier yes no longer counts.
 4. `campaigns_read` to follow the counts; pause, resume or cancel with `campaigns_control`.
-5. `campaigns_retry_failed` with `confirm: true` once a completed campaign has failed rows.
+5. `campaigns_send_again` with `confirm: true` and the exact count, for everybody whose message failed or for one person.
 
 **Ask many people and collect the answers** (a message flow campaign, such as a balance confirmation)
-1. `templates_list`: an approved template with the question and a quick reply button per answer, such as Yes and No. Without one, create it first (see Create a template) and wait for the approval.
+1. `templates_list`: an approved template with the question and a quick reply button per answer, such as Yes and No. `flows_for_template` then shows the flows made for it, the usual one first; take that one if it fits and go on with step 5. Without a template, create it first (see Create a template) and wait for the approval.
 2. `flows_guide` with the example that comes closest, such as `balance_confirmation`. Change its texts, buttons, reminders and time limits to what the user wants. Each time counts from the message before: reminders 2 and 5 hours after the start and the end at 24 hours are 2, 3 and 19.
 3. `flows_validate`: its `times` say when each reminder goes out and when it ends; show the user these. Then `flows_try` for each button, for silence and for a wrong answer, with `channel`, the campaign's `template` and a `row`: without the channel the template texts stay empty.
-4. `flows_save`, and after the user's yes `flows_publish` with action publish and then enable.
-5. `campaigns_create` with the template, the rows, `flow` and what each button does in `buttons`; then `campaigns_validate` and `campaigns_control` as in Run a campaign.
-6. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. Silence counts only for people who got the message: "Not delivered" means it was still not delivered at the time limit, "Reminder not sent" that no reminder could be sent; never count these as accepted. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
+4. After the user's yes `flows_turn_on` with the template's name and language in `values`: it saves, publishes and enables. A flow belongs to its template; every button of the template needs a next step.
+5. `campaigns_create` with the template, the rows, and `flow`; the buttons lead where the flow says. Then `campaigns_validate` and `campaigns_control` as in Run a campaign.
+6. `campaigns_attention` for the people who need somebody, with reason, chat and ticket; `campaigns_make_ticket` and `campaigns_done` settle them one by one. `campaigns_read` for the count per result, `campaigns_answers` for each person's answers and reason. Silence counts only for people who got the message: "Not delivered" means it was still not delivered at the time limit, "Reminder not sent" that no reminder could be sent; never count these as accepted. To write to one of them, take the `contact` of that row to `reply_context`; a new number has no name to search for. `campaigns_flow_control` holds the reminders or ends the flow.
 
 **Set up an event, knowledge and a skill from the owner's description**
 1. `events_list`, `knowledge_list` and `skills_list` to find what exists; change an existing record instead of adding a duplicate.
