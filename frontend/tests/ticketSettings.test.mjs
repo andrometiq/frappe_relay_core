@@ -170,3 +170,13 @@ test('legacy amber colours render without rewriting saved settings', () => {
   const pending = { statuses: [{ name: 'Pending', label: 'Pending', colour: 'amber', state: 'Open' }] }
   assert.equal(statusLook(pending, { ticket_status: 'Pending' }).theme, 'gray')
 })
+
+test('group levels of a link open as the values of the list, with the widest one as the group', () => {
+  const read = levels => ticketFiltersFromRoute('#/tickets?business_type=Customer&group_path=' + encodeURIComponent(JSON.stringify(levels)))
+  const two = read([{ field: 'territory', value: 'North' }, { field: 'area', value: 'Erode' }])
+  assert.deepEqual([two.group, two.group_path], ['North', '["North","Erode"]'])
+  const one = read([{ field: 'territory', value: 'North' }])
+  assert.deepEqual([one.group, one.group_path], ['North', undefined])
+  const own = ticketFiltersFromRoute(ticketRoute({ filters: two }))
+  assert.deepEqual([own.group, own.group_path], [two.group, two.group_path], 'The URL of the list opens the same list')
+})

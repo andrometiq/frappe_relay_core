@@ -164,15 +164,14 @@ Who: every Relay role.
 
 | Item | What it does |
 | --- | --- |
-| Sidebar views | All tickets, Open, Assigned to me, Unassigned, Resolved and one Open view per business type. Each view shows its count. On a phone, the button above the list opens the views. |
-| Stat cards | Open, Unassigned, Resolved today and Oldest open. Click a card to show those tickets. |
-| Filter tickets, status | Search the subject, or show only one status. |
+| Tabs | All, Open, Mine, Mentions, Unassigned and Resolved. Each tab shows its count. |
+| Search, business types, status | Search the subject, or show only one business type or status. On a phone, the filter button opens them. |
 | Ticket list | Newest first. Each row shows the contact, the linked record, the assignee, the status and when the ticket last changed. |
 | Dashboard | Open and closed ticket counts, tickets per person and tickets per type. |
 | Ticket settings | Managers add, rename, colour, sort and delete statuses, types and tags. Each status is of type Open or Closed. A status, type or tag that tickets use cannot be deleted. Each type has a description; the AI chooses among the types that have one. One type can be marked for everything else. |
-| Ticket row | Opens the ticket in a dialog. |
+| Ticket row | Opens the ticket beside the list. On a phone it fills the screen; the arrow goes back to the list. |
 
-Ticket dialog:
+Open ticket:
 
 | Item | What it does |
 | --- | --- |
@@ -181,19 +180,19 @@ Ticket dialog:
 | Linked records | The business records linked to that contact. |
 | Created | Who made the ticket, and when. |
 | Assigned to | Managers change the owner. The new owner gets a notification. |
-| To answer, Waiting for customer | A ticket stays under To answer while we still owe something, also when the AI wrote that we will send it. It goes to Waiting for customer when a person answered, or when the AI asked the customer something it needs. |
-| Title, What is needed | The AI that answers the customer reads both. Put internal things into a fact with a lock or a comment. |
+| Reply via WhatsApp (or the channel of the ticket) | Opens the answer dialog. It quotes the newest message of the ticket. When the WhatsApp reply window is closed, you send an approved template. |
+| Summary, Needed | What the ticket is about, and what we still have to do. The AI writes both. |
 | Comments, Add comment | Internal discussion. Pick colleagues in the mention box to notify them. On a ticket without a chat, you can mention any Relay user, and that user can then open the ticket. On a ticket with a chat, only users who can read the chat show. |
-| Write it with AI | The AI writes a draft into the answer box. Nothing goes to the customer until you press Send. Text that you typed before tells the AI what to say; the draft then waits beside it, and you use it, add it below yours or throw it away. "Cancel" stops it. The AI reads only the messages and facts of this ticket. It does not get internal notes or facts that only the team knows, and it cannot look up orders or invoices. When the AI cannot write now, the button is off; point at it to see why. It shows only when AI is on. |
-| Close ticket | Sets the first status of type Closed. |
+| Reply with AI | Opens the Reply with AI dialog of the ticket's chat, with the ticket and its business record as context. The request also shows in the ticket's comments. When the AI cannot reply now, the button is disabled; point at it to see why. It shows only when AI is on. |
+| Resolve, Close ticket | Both set the first status of type Closed. On a phone, use Resolve. Reopen sets the first status of type Open. |
 
 The Tickets page, its counts and the open-ticket counts in the inbox do not show a conversation that the AI still answers. That conversation shows here when the AI hands it to staff or when staff take over its ticket. A staff reply in the chat does not create a ticket. It keeps the AI and the automation silent in that chat for 24 hours.
 
-One ticket is for one problem. When a customer writes about two problems, the AI makes two tickets, and news about a problem goes into its ticket. A message that Relay cannot match shows in every open ticket of that chat until someone answers the customer or says which ticket it belongs to. Use Split to move messages about another problem to a new ticket.
+One ticket is for one problem. When a customer writes about two problems, the AI makes two tickets, and news about a problem goes into its ticket.
 
-While staff hold a chat, the built-in assistant does not read new messages, so it cannot sort them into tickets.
+While staff hold a chat, the built-in assistant does not read new messages, so it cannot sort them into tickets. When the chat has more than one open ticket, a new message then shows in none of them. Use "Open chat" to read it.
 
-You cannot make a ticket from the Tickets page. You make it from a chat (see recipe 5.7).
+Make a ticket with "New Ticket" on this page or from a chat (see recipe 5.8).
 
 Relay also makes a ticket by itself called "Incoming conversation needs triage" when an unknown number writes, if the channel has a Company and a Triage owner in Desk. The triage owner gets it.
 

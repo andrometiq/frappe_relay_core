@@ -69,11 +69,9 @@ test('a narrow note field on a phone still gets a readable list', () => {
 
 test('every note shows its text through the escaped ticket text, and only notes search tickets', async () => {
   const read = path => readFile(new URL('../src/components/' + path, import.meta.url), 'utf8')
-  for (const file of ['messages/MessageThread.vue', 'messages/InternalNotes.vue', 'tickets/TicketEarlier.vue', 'tickets/TicketNeed.vue', 'tickets/TicketDetails.vue']) assert.match(await read(file), /<TicketText /, file)
+  for (const file of ['messages/MessageThread.vue', 'messages/InternalNotes.vue', 'TicketDiscussion.vue']) assert.match(await read(file), /<TicketText /, file)
   assert.doesNotMatch(await read('tickets/TicketText.vue'), /v-html/)
-  const composer = await read('tickets/TicketComposer.vue')
-  assert.equal(composer.match(/:tickets="/g).length, 1)
-  assert.match(composer, /<textarea v-else v-model="text" class="ticket-composer__text"/, 'The reply box stays plain')
+  assert.match(await read('messages/NoteComposer.vue'), /:tickets="searchTickets"/)
   assert.doesNotMatch(await read('messages/MessageComposer.vue'), /useNoteTickets|ticketQuery/)
 })
 
