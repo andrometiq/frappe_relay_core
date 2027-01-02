@@ -20,7 +20,7 @@ def project_batch(event, rows):
             frappe.db.get_value('Relay Message Action', name, 'name', for_update=True)
             action = frappe.get_doc('Relay Message Action', name)
             evidence = row['operation'] == 'email.send' and row['state'] in ('delayed', 'bounced', 'delivered')
-            if action.status == 'Submitted' and not evidence:
+            if action.operation == 'business_prompt' or action.status == 'Submitted' and not evidence:
                 continue
             previous = messaging.object_value(action.result or {}).get('_relay_status_id', 0)
             if not evidence and type(previous) is int and previous >= row['id']:
@@ -39,7 +39,7 @@ def project_batch(event, rows):
                 if (channel.channel!=medium or channel.account!=event.account
                         or received and channel.hub_channel and received!=channel.hub_channel):
                     raise ValueError('Status receipt channel mismatch')
-                if medium=='Email' and action.operation != 'business_prompt':
+                if medium=='Email':
                     if evidence:
                         if not apply_email_evidence(action, row):
                             unresolved = True

@@ -61,10 +61,10 @@ try:
         assert endpoints() == {first: 1, **mails}
         assert whatsapp.prepare('messages.send', {'body': 'Hello'}, person.name, 'Customer', fixture.customer.name)['to'] == first
 
-        # Outbound needs a link; inbound routing asks between the linked businesses.
+        # Outbound needs a link; inbound routing does not guess between the linked businesses.
         fails(lambda: whatsapp.prepare('messages.send', {'body': 'Hello'}, person.name, 'Customer', 'Sim Unlinked Customer'))
         event, _ = incoming(fixture, 'WhatsApp', first, 'Quantity 25 please')
-        assert decisions(event) == {'triage_prompt_pending'}
+        assert decisions(event) == {'triage_several_businesses'}
         old_message = message(fixture.customer, 'Order note quantity 25'); frappe.db.commit()
 
         # A manager's number change disables the old endpoint and verifies the new one.
@@ -73,7 +73,7 @@ try:
         old_event, _ = incoming(fixture, 'WhatsApp', first, 'Old number quantity 25')
         assert decisions(old_event) == {'triage_unverified'}
         new_event, _ = incoming(fixture, 'WhatsApp', second, 'New number quantity 25')
-        assert decisions(new_event) == {'triage_prompt_pending'}
+        assert decisions(new_event) == {'triage_several_businesses'}
         assert frappe.db.get_value('Relay Message', old_message.name, 'relay_contact') == fixture.contact.name
         assert visible(fixture.actor, old_message.name)
 

@@ -19,6 +19,7 @@ class KeywordTests(unittest.TestCase):
         self.fake.db.get_value.return_value = 'CE-1'
         self.fake.utils.now_datetime.return_value = '2026-10-27 10:00:00'
         self.enterContext(patch.object(opt_out, 'frappe', self.fake))
+        self.old = self.enterContext(patch('relay_core.service_window.is_old', return_value=False))
 
     def test_only_an_exact_keyword_in_any_case_counts(self):
         for content, expected in (('STOP', True), (' stop\n', True), ('Unsubscribe', True), ('start', False),
@@ -43,6 +44,18 @@ class KeywordTests(unittest.TestCase):
         self.fake.db.set_value.reset_mock()
         opt_out.on_message(message('Stop sending me offers'))
         self.fake.db.set_value.assert_not_called()
+
+
+    def test_a_stop_that_waited_for_long_counts_unless_the_person_chose_again(self):
+        self.old.return_value = True
+        self.fake.utils.get_datetime.side_effect = lambda value: value
+        stop = message('STOP', sent_at='2026-10-20 10:00:00')
+        for changed, kept in ((None, 1), ('2026-10-19 10:00:00', 1), ('2026-10-21 10:00:00', 0)):
+            with self.subTest(changed=changed):
+                self.fake.db.set_value.reset_mock()
+                self.fake.db.get_value.side_effect = lambda dt, filters, field: changed if field == 'opt_out_changed_at' else 'CE-1'
+                opt_out.on_message(stop)
+                self.assertEqual(self.fake.db.set_value.call_count, kept)
 
 
 class HistoryTests(unittest.TestCase):

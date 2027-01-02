@@ -1,6 +1,5 @@
 """Local callback identity, sender authentication and real projection contention."""
 import hashlib
-import json
 import os
 import sys
 import time
@@ -14,7 +13,7 @@ os.environ['FRAPPE_STREAM_LOGGING'] = '1'
 import frappe
 from channel_site_fixtures import init, user
 from channel_identity_fixtures import scenario, configured, endpoint, incoming, telegram_raw, email_raw
-from relay_core import business_routing_prompt, whatsapp
+from relay_core import whatsapp
 from relay_core.automation import projection
 
 
@@ -33,24 +32,11 @@ def main():
                 raw = telegram_raw(int(address), 901, 'Order quantity 25') if provider == 'Telegram' else email_raw(identifier)
                 frappe.set_user(service)
                 event, _ = incoming(fixture, provider, address, 'Order quantity 25', raw=raw, identifier=identifier)
-                assert event.projection_status == 'Uncategorized'
-                state = frappe.get_doc('Relay Business Routing', {'channel':fixture.channels[provider].name, 'endpoint':address})
-                action = frappe.get_doc('Relay Message Action', state.prompt_action)
-                assert action.owner == 'Administrator' and frappe.session.user == service
-                client.return_value.call_tool.side_effect = [{'deliveries':[]},
-                    {'message_id':902 if provider == 'Telegram' else '<prompt-reply-' + fixture.stamp + '@example.invalid>'}]
-                assert business_routing_prompt.dispatch(action.name)['status'] == 'Submitted'
-                assert frappe.session.user == service
-                choice = next(row for row in json.loads(state.choices) if row['doctype'] == 'Customer')
-                identifier = '903' if provider == 'Telegram' else '<choice-' + fixture.stamp + '@example.invalid>'
-                answer = str(json.loads(state.choices).index(choice) + 1)
-                raw = telegram_raw(int(address),903,answer,reply=902) if provider == 'Telegram' else email_raw(identifier,parent='<prompt-reply-' + fixture.stamp + '@example.invalid>')
-                selected, _ = incoming(fixture, provider, address, answer, raw=raw, identifier=identifier)
-                assert selected.projection_status == 'Projected', selected.routing_decisions
-                projected = frappe.get_doc('Relay Message', {'provider_id':identifier, 'channel':fixture.channels[provider].name})
-                assert projected.content.startswith('Chose: Customer') and 'relay-business:' not in projected.content
+                assert event.projection_status == 'Projected' and frappe.session.user == service
+                projected = frappe.get_doc('Relay Message', {'channel': fixture.channels[provider].name, 'provider_id': identifier})
+                assert not projected.business_name and not client.return_value.call_tool.called
                 frappe.set_user('Administrator')
-                print('PASS',provider,'service-user prompt ownership, dispatch and sender choice')
+                print('PASS', provider, 'a service user stores a message of an unknown business without asking')
 
             # A separate single-Customer identity must obey the same authentication boundary.
             person = frappe.get_doc(dict(doctype='Contact',first_name='Sim Single Contact ' + fixture.stamp,

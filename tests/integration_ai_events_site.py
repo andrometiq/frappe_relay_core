@@ -128,11 +128,10 @@ def main():
                 ambiguous_sender = 'sim-ambiguous-' + fixture.stamp.lower() + '@example.invalid'
                 endpoint(fixture, 'Email', ambiguous_sender)
                 ambiguous_event, ambiguous_provider = receive('ambiguous', sender=ambiguous_sender)
-                ambiguous_ticket = frappe.get_doc('Relay Ticket', {'source_hub_event':ambiguous_event.name})
-                assert not ambiguous_ticket.business_name and not ambiguous_ticket.messages
-                assert ambiguous_event.projection_status == 'Uncategorized'
-                assert frappe.db.count('Relay Message', {'provider_id':ambiguous_provider}) == 0
-                print('PASS verified sender with Customer/Supplier ambiguity stays in company triage')
+                assert ambiguous_event.projection_status == 'Projected'
+                assert not frappe.db.exists('Relay Ticket', {'source_hub_event': ambiguous_event.name})
+                assert frappe.db.get_value('Relay Message', {'provider_id': ambiguous_provider}, 'business_name') is None
+                print('PASS a verified sender with a Customer and a Supplier is stored without a business or ticket')
 
                 # No eligible owner: preserve the source, then recover after restoring one.
                 missing_sender = 'sim-triage-recovery-' + fixture.stamp.lower() + '@example.invalid'

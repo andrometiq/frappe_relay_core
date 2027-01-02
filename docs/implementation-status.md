@@ -4,7 +4,7 @@ The source checked on 2026-10-24 implements WhatsApp v1 and Telegram/email v1.5 
 
 | Area | Current behavior |
 | --- | --- |
-| Identity | Verified channel endpoints can share one Contact linked to Supplier and Customer. Reply context, sender choice and triage resolve business ownership. |
+| Identity | Verified channel endpoints can share one Contact linked to Supplier and Customer. Reply context, the primary record and triage resolve business ownership. |
 | Permissions | Frappe authentication and business-scoped message queries, reads, actions and attachments. Shared identity does not merge business access. |
 | Business lifecycle | Relay history does not block business update, cancel or delete. It does not impose a business record lock. |
 | Delivery | Core actions and Hub outboxes persist requests before I/O. Reconciliation uses provider evidence. Confirmed missing intents can resume; uncertain sends are not blindly repeated. |

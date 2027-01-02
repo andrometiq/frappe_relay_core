@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from frappe import _dict
 from relay_core import business_access as access
-from relay_core.automation.provenance import conversation_key
 
 
 class ActionPermissionTests(unittest.TestCase):
@@ -97,34 +96,6 @@ class ActionPermissionTests(unittest.TestCase):
         with patch.object(access, 'candidates', return_value=[('Customer', 'C1')]):
             self.assertFalse(access.action_permission(self.action), 'A contact linked later needs the record')
 
-class EmailPromptScopeTests(unittest.TestCase):
-    def test_prompt_context_must_match_routing_and_its_original_thread(self):
-        context = {'provider': 'Email', 'message_id': '<root@example.invalid>', 'email_thread_id': '<root@example.invalid>'}
-        key = conversation_key('channel', 'person@example.invalid', context)
-        payload = {'routing': key, 'context': context}
-        row = _dict(payload=json.dumps(payload), conversation_key=key)
-        db = Mock(); db.sql.return_value = [row]
-        with patch.object(access, 'frappe', SimpleNamespace(db=db)):
-            self.assertEqual(list(access.email_prompt_contexts('contact', 'channel', 'person@example.invalid', '<prompt@example.invalid>')), [context])
-            self.assertEqual(db.sql.call_args.args[1], ('contact', 'channel', 'contact', 'channel', 'person@example.invalid', '<prompt@example.invalid>'))
-            self.assertEqual(list(access.email_prompt_contexts('contact', 'other-channel', 'person@example.invalid', '<prompt@example.invalid>')), [])
-            payload['routing'] = 'another-thread'; row.payload = json.dumps(payload)
-            self.assertEqual(list(access.email_prompt_contexts('contact', 'channel', 'person@example.invalid', '<prompt@example.invalid>')), [])
-
-
-class LegacyAdmissionTests(unittest.TestCase):
-    def test_empty_snapshots_recover_but_partial_or_changed_ownership_cannot(self):
-        from relay_core import messaging, ticket_notifications
-        source = _dict(business_doctype='Customer', business_name='C1')
-        with patch.object(messaging, 'action_target', return_value=(source, None, {})), \
-                patch.object(ticket_notifications, 'authorize_action'):
-            for snapshot in (None, [None, None], ['', '']):
-                self.assertIs(messaging.admission_scope(_dict(payload={'business': snapshot}))[0], source)
-            for snapshot in (['Customer', None], [None, 'C1'], ['Supplier', 'S1']):
-                with self.assertRaises(ValueError):
-                    messaging.admission_scope(_dict(payload={'business': snapshot}))
-
-
 class RecipientBusinessTests(unittest.TestCase):
     def test_staff_mail_follows_the_chat_start_rule(self):
         from relay_core import conversation_start, ticket_notifications
@@ -146,7 +117,6 @@ class LegacyEmailAncestryTests(unittest.TestCase):
         self.fake.db.get_value.side_effect = lambda dt, filters, field: next((name for name in self.docs
             if filters['provider_message_key'] == provider_key('channel', 'sender', name)), None)
         self.enterContext(patch.object(access, 'frappe', self.fake))
-        self.enterContext(patch.object(access, 'email_prompt_contexts', return_value=[]))
 
     def add(self, name, refs=(), business='C1'):
         self.docs[name] = _dict(business_doctype='Customer', business_name=business,

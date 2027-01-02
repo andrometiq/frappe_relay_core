@@ -486,15 +486,6 @@ def incoming_reference(contact, channel, endpoint, context, links=None):
     return None
 
 
-def campaign_send(channel, endpoint, reply):
-    """The reply quotes a bulk campaign send to this number. Hub reports provider IDs in
-    windows, so a sent row whose ID has not arrived yet also counts."""
-    return bool(frappe.db.sql('''SELECT 1 FROM `tabRelay Campaign Recipient` r JOIN `tabRelay Campaign` c ON c.name=r.campaign
-        WHERE c.channel=%(channel)s AND r.destination=%(endpoint)s
-        AND (r.provider_id=%(reply)s OR (r.attempted=1 AND IFNULL(r.provider_id, '')='')) LIMIT 1''',
-        dict(channel=channel, endpoint=endpoint, reply=reply)))
-
-
 def email_reference(contact, channel, endpoint, context, links):
     from relay_core.message_updates import provider_key
     from relay_core.automation.provenance import context_of
@@ -541,8 +532,6 @@ def email_reference(contact, channel, endpoint, context, links):
             if result:
                 matches.append(result[0])
                 threads.add(result[1])
-            for prompt in email_prompt_contexts(contact, channel, endpoint, parent):
-                threads.add(prompt.get('email_thread_id') or prompt.get('message_id'))
     except ValueError as exc:
         context['business_rule'] = str(exc)
         return None
@@ -556,25 +545,6 @@ def email_reference(contact, channel, endpoint, context, links):
         context['business_rule'] = 'reply_context'
         return matches[0]
     return None
-
-
-def email_prompt_contexts(contact, channel, endpoint, message_id):
-    """Prompts are journaled actions, scoped to the same verified sender/thread."""
-    from relay_core.automation.provenance import conversation_key
-    rows = frappe.db.sql("""
-        SELECT a.payload, r.conversation_key FROM `tabRelay Message Action` a
-        JOIN `tabRelay Business Routing` r ON r.prompt_action=a.name
-        WHERE a.operation='business_prompt' AND a.status='Submitted'
-          AND a.start_contact=%s AND a.target_channel=%s
-          AND r.relay_contact=%s AND r.channel=%s AND r.endpoint=%s
-          AND JSON_UNQUOTE(JSON_EXTRACT(a.result, '$.message_id'))=%s
-    """, (contact, channel, contact, channel, endpoint, message_id), as_dict=True)
-    for row in rows:
-        payload = json.loads(row.payload)
-        context = payload.get('context') or {}
-        if (context.get('provider') == 'Email' and payload.get('routing') == row.conversation_key
-                and conversation_key(channel, endpoint, context) == row.conversation_key):
-            yield context
 
 
 def linked_business(contact, doctype=None, name=None):

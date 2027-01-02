@@ -98,21 +98,15 @@ try:
         IF(seq MOD 3, CONCAT('wamid.scratch.', seq), ''), 1, 'Read' FROM seq_1_to_20000''', title)
     frappe.db.sql('ANALYZE TABLE scratch_recipient')
     target = '919000000042'
-    send = plan('''SELECT 1 FROM scratch_recipient r JOIN `tabRelay Campaign` c ON c.name=r.campaign
-        WHERE c.channel=%(channel)s AND r.destination=%(endpoint)s
-        AND (r.provider_id=%(reply)s OR (r.attempted=1 AND IFNULL(r.provider_id, '')='')) LIMIT 1''',
-        dict(channel=channel.name, endpoint=target, reply='wamid.scratch.42'))
     link = plan(f'''SELECT r.name, r.campaign FROM scratch_recipient r JOIN `tabRelay Campaign` c ON c.name=r.campaign
         WHERE r.destination=%s AND r.attempted=1 AND r.status IN {bulk_updates.REACHABLE}
         AND c.started_at >= NOW() - INTERVAL c.reply_window_hours HOUR ORDER BY r.creation DESC LIMIT 1''', target)
-    for name, rows in (('campaign_send', send), ('link_reply', link)):
-        recipient = next(row for row in rows if row.table == 'r')
-        print(name, [(row.table, row.type, row.key, row.rows) for row in rows])
-        assert recipient.key == 'destination_provider' and int(recipient.rows) <= 10, (name, rows)
-        assert next(row for row in rows if row.table == 'c').key == 'PRIMARY', (name, rows)
+    recipient = next(row for row in link if row.table == 'r')
+    assert recipient.key == 'destination_provider' and int(recipient.rows) <= 10, link
+    assert next(row for row in link if row.table == 'c').key == 'PRIMARY', link
     print('PASS bulk replies: a reply before the provider ID counts once Hub reports it, quoted replies link, failed and '
-          'unsent rows take none, a cancelled campaign keeps counting Hub updates, one Redis mark per refresh, and both '
-          'reply lookups use destination_provider then the campaign primary key over 20,000 scratch rows')
+          'unsent rows take none, a cancelled campaign keeps counting Hub updates, one Redis mark per refresh, and the '
+          'reply lookup uses destination_provider then the campaign primary key over 20,000 scratch rows')
 finally:
     frappe.db.rollback()
     frappe.db.sql('DROP TEMPORARY TABLE IF EXISTS scratch_recipient')

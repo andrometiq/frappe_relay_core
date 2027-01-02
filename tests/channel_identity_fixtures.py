@@ -46,9 +46,9 @@ def scenario():
 
 
 def configured(fixture):
-    from relay_core import email, enrollment, messaging, conversation_start, business_routing_prompt, telegram_delivery, telegram, channel_statuses, whatsapp
+    from relay_core import email, enrollment, messaging, conversation_start, telegram_delivery, telegram, channel_statuses, whatsapp
     stack = ExitStack()
-    for module in (email, enrollment, messaging, conversation_start, business_routing_prompt, telegram_delivery, telegram, channel_statuses, whatsapp):
+    for module in (email, enrollment, messaging, conversation_start, telegram_delivery, telegram, channel_statuses, whatsapp):
         stack.enter_context(patch.object(module, 'connection_value', return_value=fixture.account))
     return stack
 

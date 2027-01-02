@@ -1,6 +1,5 @@
 """Regression coverage for automation isolation and lossless message display."""
 import json
-from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -10,7 +9,6 @@ from frappe import _dict
 from relay_core.automation import queue, service
 from relay_core.inbox import directory_preview
 from relay_core.relay_core.doctype.relay_message.relay_message import RelayMessage
-import test_business_routing as routing_tests
 
 
 class FollowupTests(unittest.TestCase):
@@ -69,35 +67,3 @@ class FollowupTests(unittest.TestCase):
         decorate_messages([row], {'email':_dict(channel='Email')})
         self.assertEqual(row.content, 'Chose: Supplier')
         self.assertEqual(row.message_data, {'kind':'text','text':'Chose: Supplier'})
-
-
-class HumanChoiceTests(routing_tests.RoutingFixtures, unittest.TestCase):
-    telegram = routing_tests.ChannelRoutingTests.telegram
-    email = routing_tests.ChannelRoutingTests.email
-    def test_numeric_answer_and_legacy_token_store_human_text(self):
-        for context in (self.telegram(), self.email()):
-            for answer in ('2', 'legacy'):
-                self.states.clear(); self.actions.clear()
-                self.resolve(context=context)
-                prompt = next(iter(self.actions.values()))
-                self.assertNotIn('relay-business:', prompt.preview)
-                self.assertIn('2. Supplier', prompt.preview)
-                choice = json.loads(self.state().choices)[1]
-                row = {'id': 'choice', 'text': {'body': choice['id'] if answer == 'legacy' else answer}}
-                self.assertEqual(__import__('relay_core.business_routing', fromlist=['resolve']).resolve(
-                    'contact', 'channel', '15550000001', context, row, _dict(name='choice', creation=self.now)),
-                    (self.links[1], 'sender_choice'))
-                self.assertTrue(row['message_data']['text'].startswith('Chose: Supplier'))
-                self.assertNotIn('relay-business:', row['text']['body'])
-
-    def test_later_numeric_message_is_not_treated_as_another_business_choice(self):
-        from relay_core import business_routing
-        context = self.telegram()
-        self.resolve(context=context)
-        row = {'id':'choice', 'text':{'body':'2'}}
-        business_routing.resolve('contact','channel','15550000001',context,row,_dict(name='choice',creation=self.now))
-        self.now += timedelta(seconds=1)
-        row = {'id':'quantity', 'text':{'body':'2'}}
-        self.assertEqual(business_routing.resolve('contact','channel','15550000001',context,row,
-            _dict(name='quantity',creation=self.now)), (self.links[1], 'conversation'))
-        self.assertEqual(row['text']['body'], '2')
