@@ -21,6 +21,7 @@ def when_hub_configured(method: str, ai: bool = False) -> Callable[[], None]:
 recover_automation = when_hub_configured('relay_core.automation.service.recover')
 recover_projection = when_hub_configured('relay_core.automation.projection.recover')
 recover_ticket_notifications = when_hub_configured('relay_core.ticket_notifications.recover')
+recover_tickets = when_hub_configured('relay_core.ticket_chat.recover')
 recover_flows = when_hub_configured('relay_core.flows.service.recover')
 recover_messages = when_hub_configured('relay_core.messaging.recover')
 recover_learning = when_hub_configured('relay_core.learning.service.recover', ai=True)

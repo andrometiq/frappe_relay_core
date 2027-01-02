@@ -41,8 +41,12 @@ class Site:
         self.roles = ['Relay Communication User']
         self.docs, self.allowed = {}, True
         self.db = types.SimpleNamespace(get_value=self.get_value, savepoint=Mock(), rollback=Mock(), sql=Mock(return_value=[]))
-        self.get_all = Mock(return_value=[])
+        self.get_all = Mock(side_effect=self.incoming)
         self.clear_messages = Mock()
+
+    def incoming(self, doctype, filters=None, **kwargs):
+        """The customer's messages among the asked ones; nothing else is stored."""
+        return [name for name in filters['name'][1] if self.docs.get(name, {}).get('direction') == 'Incoming'] if doctype == 'Relay Message' else []
 
     def throw(self, message, exception=ValueError):
         raise exception(message)
@@ -69,9 +73,9 @@ class Site:
             return types.SimpleNamespace(insert=insert)
         return self.docs[name]
 
-    def message(self, number, *, contact=CONTACT, channel=CHANNEL, creation=None, allowed=True):
+    def message(self, number, *, contact=CONTACT, channel=CHANNEL, creation=None, allowed=True, direction='Incoming'):
         check = Mock() if allowed else Mock(side_effect=PermissionError)
-        self.docs[msg(number)] = Doc(name=msg(number), relay_contact=contact, channel=channel, creation=creation or f'2027-01-02 10:00:{number:02}',
+        self.docs[msg(number)] = Doc(name=msg(number), relay_contact=contact, channel=channel, direction=direction, creation=creation or f'2027-01-02 10:00:{number:02}',
                                      check_permission=check)
         return msg(number)
 
@@ -91,6 +95,7 @@ class Base(unittest.TestCase):
         self.enterContext(patch.object(ticket_problems, 'require_access'))
         self.enterContext(patch('relay_core.permissions.readable_contact'))
         self.enterContext(patch('relay_core.api.frappe', self.site))
+        self.enterContext(patch('relay_core.messaging.request_hash', side_effect=lambda key: key))
         self.reference = self.enterContext(patch('relay_core.business_access.reference', return_value=None))
 
 
@@ -201,6 +206,37 @@ class SplitTests(Base):
         self.assertEqual([row.message for row in doc.messages], self.names[:1])
         doc.save.assert_not_called()
 
+    def test_the_customers_message_stays_when_only_our_answers_would_be_left(self):
+        answer = self.site.message(4, direction='Outgoing')
+        doc = self.site.ticket(self.names[0], answer)
+        self.split(self.names[0])
+        self.assertEqual([row.message for row in doc.messages], [self.names[0], answer])
+        self.assertEqual(self.comment.call_args_list[0].args[1], '1 message also in TKT-00002: LR is missing')
+        self.split(answer, request_key='tap-00002')
+        self.assertEqual([row.message for row in doc.messages], [self.names[0]], 'An answer alone moves')
+
+    def made_by_keys(self, *made):
+        """Splits that are stored, as (name, subject, key)."""
+        def rows(doctype, filters=None, **kwargs):
+            if doctype == 'Relay Ticket':
+                return [Doc(name=name, subject=subject, ticket_status='Open') for name, subject, key in made
+                        if filters.get('request_key', key) == key and filters.get('subject', subject) == subject]
+            return self.site.incoming(doctype, filters) if doctype == 'Relay Message' else self.names[:1]
+        self.site.get_all.side_effect = rows
+
+    def test_a_third_problem_of_the_same_message_gets_its_own_ticket(self):
+        self.site.ticket(self.names[0])
+        self.made_by_keys(('TKT-00002', 'LR is missing', 'tap-00001'))
+        self.assertEqual(self.split(self.names[0], request_key='tap-00001')['name'], 'TKT-00002')
+        self.insert.assert_not_called()
+        self.split(self.names[0], request_key='tap-00002')
+        self.assertEqual(self.insert.call_args.args[0]['request_key'], 'tap-00002')
+        # An older screen sends no key: the title tells two problems apart.
+        self.assertEqual(self.split(self.names[0])['name'], 'TKT-00002')
+        self.insert.reset_mock()
+        ticket_problems.split('TKT-00001', self.names[:1], 'Third problem')
+        self.insert.assert_called_once()
+
     def test_a_message_of_the_chat_that_no_ticket_links_can_move(self):
         doc = self.site.ticket(self.names[0])
         self.split(self.names[1])
@@ -248,10 +284,12 @@ class KeepTests(Base):
         self.enterContext(patch.object(ticket_problems, 'open_statuses', return_value=['Open']))
         self.insert = self.enterContext(patch('relay_core.tickets.insert_once', side_effect=self.insert_once))
         self.comment = self.enterContext(patch.object(ticket_problems, 'comment'))
+        self.can_have = self.enterContext(patch.object(ticket_problems, 'can_have', return_value=True))
         self.again = self.enterContext(patch('relay_core.ticket_chat.may_open_again', return_value=True))
         self.open_again = self.enterContext(patch('relay_core.ticket_chat.open_again', side_effect=lambda doc, message: doc.update(ticket_status='Open')))
         self.enterContext(patch('relay_core.ticket_tags.message_business', return_value=(None, None)))
-        self.names, self.made, self.follower = [self.site.message(number) for number in (1, 2, 3)], {}, None
+        self.names, self.made, self.followers = [self.site.message(number) for number in (1, 2, 3)], {}, []
+        self.site.get_all.side_effect = self.stored
         self.site.db.get_value = self.value
 
     def insert_once(self, values, request_key):
@@ -261,9 +299,15 @@ class KeepTests(Base):
 
     def value(self, doctype, key, field, **kwargs):
         if doctype == 'Relay Ticket':
-            return self.follower
+            return Doc(self.made[key['request_key']]) if key['request_key'] in self.made else None
         found = self.site.get_value(doctype, key, [field] if isinstance(field, str) else field)
         return found[field] if isinstance(field, str) else found
+
+    def stored(self, doctype, filters=None, **kwargs):
+        if doctype != 'Relay Ticket':
+            return self.site.incoming(doctype, filters)
+        self.assertEqual(filters, {'came_from': 'TKT-00001', 'same_problem': 1}, 'A split ticket is about another problem')
+        return self.followers
 
     def keep(self, *messages, **values):
         return ticket_problems.keep(list(messages), **{'subject': 'Order not received', 'need': 'Check the order of 20 boxes',
@@ -311,10 +355,65 @@ class KeepTests(Base):
         made = self.keep(self.names[1], ticket='TKT-00001')
         self.assertEqual((made['result'], made['came_from'], self.insert.call_args.args[0]['came_from']), ('followed', 'TKT-00001', 'TKT-00001'))
         self.assertEqual([call.args[0] for call in self.comment.call_args_list], ['TKT-00001', made['name']])
-        self.follower = made['name']
+        self.assertEqual(self.insert.call_args.args[0]['same_problem'], 1)
+        self.followers = [made['name']]
         self.site.ticket(self.names[1], name=made['name'], ticket_status='Open', ticket_type='Order', tags=[])
         self.assertEqual(self.keep(self.names[2], ticket='TKT-00001', request_key='run-000002')['name'], made['name'])
         self.assertEqual(len(self.made), 1)
+
+    def test_a_repeated_call_never_opens_what_staff_closed_since(self):
+        doc = self.site.ticket(self.names[0], ticket_status='Closed', ticket_type='Order', tags=[])
+        self.keep(self.names[1], ticket='TKT-00001')
+        doc.ticket_status = 'Closed'
+        self.assertEqual(self.keep(self.names[1], ticket='TKT-00001')['ticket_status'], 'Closed')
+        self.open_again.assert_called_once()
+        self.again.return_value = False
+        made = self.keep(self.names[2], ticket='TKT-00001', request_key='run-000002')
+        self.followers = [made['name']]
+        self.site.ticket(self.names[2], name=made['name'], ticket_status='Closed', ticket_type='Order', tags=[])
+        self.comment.reset_mock()
+        self.assertEqual(self.keep(self.names[2], ticket='TKT-00001', request_key='run-000002')['name'], made['name'])
+        self.comment.assert_not_called()
+
+    def test_an_owner_who_cannot_have_it_leaves_the_ticket_without_one_and_staff_are_told(self):
+        self.keep(self.names[0], assigned_to='asha@example.com')
+        self.assertEqual(self.insert.call_args.args[0]['assigned_to'], 'asha@example.com')
+        self.can_have.return_value = False
+        for _ in range(2):
+            self.keep(self.names[0], assigned_to='gone@example.com', request_key='run-000002')
+        self.assertIsNone(self.insert.call_args.args[0]['assigned_to'])
+        self.comment.assert_called_once()
+        self.assertIn('gone@example.com', self.comment.call_args.args[1])
+
+    def test_the_ai_says_whose_turn_it_is(self):
+        self.keep(self.names[0])
+        self.assertEqual(self.insert.call_args.args[0]['waiting_for'], 'us')
+        doc = self.site.ticket(self.names[0], ticket_status='Open', ticket_type='Order', tags=[])
+        self.keep(self.names[1], ticket='TKT-00001', waiting_for='customer')
+        self.assertEqual(doc.waiting_for, 'customer')
+        self.keep(self.names[2], ticket='TKT-00001')
+        self.assertEqual(doc.waiting_for, 'us')
+        self.assertEqual(ticket_problems.set_waiting('TKT-00001', 'customer'), {'name': 'TKT-00001', 'waiting_for': 'customer'})
+        for call in (lambda: ticket_problems.set_waiting('TKT-00001', 'nobody'), lambda: self.keep(self.names[0], waiting_for='')):
+            with self.assertRaises(ValueError):
+                call()
+
+    def test_the_title_follows_a_new_need_when_the_ai_wrote_it(self):
+        doc = self.site.ticket(self.names[0], ticket_status='Open', ticket_type='Order', tags=[], owner='ai@example.com', need='Cancel it')
+        self.keep(self.names[1], ticket='TKT-00001', subject='Keep the order', need='Send it as ordered')
+        self.assertEqual(doc.subject, 'Two problems', 'A person made the ticket')
+        self.site.roles = ['Relay AI Agent']
+        self.keep(self.names[1], ticket='TKT-00001', subject='Other words', need='Send it as ordered')
+        self.assertEqual(doc.subject, 'Two problems', 'The need is the same')
+        self.keep(self.names[1], ticket='TKT-00001', subject='Order changed', need='Send 5 boxes more')
+        self.assertEqual(doc.subject, 'Order changed')
+
+    def test_the_ai_that_answers_gets_no_summary(self):
+        row = Doc(name='TKT-00001', subject='LR copy', ticket_type='Order', ticket_status='Open', need='', facts='Bill 12\nnote: Cheque bounced')
+        self.site.get_all.side_effect = lambda doctype, fields=(), **kw: self.assertNotIn('brief', fields) or [row]
+        self.site.utils = Mock()
+        with patch('relay_core.ticket_chat.chat_tickets', return_value=[row]):
+            self.assertEqual(ticket_problems.for_ai(Doc()), [{'ticket': 'TKT-00001', 'subject': 'LR copy', 'type': 'Order', 'closed': False, 'need': '', 'facts': ['Bill 12']}])
 
     def test_a_ticket_of_another_customer_or_without_write_access_is_refused(self):
         self.site.ticket(self.site.message(9, contact='RELAY-CON-0000000002'), ticket_status='Open')

@@ -300,7 +300,7 @@ def enrich_episode(ticket, message, run=None, *, new=False):
     ticket_type = decision_type(run)
     problem = ticket_problems.own_problem(run, ticket.get('name'))
     if problem:
-        title, brief = problem['subject'] or title, problem['brief'] or problem['need'] or brief
+        title, brief = problem['subject'] or ticket_problems.line(problem['need'], 140) or title, problem['brief'] or problem['need'] or brief
         ticket_type = problem['ticket_type']
         ticket_problems.describe(ticket, problem)
     if new:
@@ -469,26 +469,7 @@ def validate_ticket(doc, check_assignment=True):
         if previous and not takes_ownerless(doc, previous):
             require_access(manage=True)
         if doc.assigned_to:
-            if not frappe.db.get_value('User', doc.assigned_to, 'enabled'):
-                frappe.throw('Choose an enabled agent')
-            actor = frappe.session.user
-            try:
-                frappe.set_user(doc.assigned_to)
-                require_access()
-                if doc.get('company'):
-                    from relay_core.permissions import company_allowed
-                    if not company_allowed(doc.company):
-                        frappe.throw('Ticket company is not accessible', frappe.PermissionError)
-                if doc.get('business_name'):
-                    from relay_core.business_access import allowed_types, record_covered
-                    if doc.business_doctype not in allowed_types() or not record_covered(doc.business_doctype, doc.business_name):
-                        frappe.throw('The agent cannot reach the business record of this ticket', frappe.PermissionError)
-                for row in doc.messages:
-                    message = frappe.get_doc('Relay Message', row.message)
-                    message.check_permission('read')
-                    readable_contact(message.relay_contact)
-            finally:
-                frappe.set_user(actor)
+            check_owner(doc)
 
     if (previous and doc.get('conversation_key') and doc.ticket_status != previous.ticket_status
             and _episode_transition.get() is not doc):
@@ -497,6 +478,30 @@ def validate_ticket(doc, check_assignment=True):
         if int(current.generation or 0) != int(previous.generation or 0):
             frappe.throw('Episode ownership changed; reload the ticket')
         _ownership(doc)
+
+
+def check_owner(doc):
+    """The chosen owner is an enabled Relay user who reaches the business record and the messages of the ticket."""
+    if not frappe.db.get_value('User', doc.assigned_to, 'enabled'):
+        frappe.throw('Choose an enabled agent')
+    actor = frappe.session.user
+    try:
+        frappe.set_user(doc.assigned_to)
+        require_access()
+        if doc.get('company'):
+            from relay_core.permissions import company_allowed
+            if not company_allowed(doc.company):
+                frappe.throw('Ticket company is not accessible', frappe.PermissionError)
+        if doc.get('business_name'):
+            from relay_core.business_access import allowed_types, record_covered
+            if doc.business_doctype not in allowed_types() or not record_covered(doc.business_doctype, doc.business_name):
+                frappe.throw('The agent cannot reach the business record of this ticket', frappe.PermissionError)
+        for row in doc.messages:
+            message = frappe.get_doc('Relay Message', row.message)
+            message.check_permission('read')
+            readable_contact(message.relay_contact)
+    finally:
+        frappe.set_user(actor)
 
 
 def team_assignee(doc):
@@ -1048,6 +1053,8 @@ def permission(doc, user=None, ptype=None):
     user = user or frappe.session.user
     if user == 'Administrator': return True
     if not relay_user(user): return False
+    if ptype in ('create', 'write', 'delete') and user == frappe.session.user and not in_scope(doc):
+        return False
     # Mentioned people read and comment; the assignee also works the ticket.
     if user in named_people(doc) and (user == doc.get('assigned_to') or ptype in (None, 'read', 'select')):
         return True
@@ -1068,6 +1075,16 @@ def permission(doc, user=None, ptype=None):
         return True
     except frappe.DoesNotExistError:
         return False
+
+
+def in_scope(doc):
+    """The AI that answers customers changes only tickets of the chat that its trusted proxy signed, over HTTP as over MCP."""
+    from relay_core.permissions import SCOPED_AGENT
+    if SCOPED_AGENT not in frappe.get_roles():
+        return True
+    from relay_core.mcp_tools import scope
+    signed = scope.current()
+    return bool(signed and doc.messages and signed.is_chat_message(doc.messages[0].message))
 
 
 def query_condition(user=None):
@@ -1152,12 +1169,8 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     if not isinstance(query, str) or len(query) > 80:
         frappe.throw('Invalid ticket search')
     limit = page_size(limit)
-    filters = {}
-    if business_type:
-        from relay_core.business_inbox import check_type
-        check_type(business_type)
-        filters['business_doctype'] = business_type
-    elif frappe.utils.cint(unlinked):
+    filters, groups, scopes = narrowed(query, ticket_type, tags, business_type, assigned_to)
+    if frappe.utils.cint(unlinked) and not business_type:
         filters['business_doctype'] = ['is', 'not set']
     if frappe.utils.cint(resolved_today):
         state = 'Closed'
@@ -1169,18 +1182,7 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         filters['ticket_status'] = ['in', _status_names(state) or ['']]
     if ticket_status:
         filters['ticket_status'] = status_filter(ticket_status)
-    groups = ticket_refs.word_filters(query, ('subject', 'brief'))
     groups += creation_window(created_after, created_before)
-    if isinstance(ticket_type, list) or isinstance(ticket_type, str) and ticket_type.startswith('['):
-        types = ticket_problems.filter_list(ticket_type)
-        chosen = ['ticket_type', 'in', [name for name in types if name] or ['']]
-        groups.append([chosen, 'or', ['ticket_type', 'is', 'not set']] if '' in types else chosen)
-        ticket_type = None
-    for field, value in (('assigned_to', assigned_to), ('ticket_type', ticket_type)):
-        if value is not None:
-            if not isinstance(value, str) or len(value) > 140:
-                frappe.throw('Invalid ticket filter')
-            filters[field] = value if value else ['is', 'not set']
     if exclude_assignees is not None:
         excluded = frappe.parse_json(exclude_assignees) if isinstance(exclude_assignees, str) else exclude_assignees
         if (not isinstance(excluded, list) or not 1 <= len(excluded) <= 8
@@ -1195,11 +1197,10 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         filters['assigned_to'] = ['is', 'set']
     if frappe.utils.cint(mine):
         filters['assigned_to'] = frappe.session.user
-    scopes = [mentioned_tickets()] if frappe.utils.cint(mentioned) else []
+    if frappe.utils.cint(mentioned):
+        scopes.append(mentioned_tickets())
     if contact:
         scopes.append(contact_tickets(contact))
-    if tags:
-        scopes.append(ticket_problems.with_tags(tags))
     if resolved is not None:
         scopes.append(resolved_between(*resolved))
     if group is not None:
@@ -1240,6 +1241,49 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     if total is not None:
         result['total'] = total
     return result
+
+
+def narrowed(query='', ticket_type=None, tags=None, business_type=None, assigned_to=None):
+    """(filters, OR groups, lists of names) of the search and the filters that every tab of the list keeps. An empty list
+    filters nothing."""
+    if not isinstance(query, str) or len(query) > 80:
+        frappe.throw('Invalid ticket search')
+    filters, groups, scopes = {}, ticket_refs.word_filters(query, ('subject', 'brief')), []
+    if business_type:
+        from relay_core.business_inbox import check_type
+        check_type(business_type)
+        filters['business_doctype'] = business_type
+    if isinstance(ticket_type, list) or isinstance(ticket_type, str) and ticket_type.startswith('['):
+        if ticket_problems.json_list(ticket_type, 'Ticket filter'):
+            types = ticket_problems.filter_list(ticket_type)
+            chosen = ['ticket_type', 'in', [name for name in types if name] or ['']]
+            groups.append([chosen, 'or', ['ticket_type', 'is', 'not set']] if '' in types else chosen)
+        ticket_type = None
+    for field, value in (('assigned_to', assigned_to), ('ticket_type', ticket_type)):
+        if value is not None:
+            if not isinstance(value, str) or len(value) > 140:
+                frappe.throw('Invalid ticket filter')
+            filters[field] = value if value else ['is', 'not set']
+    if tags and ticket_problems.json_list(tags, 'Ticket filter'):
+        scopes.append(ticket_problems.with_tags(tags))
+    return filters, groups, scopes
+
+
+@frappe.whitelist(methods=['GET'])
+def tab_counts(query='', ticket_type=None, tags=None, business_type=None, assigned_to=None):
+    """How many open tickets each tab of the list shows with this search and these filters: needs_reply, waiting, mine and
+    unassigned. The last two have their own owner, so they leave out `assigned_to`."""
+    require_access()
+    filters, groups, scopes = narrowed(query, ticket_type, tags, business_type)
+    filters['ticket_status'] = ['in', _status_names('Open') or ['']]
+    if scopes:
+        filters['name'] = ['in', scopes[0] or ['']]
+    owners = {row.name: row.assigned_to or '' for row in frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups),
+                                                                         fields=['name', 'assigned_to'], order_by='', limit_page_length=0)}
+    chats = {name: since for name, since in ticket_chat.open_chats().items() if name in owners and assigned_to in (None, owners[name])}
+    waits = sum(1 for since in chats.values() if since)
+    return {'needs_reply': waits, 'waiting': len(chats) - waits, 'mine': sum(1 for owner in owners.values() if owner == frappe.session.user),
+            'unassigned': sum(1 for owner in owners.values() if not owner)}
 
 
 def longest_waiting(waiting, filters, after, limit):

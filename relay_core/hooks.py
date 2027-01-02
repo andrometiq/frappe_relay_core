@@ -17,7 +17,7 @@ doc_events = {"Relay Message": {"after_insert": ["relay_core.opt_out.on_message"
 scheduler_events = {
     "cron": {
         "* * * * *": [f"relay_core.scheduled_jobs.{job}" for job in (
-            "recover_automation", "recover_projection", "recover_ticket_notifications", "recover_flows",
+            "recover_automation", "recover_projection", "recover_ticket_notifications", "recover_tickets", "recover_flows",
             "recover_messages", "recover_learning", "recover_summaries", "recover_campaigns",
             "recover_translations", "recover_voice_transcripts", "recover_feedback_transcripts",
             "recover_business_events")],

@@ -12,9 +12,9 @@ from unittest.mock import Mock, patch
 from relay_core import ticket_chat, ticket_settings
 
 SCHEMA = """
-CREATE TABLE `tabRelay Ticket` (name, ticket_status, business_name, modified, creation, ai_disabled DEFAULT 0, active_scope_key);
+CREATE TABLE `tabRelay Ticket` (name, ticket_status, business_name, modified, creation, ai_disabled DEFAULT 0, active_scope_key, waiting_for, asked_again);
 CREATE TABLE `tabRelay Ticket Message` (parent, parenttype, idx, message);
-CREATE TABLE `tabRelay Message` (name, relay_contact, channel, direction, message_type, status, provider_id, sent_at, creation, automatic);
+CREATE TABLE `tabRelay Message` (name, relay_contact, channel, direction, message_type, status, provider_id, sent_at, creation, automatic, by_ai);
 CREATE TABLE `tabRelay Campaign Recipient` (provider_id);
 CREATE TABLE `tabRelay Flow Event` (message, input_applied);
 """
@@ -70,9 +70,9 @@ class Site:
     def link(self, ticket, message, idx=2):
         self.data.execute("INSERT INTO `tabRelay Ticket Message` VALUES (?, 'Relay Ticket', ?, ?)", (ticket, idx, message))
 
-    def message(self, chat, direction, at, *, channel='WA', kind='text', status='Delivered', provider_id='', automatic=0):
+    def message(self, chat, direction, at, *, channel='WA', kind='text', status='Delivered', provider_id='', automatic=0, by_ai=0):
         name = f"M-{self.data.execute('SELECT COUNT(*) FROM `tabRelay Message`').fetchone()[0]:04}"
-        self.data.execute('INSERT INTO `tabRelay Message` VALUES (?,?,?,?,?,?,?,?,?,?)', (name, chat, channel, direction, kind, status, provider_id, None, at, automatic))
+        self.data.execute('INSERT INTO `tabRelay Message` VALUES (?,?,?,?,?,?,?,?,?,?,?)', (name, chat, channel, direction, kind, status, provider_id, None, at, automatic, by_ai))
         return name
 
 
@@ -80,7 +80,7 @@ class Site:
 def site():
     fake = Site()
     with patch.object(ticket_chat, 'frappe', fake), patch('relay_core.timeline.frappe', fake), \
-            patch('relay_core.ticket_dashboard.permitted_tickets', return_value="SELECT name FROM `tabRelay Ticket` WHERE name<>'HIDDEN'"), \
+            patch('relay_core.ticket_dashboard.permitted_tickets', return_value="SELECT name FROM `tabRelay Ticket` WHERE name NOT IN ('HIDDEN', 'AI')"), \
             patch('relay_core.tickets._status_names', side_effect=lambda state: {'Open': ['Open', 'Started'], 'Closed': ['Done']}[state]), \
             patch.object(ticket_settings, 'is_closed', side_effect=lambda row: row.ticket_status == 'Done'), \
             patch.object(ticket_settings, 'status_of', side_effect=lambda state: state), \
@@ -108,6 +108,28 @@ class WaitingTests(unittest.TestCase):
             self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 08:00:00'})
             s.message('C1', 'Outgoing', '2027-01-10 08:50:00')
             s.message('C1', 'Incoming', '2027-01-10 09:00:00', kind='reaction')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None})
+
+    def test_what_the_ai_promised_stays_ours_until_a_person_answers(self):
+        with site() as s:
+            s.ticket('T1')
+            s.message('C1', 'Outgoing', '2027-01-10 08:00:30', by_ai=1)
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 08:00:00'}, 'Since the request, not since the answer of the AI')
+            s.data.execute("UPDATE `tabRelay Ticket` SET waiting_for='customer'")
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None}, 'The AI asked something')
+            s.link('T1', s.message('C1', 'Incoming', '2027-01-10 08:10:00'))
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 08:10:00'})
+            s.data.execute("UPDATE `tabRelay Ticket` SET waiting_for='us'")
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00')
+            s.message('C1', 'Outgoing', '2027-01-10 08:40:00', by_ai=1)
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None}, 'A person answered before')
+
+    def test_small_talk_that_the_ai_answered_moves_no_ticket(self):
+        with site() as s:
+            s.ticket('T1')
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00')
+            s.message('C1', 'Incoming', '2027-01-10 09:00:00')
+            s.message('C1', 'Outgoing', '2027-01-10 09:01:00', by_ai=1)
             self.assertEqual(ticket_chat.open_chats(), {'T1': None})
 
     def flow_answer(self, s, at, applied=1):
@@ -169,18 +191,20 @@ def waiting(data):
     rows = lambda query: [Row(row) for row in data.execute(query)]
     links, applied, campaign = {}, {row.message for row in rows('SELECT message FROM `tabRelay Flow Event` WHERE input_applied=1')}, {
         row.provider_id for row in rows('SELECT provider_id FROM `tabRelay Campaign Recipient`')}
-    for row in rows('SELECT parent, message FROM `tabRelay Ticket Message`'):
+    for row in rows("""SELECT l.parent, l.message FROM `tabRelay Ticket Message` l JOIN `tabRelay Ticket` t ON t.name=l.parent
+                       WHERE t.ai_disabled=1 OR t.active_scope_key IS NULL"""):
         links.setdefault(row.message, set()).add(row.parent)
     messages = {row.name: row for row in rows('SELECT * FROM `tabRelay Message`')}
     result = {}
-    for ticket in rows("""SELECT t.name, l.message FROM `tabRelay Ticket` t JOIN `tabRelay Ticket Message` l ON l.parent=t.name AND l.idx=1
-                          WHERE t.ticket_status IN ('Open', 'Started') AND t.name<>'HIDDEN'"""):
+    for ticket in rows("""SELECT t.name, t.waiting_for, l.message FROM `tabRelay Ticket` t JOIN `tabRelay Ticket Message` l ON l.parent=t.name AND l.idx=1
+                          WHERE t.ticket_status IN ('Open', 'Started') AND t.name NOT IN ('HIDDEN', 'AI')"""):
         first = messages[ticket.message]
         chat = [row for row in messages.values() if (row.relay_contact, row.channel) == (first.relay_contact, first.channel)]
         answers = [row for row in chat if row.direction == 'Outgoing' and not row.automatic and row.status != 'Failed'
                    and not (row.provider_id and row.provider_id in campaign)]
         in_chat = max((row.creation for row in answers), default='')
-        to_ticket = max((row.creation for row in answers if ticket.name in links.get(row.name, {ticket.name})), default='')
+        to_ticket = max((row.creation for row in answers if ticket.name in links.get(row.name, {ticket.name})
+                         and (not row.by_ai or ticket.waiting_for == 'customer')), default='')
         result[ticket.name] = min((row.creation for row in chat if row.direction == 'Incoming' and row.creation >= first.creation
             and row.creation > to_ticket and row.message_type not in ticket_chat.NO_ANSWER_TYPES and (ticket.name in links.get(row.name, ())
                 or row.name not in links and row.creation > in_chat and row.name not in applied)), default=None)
@@ -189,22 +213,28 @@ def waiting(data):
 
 class PlainRuleTests(unittest.TestCase):
     def test_the_query_follows_the_rule_in_chats_with_none_one_and_three_open_tickets(self):
-        chance, seen = random.Random(7), {'needed': 0, 'waiting': 0, 'several': 0}
-        for _ in range(250):
+        chance, seen = random.Random(7), {'needed': 0, 'waiting': 0, 'several': 0, 'asked': 0}
+        for _ in range(450):
             with site() as s:
                 at = lambda: f'2027-01-{chance.randint(8, 10):02} {chance.randint(8, 11):02}:{chance.choice("012345")}0:00'
                 for chat, opened in (('C0', 0), ('C1', 1), ('C3', 3)):
                     tickets = [f'{chat}-{index}' for index in range(opened + 1)]
                     for name in tickets:  # The last one is closed.
                         s.ticket(name, chat=chat, at=at(), status='Done' if name == tickets[-1] else chance.choice(['Open', 'Started']))
+                        s.data.execute('UPDATE `tabRelay Ticket` SET waiting_for=? WHERE name=?', (chance.choice([None, 'us', 'customer']), name))
                     for _ in range(chance.randint(0, 14)):
                         name = s.message(chat, chance.choice(['Incoming', 'Outgoing']), at(), channel=chance.choice(['WA', 'WA', 'WA', 'TG']),
                                          kind=chance.choice(['text', 'text', 'text', ticket_chat.NO_ANSWER_TYPES[0]]), provider_id=chance.choice(['', '', 'P1']),
-                                         status=chance.choice(['Delivered', 'Delivered', 'Failed', None]), automatic=chance.choice([0, 0, 0, 1]))
+                                         status=chance.choice(['Delivered', 'Delivered', 'Failed', None]), automatic=chance.choice([0, 0, 0, 1]), by_ai=chance.choice([0, 1]))
                         for ticket in chance.sample(tickets, chance.choice([0, 0, 1, min(2, len(tickets))])):
                             s.link(ticket, name)
                         if chance.random() < .2:
                             s.data.execute('INSERT INTO `tabRelay Flow Event` VALUES (?, ?)', (name, chance.choice([0, 1])))
+                # The AI's own record of a conversation links some messages too, and staff do not see it.
+                s.data.execute("INSERT INTO `tabRelay Ticket` (name, ticket_status, active_scope_key) VALUES ('AI', 'Open', 'key')")
+                for (name,) in s.data.execute('SELECT name FROM `tabRelay Message` WHERE channel<>?', ('TG',)).fetchall():
+                    if chance.random() < .2:
+                        s.link('AI', name, 3)
                 if chance.random() < .5:
                     s.data.execute("INSERT INTO `tabRelay Campaign Recipient` VALUES ('P1')")
                 expected = waiting(s.data)
@@ -215,6 +245,8 @@ class PlainRuleTests(unittest.TestCase):
                 self.assertEqual({name: ticket_chat.open_chats([name])[name] for name in expected}, expected)
                 seen['needed'] += sum(1 for since in expected.values() if since)
                 seen['waiting'] += sum(1 for since in expected.values() if not since)
+                seen['asked'] += sum(1 for name, since in expected.items() if not since and name.startswith('C1') and s.data.execute(
+                    "SELECT 1 FROM `tabRelay Ticket` WHERE name=? AND waiting_for='customer'", (name,)).fetchone())
                 seen['several'] += len({expected[name] for name in ('C3-0', 'C3-1', 'C3-2')}) > 1
         self.assertGreater(min(seen.values()), 30, f'The chats must differ enough to prove something: {seen}')
 
@@ -278,6 +310,10 @@ class SeveralTicketsTests(unittest.TestCase):
                     patch.object(ticket_chat, 'messages', return_value=(rows, False)):
                 result = ticket_chat.read('T1')
             self.assertEqual([row['unmatched'] for row in result['messages']], [False, True, False])
+            s.link('AI', other, 1)
+            self.assertEqual(ticket_chat.linked_anywhere([own, loose, other]), {own, other}, 'The record of the AI takes nothing away')
+            s.link('AI', loose, 1)
+            self.assertEqual((ticket_chat.linked_anywhere([loose]), ticket_chat.of_other_tickets(ticket, 'C1', 'WA')), (set(), [other]))
             self.assertEqual(result['other_tickets'], [{'name': 'T2', 'subject': 'LR', 'ticket_status': 'Open'}])
             self.assertEqual(s.get_list.call_args.kwargs['filters'], {'name': ['in', ['T2']]}, 'The AI record of the chat is no ticket')
 
@@ -323,7 +359,52 @@ class ReopenTests(unittest.TestCase):
     def test_the_agent_that_answers_the_chat_decides_itself(self):
         with site() as s:
             s.ticket('T1', status='Done')
+            s.db.get_value, s.db.set_value = Mock(return_value=None), Mock()
             self.assertIsNone(self.reopen(s, agent=True))
+            s.db.set_value.assert_called_once_with('Relay Ticket', 'T1', 'asked_again', 'M-9', update_modified=False)
+            s.db.get_value.return_value = 'M-9'
+            self.reopen(s, agent=True)
+            s.db.set_value.assert_called_once()
+
+    def settle(self, s, *, answered=False, status='Done'):
+        ticket = Row(name='T1', ticket_status=status)
+        s.get_doc.return_value, s.db.exists, s.db.set_value = ticket, Mock(return_value=answered), Mock()
+        with patch.object(ticket_chat, 'may_open_again', return_value=True), patch.object(ticket_chat, 'open_again') as opened:
+            ticket_chat.settle('T1', Row(name='M-9', relay_contact='C1', channel='WA', creation='2027-01-10 08:59:00'))
+        s.db.set_value.assert_called_once_with('Relay Ticket', 'T1', 'asked_again', None, update_modified=False)
+        return opened.called
+
+    def test_a_silent_ai_leaves_no_ticket_closed(self):
+        with site() as s:
+            s.ticket('T1', status='Done')
+            self.assertTrue(self.settle(s))
+            self.assertFalse(self.settle(s, answered=True), 'A person answered it')
+            self.assertFalse(self.settle(s, status='Open'))
+            s.ticket('T2')
+            self.assertFalse(self.settle(s), 'The open ticket shows the message')
+
+    def test_the_job_waits_a_few_minutes_and_one_bad_ticket_stops_no_other(self):
+        with site() as s:
+            s.utils.add_to_date = lambda date, minutes: date.replace(hour=date.hour - 1, minute=60 + minutes)
+            s.get_all.return_value = [Row(name='T1', asked_again='M-1'), Row(name='T2', asked_again='M-2'), Row(name='T3', asked_again='M-3')]
+            at = {'M-1': datetime(2027, 1, 10, 11, 54), 'M-2': datetime(2027, 1, 10, 11, 56), 'M-3': datetime(2027, 1, 10, 11)}
+            s.db.get_value.side_effect = lambda doctype, name, *args, **kw: Row(name=name, creation=at[name])
+            s.db.commit = Mock()
+            with patch.object(ticket_chat, 'settle', side_effect=[ValueError('no'), None]) as settle:
+                ticket_chat.recover()
+            self.assertEqual([call.args[0] for call in settle.call_args_list], ['T1', 'T3'])
+            s.log_error.assert_called_once()
+
+    def test_the_ai_says_what_it_looked_at(self):
+        with site() as s, patch.object(ticket_chat, 'require_access'), patch('relay_core.tickets.contact_tickets', return_value=['T1', 'T2']):
+            doc = Row(name='M-5', relay_contact='C1', check_permission=Mock())
+            s.get_doc.return_value, s.db.set_value = doc, Mock()
+            s.get_all.return_value = [Row(name='T1', asked_again='M-4'), Row(name='T2', asked_again='M-6')]
+            self.assertEqual(ticket_chat.checked('M-5'), {'message': 'M-5'})
+            s.db.set_value.assert_called_once_with('Relay Ticket', 'T1', 'asked_again', None, update_modified=False)
+            doc.check_permission.side_effect = PermissionError
+            with self.assertRaises(PermissionError):
+                ticket_chat.checked('M-5')
 
     def test_an_answer_that_a_flow_takes_opens_nothing(self):
         with site() as s:

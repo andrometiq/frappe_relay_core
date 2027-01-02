@@ -28,7 +28,10 @@
     "source_provider_message_key",
     "ownership_actor",
     "ownership_at",
-    "came_from"
+    "came_from",
+    "same_problem",
+    "waiting_for",
+    "asked_again"
   ],
   "fields": [
     {
@@ -194,6 +197,35 @@
       "read_only": 1,
       "search_index": 1,
       "no_copy": 1
+    },
+    {
+      "fieldname": "same_problem",
+      "label": "Same problem",
+      "description": "The ticket in Comes from is closed and was about the same problem. Without it this ticket was split from that one.",
+      "fieldtype": "Check",
+      "default": "0",
+      "read_only": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "waiting_for",
+      "label": "Waiting for",
+      "description": "What the AI said about its last answer. customer: it asked something we cannot go on without. Else we still owe something until a person answers.",
+      "fieldtype": "Select",
+      "options": "\nus\ncustomer",
+      "read_only": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "asked_again",
+      "label": "Asked again",
+      "description": "The customer wrote after the closing and the AI has not decided yet. A job opens the ticket again when it stays silent.",
+      "fieldtype": "Link",
+      "options": "Relay Message",
+      "read_only": 1,
+      "hidden": 1,
+      "search_index": 1,
+      "no_copy": 1
     }
   ],
   "autoname": "TKT-.#####",
@@ -238,5 +270,5 @@
       "read": 1
     }
   ],
-  "modified": "2027-01-02 10:00:00.000000"
+  "modified": "2027-01-02 12:00:00.000000"
 }

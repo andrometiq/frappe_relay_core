@@ -315,9 +315,19 @@ gets 403.
   from an internal note) and `tags` as `[{name, label, colour}]`.
 - One ticket is for one problem; a chat may have several open tickets. `POST relay_core.ticket_problems.*`:
   `update_need(name, need, facts)`, `update_tags(name, tags)` (an unknown label becomes a new tag when the user may add tags),
-  `split(name, messages, subject, ticket_type)` moves messages to a new ticket (`came_from` is the old one),
+  `split(name, messages, subject, ticket_type, request_key)` gives messages to a new ticket (`came_from` is the old one). A new
+  `request_key` per tap allows a third problem of the same message; the same key never makes a second ticket. A customer's message
+  stays in the old ticket too when it would otherwise have none,
   `add_messages(name, messages)` links messages of the chat, and `keep(messages, ..., ticket, request_key)` files one problem
-  for an AI: it makes a ticket, adds to the open one, opens the closed one again or makes one that follows it.
+  for an AI: it makes a ticket, adds to the open one, opens the closed one again or makes one that follows it (`same_problem`).
+  `waiting_for` is `us` (default) or `customer`. An owner who cannot have the ticket is left out, and an internal note says so.
+- `reply` (`needed` or `waiting`) of a ticket: an answer of a person settles it. An answer of the AI settles it only when the AI set
+  `waiting_for` to `customer`. `waiting_since` is the first request without such an answer.
+- `GET relay_core.tickets.tab_counts(query, ticket_type, tags, business_type, assigned_to)` returns `needs_reply`, `waiting`, `mine`
+  and `unassigned` of the open tickets under the filters of the list. An empty list is no filter.
+- When a customer writes to a closed ticket of a chat that an AI answers, the AI decides and calls `tickets_checked`. A server job
+  opens the ticket again after 5 minutes when the AI did neither that nor a person answered.
+- The login of the AI that answers customers changes tickets only with the signed chat of its proxy, on every route.
 - `GET relay_core.ticket_chat.read` leaves out messages that only another ticket of the chat links, marks each message with
   `unmatched` when several tickets are open and none links it, and lists `other_tickets`. An unmatched message waits for an
   answer in every open ticket of the chat.

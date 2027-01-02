@@ -15,7 +15,7 @@ class TicketTagTests(unittest.TestCase):
         def throw(message, exception=ValueError): raise exception(message)
         self.logs = Mock()
         self.f = types.SimpleNamespace(throw=throw, whitelist=lambda **kw: lambda fn: fn, PermissionError=PermissionError,
-            parse_json=__import__('json').loads, session=types.SimpleNamespace(user='author@example.invalid'),
+            parse_json=__import__('json').loads, session=types.SimpleNamespace(user='author@example.invalid'), get_roles=Mock(return_value=[]),
             db=types.SimpleNamespace(get_value=Mock(return_value=1)), has_permission=Mock(return_value=True),
             publish_realtime=Mock(), utils=types.SimpleNamespace(get_fullname=lambda user: user.split('@')[0].title()))
         self.tickets = types.ModuleType('relay_core.tickets')
@@ -124,6 +124,14 @@ class TicketTagTests(unittest.TestCase):
             ticket.check_permission.side_effect = PermissionError
             with self.assertRaises(PermissionError):
                 self.module.insert_comment('TKT-00001', 'Please check @Local agent', ['agent@example.invalid'])
+
+    def test_the_ai_that_answers_customers_needs_the_write_check_for_a_note(self):
+        ticket = self.ticket(); ticket.check_permission = Mock()
+        self.f.get_doc = Mock(side_effect=lambda value, *args, **kwargs: Mock() if isinstance(value, dict) else ticket)
+        self.f.get_roles.return_value = ['Relay Scoped Agent']
+        with patch.dict(sys.modules, {'relay_core.realtime': types.SimpleNamespace(changed=Mock())}):
+            self.module.insert_comment('TKT-00001', 'Done', [])
+        ticket.check_permission.assert_called_once_with('write')
 
     def test_a_mention_on_a_ticket_without_a_chat_lets_the_person_read_it(self):
         ticket = self.ticket(); ticket.check_permission = Mock(); ticket.save = Mock()

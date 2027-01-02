@@ -116,7 +116,8 @@ def add_comment(name, body, mentions=None, request_key=None):
 
 def insert_comment(name, body, users):
     """Every reader comments; mentioning colleagues needs write, so mentioned people cannot mention others."""
-    doc = locked_ticket(name, 'write' if users else 'read')
+    # An AI that answers customers comments only in the chat it was called for, which the write check knows.
+    doc = locked_ticket(name, 'write' if users or 'Relay Scoped Agent' in frappe.get_roles() else 'read')
     watching = watch(doc, users)
     if any(not can_follow(doc, user) for user in users):
         frappe.throw('A mentioned colleague cannot access this conversation', frappe.PermissionError)
