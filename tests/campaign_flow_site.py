@@ -72,7 +72,8 @@ class Hub:
                 item = self.direct.setdefault(args['request_key'], dict(args, id='wamid.direct.' + args['request_key'][:24]))
                 return {'messages': [{'id': item['id']}]}
             if tool == 'whatsapp.deliveries':
-                return {'deliveries': []}
+                item = self.direct.get(args['request_key'])
+                return {'deliveries': [{'key': args['request_key'], 'state': 'submitted', 'result': {'messages': [{'id': item['id']}]}}] if item else []}
         raise AssertionError(tool)
 
     def texts(self, number):
@@ -107,7 +108,7 @@ def settle():
         jobs, JOBS[:] = JOBS[:], []
         for method, kwargs in jobs:
             if method.startswith(OWN):
-                frappe.get_attr(method)(**{key: value for key, value in kwargs.items() if key != 'job_id'})
+                frappe.get_attr(method)(**{key: value for key, value in kwargs.items() if key not in ('job_id', 'at_front')})
         frappe.db.commit()
     raise AssertionError('The jobs do not end')
 
@@ -197,11 +198,11 @@ def fixtures():
 
 
 SERIAL = iter(range(1, 10 ** 6))
-BASE = '9197' + str(secrets.randbelow(900) + 100)
+BASE = '91' + str(secrets.randbelow(900000) + 100000)
 
 
 def numbers(count):
-    return [BASE + str(next(SERIAL)).zfill(5) for _ in range(count)]
+    return [BASE + str(next(SERIAL)).zfill(4) for _ in range(count)]
 
 
 def flow(channel, nodes, settings=None, title='Flow'):
