@@ -92,13 +92,15 @@ Before sending, say for each button what happens, or **No more campaigns to this
 - Resuming the campaign also resumes its flow, unless somebody paused the flow itself.
 - While the channel is off, the runs wait, for 3 days at most. When it is on again, they wait 10 more minutes, so that answers held by Hub come first.
 - When Hub cannot be reached, every reminder is tried again with the same key. A reminder that fails for another reason is tried 8 times in about 2 hours, without holding the others; then its run ends as **Stopped** with the reason.
-- Waiting times do not depend on the time zone of the database server.
+- Every stored time of a campaign, its people and its runs is the site's clock, whatever time zone the database server or the browser has. Code never writes `NOW()` there.
 
 `relay_core/campaign_attention.py` lists the people who need somebody, by reason, with the chat and the ticket of this answer. **Done** keeps who settled it and when, and takes the person off the list. A newer answer or result brings the person back.
 
 `relay_core/campaign_again.py` sends the message again to one person, or to everybody whose message failed. A person who got the message or answered never gets it again. A message that was sent but not delivered can still arrive, so it goes again to one person at a time and only with `sure=1`.
 
-The page of a sent campaign shows first who needs somebody, then the count for each result and the list of people, with filters and an Excel file. `Waiting`, `Not delivered`, `Reminder not sent`, `Stopped`, `Opted out` and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. The page updates with the existing campaign progress event, without polling.
+The page of a sent campaign shows first who needs somebody, then the count for each result and the list of people, with filters and an Excel file. `Waiting`, `Not delivered`, `Reminder not sent`, `Stopped`, `Opted out` and `Not sent` (the sending was stopped before) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. Rows that were left out are in no result and not in this list; **Rows that were not sent** and its Excel file name them with the reason. The page updates with the existing campaign progress event, without polling.
+
+A Draft campaign can become a poll, and a poll a plain message again: **Change** the message and choose **A poll**. The customers stay; the question is set up next.
 
 Silence counts only when the question reached the person:
 

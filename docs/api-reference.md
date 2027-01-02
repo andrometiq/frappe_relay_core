@@ -121,9 +121,9 @@ Message flow campaigns also have these methods. They need a Relay Communication 
 | `relay_core.campaign_flows.choices` (GET) | `name`: the flows this campaign can use, with steps and suggested buttons |
 | `relay_core.campaign_flows.configure` | `name, flow, buttons=None`; only for a Draft campaign. Without `buttons` they lead where the flow says; an empty `flow` only sends |
 | `relay_core.campaign_flows.for_template` (GET) | `channel, template_name, language`: the template, its flows with the usual one first, and the values of a new flow |
-| `relay_core.campaign_flows.turn_on` | `name, values, flow=None, remove_unused=0`: save, publish and turn on the flow, and use it for this Draft campaign |
+| `relay_core.campaign_flows.turn_on` | `name, values, flow=None, remove_unused=0`: save, publish and turn on the flow, and use it for this Draft campaign. Refused: nothing is saved |
 | `relay_core.flows.service.turn_on` | `values, name=None, remove_unused=0`: the same without a campaign; returns `saved`, `on`, `errors`, `flow` |
-| `relay_core.campaign_drafts.change` | `name, title=None, template_name=None, language=None, message=None, reply_window_hours=None`; only for a Draft campaign, also without a flow |
+| `relay_core.campaign_drafts.change` | `name, title=None, template_name=None, language=None, message=None, reply_window_hours=None, poll=None`; only for a Draft campaign, also without a flow. `poll=1` makes it a poll, `poll=0` a message without one |
 | `relay_core.campaign_drafts.set_rows` | `name, rows, mapping=None`: replace the customers of a Draft campaign |
 | `relay_core.campaign_attention.people` (GET) | `name, group=None, after=0`: who needs somebody, by reason |
 | `relay_core.campaign_attention.done` | `name, row, done=1`; `done=0` takes it back |
