@@ -16,21 +16,21 @@ export function campaignDesk({ refuse = null, other = false, rights = true } = {
   const askAgain = () => Object.assign(draft, { template: { ...draft.template, buttons: ['Correct', 'Not correct'] }, flow: { buttons: ['Correct', 'Not correct'], mapping: {}, next: changed }, ready: { state: 'needs_flow', message: '2 buttons have no next step: Correct, Not correct.' } })
   if (other) askAgain()
   const campaigns = [draft, data.sent, data.plain], find = name => campaigns.find(row => row.name === name)
-  const row = item => ({ name: item.name, title: item.title, status: item.status, creation: '2027-01-02 09:00:00', listed_at: '2027-01-02 09:00:00', operation: item.operation, template_name: item.template_name, language: item.language, total_count: item.counts.total,
+  const row = item => ({ name: item.name, title: item.title, status: item.status, listed_at: item.started_at || '2027-01-02 10:30:00', operation: item.operation, template_name: item.template_name, language: item.language, total_count: item.counts.total,
     sent_count: item.counts.sent, replied_count: item.counts.replied, attention_count: item.flow?.attention || 0, flow: item.flow?.flow, started_at: item.started_at, sent_at: item.started_at, scheduled_at: item.scheduled_at,
     now: item.status === 'Draft' ? { state: 'draft', count: 0 } : item.flow?.attention ? { state: 'attention', count: item.flow.attention } : { state: 'replied', count: item.counts.replied } })
   const person = number => data.people.groups.flatMap(group => group.items).find(item => item.sheet_row === Number(number))
   const api = {
     'permissions.capabilities': () => data.capabilities, 'api.capabilities': () => data.capabilities,
-    'campaigns.directory': ({ query }) => ({ items: campaigns.map(row).filter(item => !query || item.title.toLowerCase().includes(query.toLowerCase())), next: null }),
+    'campaigns.directory': ({ query }) => ({ items: campaigns.map(row).filter(item => !query || item.title.toLowerCase().includes(query.toLowerCase())).sort((one, other) => other.listed_at.localeCompare(one.listed_at)), next: null, time_zone: 'Asia/Kolkata' }),
     'bulk_campaigns.read': ({ name }) => { if (!find(name)) throw Error('This campaign is not there any more.'); return find(name) },
     'bulk_campaigns.create': values => { const made = { ...structuredClone(draft), name: values.title, title: values.title, source_file: null, mapping: null, validated: false, error_rows: [], issues: [], counts: { total: 0, skipped: 0 }, ready: { state: 'needs_customers', message: 'Choose the customers.' } }; campaigns.unshift(made); return made },
     'bulk_campaigns.control': ({ name, action, scheduled_at }) => Object.assign(find(name), { start: { status: 'Running', started_at: '2027-01-02 11:00:00' }, schedule: { status: 'Scheduled', scheduled_at }, unschedule: { status: 'Draft', scheduled_at: null }, cancel: { status: 'Cancelled' }, pause: { status: 'Paused' }, resume: { status: 'Running' } }[action]),
-    'campaign_drafts.change': ({ name, template_name, title }) => { if (title) find(name).title = title; if (template_name) askAgain(); return { ...find(name), changed: { flow: template_name ? 'needed' : 'same', customers: 'same', example: null } } },
+    'campaign_drafts.change': ({ name, template_name, title, poll }) => { if (title) find(name).title = title; if (poll) Object.assign(find(name), { flow: null, poll: { buttons, options: [], results: [], waiting: 0, opted_out: 0 }, ready: { state: 'needs_flow', message: 'Set up the poll question and buttons.' } }); else if (template_name) askAgain(); return { ...find(name), changed: { flow: template_name ? 'needed' : 'same', customers: 'same', example: null } } },
     'campaign_flows.for_template': () => ({ flows: [{ name: data.flow.name, title: data.flow.title, state: 'On', usual: true, errors: [], buttons: set.mapping }], new: changed.values, why_not: '' }),
     'campaign_flows.configure': ({ name }) => find(name),
     'campaign_flows.turn_on': ({ name, values }) => {
-      if (refuse) { const errors = refuse; refuse = null; return { saved: true, on: false, errors, flow: { name: 'FLOW-9' } } }
+      if (refuse) { const errors = refuse; refuse = null; return { saved: false, on: false, errors, flow: null } }
       Object.assign(data.flow, { nodes: JSON.stringify(values.nodes), published_nodes: JSON.stringify(values.nodes), state: 'On' })
       Object.assign(find(name), { flow: { ...started.flow, flow: data.flow.name, buttons: values.nodes[0].choices.map(item => item.label), mapping: Object.fromEntries(values.nodes[0].choices.map(item => [item.label, item.next])), next: null }, ready })
       return { saved: true, on: true, errors: [], flow: data.flow, campaign: find(name) }

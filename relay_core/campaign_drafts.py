@@ -81,18 +81,24 @@ def take_usual(doc) -> bool:
 
 
 @frappe.whitelist(methods=['POST'])
-def change(name, title=None, template_name=None, language=None, message=None, reply_window_hours=None):
+def change(name, title=None, template_name=None, language=None, message=None, reply_window_hours=None, poll=None):
     """Another name or message for the same Draft. The answers and the customers stay where they fit; the check runs
-    again and what somebody agreed to before does not count any more."""
+    again and what somebody agreed to before does not count any more. poll=1 makes it a poll, whose question is set up
+    next, and poll=0 a message without one."""
     from relay_core.bulk_campaigns import bulk, fixed_file, lock_campaign, phase, read
     doc = bulk(name, ('Draft',))
     if title is not None:
         title = checked_title(title, own=name)
     hours = checked_hours(reply_window_hours) if reply_window_hours not in (None, '') else None
+    poll = None if poll in (None, '') else bool(frappe.utils.cint(poll))
+    if poll is not None and not (template_name or message):
+        template_name, language = doc.template_name, doc.language
     wanted = bool(template_name or message)
     if template_name and not language:
         frappe.throw('Choose the language of the message')
     operation, new = content(template_name, language, doc.channel, message) if wanted else (None, None)
+    if poll and not campaign_polls.template_buttons(new or {}):
+        frappe.throw('A poll campaign needs a template with a quick reply button')
     lock_campaign(name)  # Hub calls stay outside the lock.
     doc, result = bulk(name, ('Draft',)), {'title': title is not None and title != doc.title, 'template': wanted, 'flow': '', 'customers': '', 'example': None}
     doc.update({key: value for key, value in (('title', title), ('reply_window_hours', hours)) if value is not None})
@@ -105,9 +111,9 @@ def change(name, title=None, template_name=None, language=None, message=None, re
     source = ((old.get('flow') or {}).get('from') or doc.flow_version) if 'flow' in old else None
     doc.update({'operation': operation, 'template_name': None if message else template_name, 'language': None if message else language,
                 'flow': None, 'flow_version': None, 'flow_state': '', 'media_id': None, 'media_uploaded_at': None})
-    if 'flow' in old and campaign_polls.template_buttons(snapshot):
+    if 'flow' in old and not poll and campaign_polls.template_buttons(snapshot):
         snapshot['flow'] = {'from': source} if source else {}
-    if 'poll' in old and campaign_polls.template_buttons(snapshot):
+    if poll or poll is None and 'poll' in old and campaign_polls.template_buttons(snapshot):
         snapshot['poll'] = {}  # Its question names a button of the message.
     doc.arguments = canonical(snapshot)
     had = doc.column_map and frappe.db.exists(RECIPIENT, {'campaign': name})
@@ -119,7 +125,7 @@ def change(name, title=None, template_name=None, language=None, message=None, re
         result['flow'] = same_answers(doc, old) or ('usual' if take_usual(doc) else 'choose')
     elif 'flow' in old:
         result['flow'] = 'removed'
-    elif 'poll' not in old and doc.template_name != old.get('template', {}).get('name') and take_usual(doc):
+    elif 'poll' not in snapshot and ('poll' in old or doc.template_name != old.get('template', {}).get('name')) and take_usual(doc):
         result['flow'] = 'usual'
     if result['customers'] == 'checking':
         recheck(name)

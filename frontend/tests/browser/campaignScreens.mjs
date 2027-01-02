@@ -78,7 +78,13 @@ const checks = {
     const { page, button, see, sent, done } = await open(width, { hash: of(DRAFT), refuse: [{ step: 'answer', part: 'reminder', message: 'Template balance_reminder has a document header, but the campaign template has none of that kind' }] })
     await page.getByRole('button', { name: /Please tell us what is not correct/ }).first().click(); await page.getByLabel('We ask').fill('What is wrong?'); await button('Save').click()
     await see('“Balance reminder” needs a PDF, but this message sends none.'); assert.ok(await button('Send to 8 customers').isDisabled())
-    await button('Save').click(); await sent('campaign_flows.turn_on', 2); await button('Save').waitFor({ state: 'detached' }); await done()
+    await button('Save').click(); const again = await sent('campaign_flows.turn_on', 2); assert.equal(again.flow, 'RELAY-FLOW-0000000001', 'The same flow, no new one'); await button('Save').waitFor({ state: 'detached' }); await done()
+  },
+  async 'a saved draft becomes a poll'(width) {
+    const { button, see, sent, page, done } = await open(width, { hash: of(DRAFT) })
+    await page.getByRole('button', { name: /^Change/ }).first().click(); await choose(page, 'What we send', 'A poll'); await button('Use this message').click()
+    const values = await sent('campaign_drafts.change'); assert.equal(values.poll, 1); assert.ok(values.template_name)
+    await see('A poll: the customer chooses one answer.'); await page.getByLabel('We ask').waitFor(); await see('Set up the poll question and buttons.'); await done()
   },
   async 'a message with other buttons asks what each one does, and it can be tried'(width) {
     const { page, button, sent, see, shot, fits, done } = await open(width, { hash: of(DRAFT), other: true })

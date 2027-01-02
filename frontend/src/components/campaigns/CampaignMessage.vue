@@ -22,9 +22,8 @@ const kind = ref(!now ? 'template' : now.poll ? 'poll' : now.template_name ? 'te
 const channel = ref(now?.channel || ''), text = ref(now?.message?.body || now?.message?.caption || ''), title = ref(''), named = ref(false)
 const picked = ref(now?.template_name ? `${now.template_name}|${now.language}` : props.first || ''), rows = ref([]), loading = ref(false), error = ref('')
 const templated = computed(() => ['template', 'poll'].includes(kind.value))
-// A poll stays a poll and another campaign does not become one: the question belongs to the campaign from its start.
 const kinds = computed(() => messageTypes(['photo', 'video', 'document'].filter(name => channelFeature(capabilities.value, 'WhatsApp', 'media.' + name)))
-  .filter(row => !now || (now.poll ? row.value === 'poll' : row.value !== 'poll')).map(row => ({ ...row, label: { template: 'An approved message', poll: 'A poll', text: 'A text' }[row.value] || `A ${row.label.toLowerCase()}` })))
+  .map(row => ({ ...row, label: { template: 'An approved message', poll: 'A poll', text: 'A text' }[row.value] || `A ${row.label.toLowerCase()}` })))
 const usable = computed(() => rows.value.filter(row => kind.value !== 'poll' || shownTemplate(row).buttons.length))
 const field = computed(() => ({ label: 'The message', options: templateOptions(usable.value), loading: loading.value, placeholder: 'Type to search…', readOnly: many.value && !channel.value, initialOptions: picked.value && !rows.value.length ? [{ value: picked.value, label: templateOptions([{ name: picked.value.split('|')[0], language: picked.value.split('|')[1] }])[0].label }] : [] }))
 const template = computed(() => rows.value.find(row => `${row.name}|${row.language}` === picked.value))
@@ -43,7 +42,7 @@ watch(() => templated.value ? picked.value.split('|')[0] : kinds.value.find(row 
 const open = computed(() => many.value && !channel.value ? 'Choose the number first.' : templated.value && !template.value ? 'Choose a message.' : kind.value === 'text' && !text.value.trim() ? 'Write the text.' : !now && title.value.trim().length < 3 ? 'Give the campaign a name.' : '')
 function save() {
   const [template_name, language] = picked.value.split('|')
-  emit('save', { ...(now ? {} : { title: title.value.trim(), ...(channel.value ? { channel: channel.value } : {}), ...(kind.value === 'poll' ? { poll: 1 } : kind.value === 'template' ? { usual: 1 } : {}) }), ...(templated.value ? { template_name, language } : { message: campaignMessage(kind.value, text.value) }) })
+  emit('save', { ...(now ? {} : { title: title.value.trim(), ...(channel.value ? { channel: channel.value } : {}), ...(kind.value === 'poll' ? { poll: 1 } : kind.value === 'template' ? { usual: 1 } : {}) }), ...(now && templated.value ? { poll: kind.value === 'poll' ? 1 : 0 } : {}), ...(templated.value ? { template_name, language } : { message: campaignMessage(kind.value, text.value) }) })
 }
 </script>
 
