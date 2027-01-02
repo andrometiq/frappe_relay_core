@@ -65,7 +65,7 @@ def plain_title(template: str) -> str:
 def check_buttons(snapshot: dict, nodes, buttons) -> dict:
     """Every quick reply button of the template -> a step of the flow, or STOP to opt the number out."""
     labels = template_buttons(snapshot)
-    if not isinstance(buttons, dict) or set(buttons) != set(labels):
+    if not isinstance(buttons, dict) or set(buttons) != set(labels) or not all(buttons.values()):
         raise ValueError('Choose what each button of the template does: ' + ', '.join(labels))
     steps = {node['id'] for node in nodes[1:]}
     if any(step != STOP and step not in steps for step in buttons.values()):
@@ -146,7 +146,8 @@ def adopt(version, template_name: str, language: str, buttons: dict) -> None:
         nodes = json.loads(frappe.db.get_value(doctype, name, 'nodes'))
         values = {'template_name': template_name, 'language': language}
         if waiting.is_campaign(nodes) and {step for step in buttons.values() if step != STOP} <= {node['id'] for node in nodes[1:]}:
-            nodes[0]['choices'] = [{'label': label, 'next': step} for label, step in buttons.items()]
+            own = [row['label'] for row in nodes[0]['choices'] if row['label'] in buttons]  # Their order stays.
+            nodes[0]['choices'] = [{'label': label, 'next': buttons[label]} for label in dict.fromkeys([*own, *buttons])]
             values['nodes'] = json.dumps(nodes)
         frappe.db.set_value(doctype, name, values, update_modified=False)
 

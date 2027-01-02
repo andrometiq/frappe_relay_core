@@ -3,8 +3,6 @@
   "name": "Relay Campaign",
   "module": "Relay Core",
   "engine": "InnoDB",
-  "autoname": "field:title",
-  "naming_rule": "By fieldname",
   "field_order": [
     "title",
     "channel",
@@ -330,5 +328,5 @@
   ],
   "track_changes": 1,
   "title_field": "title",
-  "modified": "2027-01-02 15:00:00.000000"
+  "modified": "2027-01-02 16:00:00.000000"
 }

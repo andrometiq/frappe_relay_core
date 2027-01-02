@@ -77,7 +77,7 @@ def check_start_template(doc,campaign):
     """A campaign flow names the template it starts from; any other flow names none."""
     if not campaign:
         doc.template_name=doc.language=None
-    elif doc.get('template_name') or doc.get('language'):
+    elif doc.get('template_name'):
         waiting.check_template({'name':doc.get('template_name'),'language':doc.get('language')})
 
 

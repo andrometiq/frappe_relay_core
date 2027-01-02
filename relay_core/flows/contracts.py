@@ -79,7 +79,7 @@ def check_node(node,seen):
         optional_text=(*optional_text,'reply')
     if node['kind'] in optional_text:node.setdefault('text','')
     if not isinstance(node.get('text'),str) or len(node['text'])>2000 or (node['kind'] not in optional_text and not node['text'].strip()):
-        raise ValueError('Step text must contain 1–2000 characters')
+        raise ValueError('The text must contain 1–2000 characters')
     if 'max_visits' in node and (type(node['max_visits']) is not int or not 1<=node['max_visits']<=100):
         raise ValueError('A step can repeat 1–100 times')
     if node['kind']=='input':check_input(node)

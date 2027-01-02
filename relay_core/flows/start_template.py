@@ -102,8 +102,8 @@ def place(message: str, nodes=()) -> dict:
     """An error as {step, part, number, message}: the line of the screen it belongs to."""
     if found := re.match(r'Reminder (\d+) of step ([a-z][a-z0-9_]*)', message):
         return {'step': found[2], 'part': 'reminder', 'number': int(found[1]), 'message': message}
-    if found := re.match(r'Step ([a-z][a-z0-9_]*)\b', message):
-        return {'step': found[1], 'part': 'text' if 'text' in message else '', 'message': message}
+    if found := re.match(r'Step ([a-z][a-z0-9_]*)\b(?:: )?', message):
+        return {'step': found[1], 'part': 'text' if 'text' in message else '', 'message': message[found.end():] if found[0].endswith(': ') else message}
     if found := re.match(r'Template ([a-z0-9_]+)\b', message):
         for node in nodes:
             for number, reminder in enumerate(node.get('reminders') or [], start=1):

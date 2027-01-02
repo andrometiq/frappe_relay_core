@@ -198,7 +198,7 @@ def fixtures():
 
 
 SERIAL = iter(range(1, 10 ** 6))
-BASE = '91' + str(secrets.randbelow(900000) + 100000)
+BASE = '91' + str(secrets.randbelow(30000) + 970000)  # All of these are mobile numbers.
 
 
 def numbers(count):
