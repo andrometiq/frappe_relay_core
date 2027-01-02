@@ -63,7 +63,7 @@ function open(event) {
 .ticket-row__time { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .ticket-row__time.is-late { color:var(--relay-red); font-weight:600; }
 @media (max-width:1100px) { .ticket-row__customer { flex-wrap:wrap; gap:2px 8px; } .ticket-row__customer > span:first-child { max-width:100%; } .ticket-row__customer :deep(.ticket-tags) { max-width:100%; } }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .ticket-row { grid-template-columns:36px minmax(0,1fr) auto; gap:8px 12px; padding:14px 0; }
   .ticket-row > :deep(.relay-avatar) { align-self:start; }
   .ticket-list .ticket-row .ticket-row__main a.ticket-row__link[data-ticket] { min-height:0 !important; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }

@@ -11,19 +11,21 @@ const page = name => ({ name, label: name })
 const names = groups => groups.map(group => [group.name, group.pages.map(item => item.name)])
 
 test('the desktop rail is 56px of icons and every item has a tooltip and a spoken name', () => {
+  assert.match(css, /--relay-rail-w:\s*56px;/)
   assert.match(css, /\.v1-shell\.relay-shell\{grid-template-columns:56px auto minmax\(0,1fr\)/)
-  assert.match(block(rail, '  .v1-shell.relay-shell>.relay-rail'), /width:56px/)
+  assert.match(css, /\.v1-shell\.relay-shell\s*>\s*\.relay-rail\s*\{[^}]*width:\s*(?:56px|var\(--relay-rail-w\))/)
   assert.equal((app.match(/:title="group\.name"/g) || []).length, 2)
   assert.equal((app.match(/:aria-label="group\.name"/g) || []).length, 2)
 })
 
-test('rail groups keep the order Inbox, Tickets, Contacts, Templates, Campaigns, Automation, Reports and Settings at the bottom', () => {
-  const all = ['Messages', 'Tickets', 'Contacts', 'WhatsApp', 'Business events', 'Flows', 'Skills', 'Knowledge', 'Persona', 'Events', 'Settings', 'Teams', 'Activity'].map(page)
+test('rail groups keep the order Inbox, Tickets, Contacts, Channels, Templates, Campaigns, Automation, Reports and Settings at the bottom', () => {
+  const all = ['Messages', 'Tickets', 'Contacts', 'Channels', 'WhatsApp', 'Business events', 'Flows', 'Skills', 'Knowledge', 'Persona', 'Events', 'Settings', 'Teams', 'Activity'].map(page)
   const groups = railGroups(all, [{ name: 'templates' }, { name: 'campaigns' }])
-  assert.deepEqual(names(groups), [['Inbox', ['Messages']], ['Tickets', ['Tickets']], ['Contacts', ['Contacts']], ['Templates', ['WhatsApp']],
+  assert.deepEqual(names(groups), [['Inbox', ['Messages']], ['Tickets', ['Tickets']], ['Contacts', ['Contacts']], ['Channels', ['Channels']], ['Templates', ['WhatsApp']],
     ['Campaigns', ['WhatsApp']], ['Automation', ['Business events', 'Flows', 'Skills', 'Knowledge', 'Persona', 'Events']], ['Reports', ['Activity']], ['Settings', ['Settings', 'Teams']]])
   assert.deepEqual(groups.filter(group => group.bottom).map(group => group.name), ['Settings'])
   assert.equal(groups.find(group => group.name === 'Tickets').icon, 'ticket')
+  assert.equal(groups.find(group => group.name === 'Channels').icon, 'radio')
 })
 
 test('Campaigns needs its WhatsApp section and WhatsApp tabs light the matching rail group', () => {
@@ -65,7 +67,7 @@ test('the shell keeps no dead brand styles, the inbox sidebar is called Inbox an
   assert.match(sidebar, /<PageSidebar [^>]*title="Inbox"/)
   const inbox = readFileSync(new URL('../src/components/messages/InboxDirectory.vue', import.meta.url), 'utf8')
   assert.match(inbox, /<h2>\{\{ listTitle \}\}<\/h2>/, 'The list is headed by the open view, such as All chats')
-  assert.match(block(rail, '  .relay-dialog.profile-dialog'), /width:min\(560px,100%\)/)
+  assert.match(css, /\.relay-dialog\.profile-dialog\s*\{\s*width:\s*min\(560px,\s*100%\)/)
 })
 
 test('desktop pages head themselves: no shell top bar, live updates are a dot on the logo and the bell sits in the rail', () => {

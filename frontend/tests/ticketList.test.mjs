@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { TICKET_TABS, activeTab, filterChips, listValues, narrowing, pickFilters, rowTime, shownTags, startFilters, tabFilters, tagOptions } from '../src/services/ticketList.js'
-import { emptyTicketFilters } from '../src/services/ticketSettings.js'
+import { TICKET_TABS, activeTab, filterChips, groupLevels, listValues, narrowing, pickFilters, rowTime, shownTags, startFilters, tabFilters, tagOptions } from '../src/services/ticketList.js'
+import { emptyTicketFilters, ticketFiltersFromRoute } from '../src/services/ticketSettings.js'
 
 const tab = key => TICKET_TABS.find(row => row.key === key)
 const names = { type: name => name, tag: name => name, person: () => 'Bala', status: name => name, business: name => name }
@@ -70,4 +70,21 @@ test('a row shows two tags, and the drawer offers what the ticket does not have 
   assert.deepEqual(values('URGENT', [], true), ['Urgent'], 'The same name is no new tag')
   assert.deepEqual(values('old stock', [], true), [], 'A tag that is off is not offered, nor made again')
   assert.deepEqual(values('new'), [])
+})
+
+test('a business group narrows every tab, is one chip, and goes when the business type changes', () => {
+  const north = JSON.stringify([{ field: 'territory', value: 'North' }, { field: 'area', value: 'Erode' }])
+  const filters = pickFilters(startFilters(emptyTicketFilters()), { business_type: 'Customer', group_path: north })
+  assert.equal(activeTab(filters).key, 'answer')
+  assert.deepEqual(narrowing(filters), { business_type: 'Customer', group_path: north })
+  const names = { business: name => name }
+  assert.deepEqual(filterChips(filters, names).map(chip => chip.label), ['Customer', 'North › Erode'])
+  assert.equal(pickFilters(filters, filterChips(filters, names)[1].patch).group_path, undefined)
+  assert.equal(pickFilters(filters, { business_type: 'Supplier' }).group_path, undefined)
+  assert.deepEqual(groupLevels('broken'), [])
+})
+
+test('an older link with a group and its plain path keeps the group', () => {
+  const filters = ticketFiltersFromRoute('#/tickets?business_type=Customer&group=North&group_path=%5B%22North%22%2C%22Erode%22%5D')
+  assert.deepEqual([filters.group, filters.group_path], ['North', undefined])
 })

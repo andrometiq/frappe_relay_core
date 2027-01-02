@@ -9,9 +9,12 @@ REPLY_FILTERS = (None, '', 'needed', 'waiting')
 
 
 def last_message_is(direction):
+    chat = frappe.qb.DocType(CHAT)
     message = frappe.qb.DocType('Relay Message')
-    last = frappe.qb.from_(message).select(message.name).where(message.direction == direction)
-    return frappe.qb.DocType(CHAT).last_message.isin(last)
+    return ExistsCriterion(
+        frappe.qb.from_(message).select(1)
+        .where((message.name == chat.last_message) & (message.direction == direction))
+    )
 
 
 def needs_reply():
@@ -26,22 +29,28 @@ def waiting():
     link, message = frappe.qb.DocType('Relay Ticket Message'), frappe.qb.DocType('Relay Message')
     record = ExistsCriterion(open_tickets(ticket.name).where(ticket.business_doctype == chat.business_doctype)
                              .where(ticket.business_name == chat.business_name))
-    contacts = (open_tickets(message.relay_contact)
-                .join(link).on((link.parent == ticket.name) & (link.parenttype == 'Relay Ticket') & (link.idx == 1))
-                .join(message).on(message.name == link.message).where(Coalesce(ticket.business_name, '') == ''))
-    has_ticket = ((chat.business_doctype != CONTACT) & record) | ((chat.business_doctype == CONTACT) & chat.business_name.isin(contacts))
+    contact = ExistsCriterion(
+        open_tickets(ticket.name)
+        .join(link).on((link.parent == ticket.name) & (link.parenttype == 'Relay Ticket') & (link.idx == 1))
+        .join(message).on(message.name == link.message)
+        .where((message.relay_contact == chat.business_name) & (Coalesce(ticket.business_name, '') == ''))
+    )
+    has_ticket = ((chat.business_doctype != CONTACT) & record) | ((chat.business_doctype == CONTACT) & contact)
     return Criterion.all([last_message_is('Outgoing'), has_ticket])
 
 
 def open_tickets(column):
     """`column` of the staff tickets in an Open status that the user may read; AI-owned episodes, which STAFF_TICKETS
     hides, are left out."""
+    from relay_core import tickets
     ticket = frappe.qb.DocType('Relay Ticket')
-    statuses = frappe.get_all('Relay Ticket Status', filters={'state': 'Open'}, pluck='name') or ['']
-    readable = frappe.qb.get_query('Relay Ticket', fields=['name'], ignore_permissions=False, order_by='')
-    return (frappe.qb.from_(ticket).select(column).where(ticket.ticket_status.isin(statuses))
-            .where((ticket.ai_disabled == 1) | (Coalesce(ticket.active_scope_key, '') == ''))
-            .where(ticket.name.isin(readable)))
+    if frappe is tickets.frappe:
+        statuses = tickets._status_names('Open') or ['']
+    else:
+        statuses = frappe.get_all('Relay Ticket Status', filters={'state': 'Open'}, pluck='name', order_by='') or ['']
+    return (frappe.qb.get_query('Relay Ticket', fields=[column], ignore_permissions=False, order_by='')
+            .where(ticket.ticket_status.isin(statuses))
+            .where((ticket.ai_disabled == 1) | (Coalesce(ticket.active_scope_key, '') == '')))
 
 
 def reply_condition(reply):

@@ -54,7 +54,7 @@ li button:focus-visible { outline:2px solid var(--relay-accent); outline-offset:
 .work-list__now { text-align:right; }
 .work-list__now.is-urgent { color:var(--relay-warning-ink); font-weight:600; }
 @media (max-width:1100px) { .work-list { padding-inline:28px; } .work-list__columns, li button { grid-template-columns:minmax(0,1fr) 150px 140px; } }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .work-list { padding:8px 16px 24px; }
   header { gap:4px; margin-bottom:8px; }
   h1 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }

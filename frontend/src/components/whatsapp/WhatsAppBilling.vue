@@ -60,15 +60,15 @@ onMounted(() => run(load))
   <div class="v1-content billing">
     <header class="billing-toolbar">
       <div class="billing-toggle" role="group" aria-label="Billing period">
-        <button v-for="option in [['month', 'Month'], ['year', 'Year']]" :key="option[0]" type="button" :aria-pressed="view === option[0]" @click="view = option[0]">{{ option[1] }}</button>
+        <button v-for="option in [['month', 'Month'], ['year', 'Year']]" :key="option[0]" type="button" class="hit-zone" :aria-pressed="view === option[0]" @click="view = option[0]">{{ option[1] }}</button>
       </div>
       <div class="billing-period" role="group" :aria-label="view === 'month' ? 'Month' : 'Year'">
-        <Button variant="ghost" icon="chevron-left" :aria-label="view === 'month' ? 'Previous month' : 'Previous year'" :disabled="busy || periodIndex >= periods.length - 1" @click="step(1)" />
-        <Dropdown :options="periodMenu"><Button variant="outline" :label="periods[periodIndex]?.label" icon-right="chevron-down" :disabled="busy" /></Dropdown>
-        <Button variant="ghost" icon="chevron-right" :aria-label="view === 'month' ? 'Next month' : 'Next year'" :disabled="busy || periodIndex <= 0" @click="step(-1)" />
+        <Button class="hit-zone" variant="ghost" icon="chevron-left" :aria-label="view === 'month' ? 'Previous month' : 'Previous year'" :disabled="busy || periodIndex >= periods.length - 1" @click="step(1)" />
+        <Dropdown :options="periodMenu"><Button class="hit-zone" variant="outline" :label="periods[periodIndex]?.label" icon-right="chevron-down" :disabled="busy" /></Dropdown>
+        <Button class="hit-zone" variant="ghost" icon="chevron-right" :aria-label="view === 'month' ? 'Next month' : 'Next year'" :disabled="busy || periodIndex <= 0" @click="step(-1)" />
       </div>
       <span v-if="updated" class="billing-updated">Updated {{ updated }}</span>
-      <Button variant="outline" label="Refresh" icon-left="refresh-cw" :loading="busy" :disabled="!account" @click="run(refresh)" />
+      <Button class="billing-refresh hit-zone" variant="outline" label="Refresh" icon-left="refresh-cw" :loading="busy" :disabled="!account" @click="run(refresh)" />
     </header>
     <ErrorMessage :message="error" /><p v-if="notice" role="status" class="workspace-success">{{ notice }}</p>
     <p v-if="!account" class="billing-empty">Set the Hub account in Settings to see WhatsApp billing.</p>
@@ -222,13 +222,14 @@ onMounted(() => run(load))
 .billing-table tfoot :is(th,td) { font-weight:600; color:var(--ink-gray-9); border-bottom:0; background:var(--relay-layer); }
 .billing-table .num { text-align:right; }
 .billing-empty { font-size:13px; color:var(--ink-gray-5); }
-@media (max-width:768px) {
-  .billing-toggle button { height:28px; min-height:28px; font-size:13px; }
-  .billing-toggle button::before { content:""; position:absolute; left:0; right:0; top:calc(50% - 20px); height:40px; }
+@media (max-width:820px) {
+  .billing-toggle button { height:30px; min-height:30px; padding:0 12px; font-size:13px; }
+  .billing-period :deep(.relay-button) { height:36px; min-height:36px; }
+  .billing-refresh.relay-button { height:36px; min-height:36px; }
   .billing-cards { grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
   .billing-stat { padding:11px 12px !important; min-width:0; }
   .billing-stat.is-accent { order:-1; grid-column:1 / -1; }
-  .billing-stat span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .billing-stat span { white-space:normal; line-height:1.25; }
   .billing-stat:not(.is-accent) small { display:none; }
   .billing-number-head { padding:10px 12px; }
   .billing-number .billing-table :is(th,td) { padding:8px 10px; }
@@ -236,15 +237,19 @@ onMounted(() => run(load))
   .billing-number .billing-table th:first-child { width:auto; }
   .billing-wide { display:none; }
   .billing-narrow { display:inline; }
-  .billing-toolbar { display:grid; grid-template-columns:auto minmax(0,1fr); }
-  .billing-period { width:auto; }
+  .billing-toolbar { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:8px; }
+  .billing-period { width:auto; justify-self:end; }
   .billing-updated { margin-left:0; }
-  .billing-toolbar > :last-child { justify-self:end; }
+  .billing-refresh { grid-column:2; justify-self:end; }
   .billing-stat strong { font-size:18px; }
   .billing-stat:not(.is-accent) strong { font-size:16px; }
   .billing-chart { gap:4px; height:120px; }
   .billing-bar small { font-size:10px; }
   .billing-table :is(th,td) { padding:8px 6px; }
   .billing-table :is(thead th,tbody th) { white-space:normal; overflow-wrap:normal; word-break:normal; }
+}
+@media (max-width:440px) {
+  .billing-cards { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .billing-stat:not(.is-accent):nth-child(3) { grid-column:1 / -1; }
 }
 </style>

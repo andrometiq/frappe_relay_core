@@ -132,5 +132,5 @@ label .page-select { width:100%; max-width:none; height:32px; font-weight:400; }
 dl { display:flex; flex-direction:column; gap:8px; width:100%; margin:0; }
 dl > div { display:flex; justify-content:space-between; gap:16px; }
 dd { margin:0; text-align:right; }
-@media (max-width:768px) { label .page-select { height:44px; font-size:16px; } }
+@media (max-width:820px) { label .page-select { height:44px; font-size:16px; } }
 </style>

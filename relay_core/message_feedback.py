@@ -50,7 +50,7 @@ def authors(rows, found) -> dict:
     automatic email, handoff notices, Administrator's and system sends."""
     runs = sorted({origin['run'] for origin in found.values() if origin['run']})
     skills = dict(frappe.get_all('Relay Automation Run', filters={'name': ['in', runs]}, fields=['name', 'skill'],
-                                 as_list=True)) if runs else {}
+                                 as_list=True, order_by='')) if runs else {}
     users = {origin['user'] for origin in found.values() if not origin['automatic'] and origin['user']} - {'Administrator'}
     agents = {user for user in users if AI_AGENT in frappe.get_roles(user)}
     result = {}

@@ -131,6 +131,6 @@ onBeforeUnmount(() => {
 .choice-hint{@apply text-xs text-ink-gray-5}
 .choice-results [role=alert]{@apply text-ink-red-2}
 @keyframes choice-appear{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
-@media(max-width:768px){.choice-results li{min-height:44px;min-width:44px;padding:12px 8px}.choice-chip button{min-height:44px;min-width:44px}}
+@media(max-width:820px){.choice-results li{min-height:44px;min-width:44px;padding:12px 8px}.choice-chip button{position:relative;min-height:24px;min-width:24px}}
 @media(prefers-reduced-motion:reduce){.choice-results{animation:none}}
 </style>

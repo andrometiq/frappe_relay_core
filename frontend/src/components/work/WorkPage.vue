@@ -47,7 +47,7 @@ function escape(event) {
 h1 { font-size:26px; font-weight:600; line-height:34px; letter-spacing:-.01em; overflow-wrap:anywhere; }
 h1:focus { outline:0; }
 .work-page__drawer { position:absolute; inset:0 0 0 auto; z-index:7; width:380px; max-width:calc(100% - 24px); box-shadow:var(--relay-shadow-2); }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .work-page { position:fixed; inset:0; z-index:55; padding-top:env(safe-area-inset-top); }
   .work-page__bar { gap:8px; height:60px; padding:0 16px 0 10px; }
   .work-page__column { gap:18px; padding:4px 16px calc(32px + env(safe-area-inset-bottom)); }

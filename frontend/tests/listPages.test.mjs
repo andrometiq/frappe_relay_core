@@ -64,15 +64,18 @@ test('template statuses fold into sidebar groups with counts per group and categ
   assert.deepEqual(filterTemplates(templates, { group: 'REVIEW', category: 'MARKETING', language: 'ta' }).map(row => row.id), ['2'])
 })
 
-test('settings sections follow the person and the enabled channels', () => {
+test('settings sections follow the person and expose all five channels for configuration', () => {
   const keys = capabilities => settingsSections(capabilities).flatMap(section => section.items.map(item => item.key))
-  const manager = { manage: true, configure: false, enabled_channels: ['WhatsApp', 'Email'] }
-  assert.deepEqual(keys(manager), ['overview', 'whatsapp', 'email', 'access', 'teams', 'business-types', 'replies', 'tickets', 'features', 'hub'])
+  const manager = { manage: true, configure: false, enabled_channels: ['WhatsApp'] }
+  assert.deepEqual(keys(manager), ['overview', 'whatsapp', 'email', 'telegram', 'messenger', 'instagram', 'access', 'teams', 'business-types', 'replies', 'tickets', 'features', 'hub'])
   assert.ok(keys({ ...manager, configure: true }).includes('billing'))
   assert.deepEqual(keys({ manage: false, enabled_channels: ['WhatsApp'] }), ['access'], 'Everyone else sees only Access')
   assert.equal(settingsTab(settingsSections(manager), 'hub'), 'hub')
+  assert.equal(settingsTab(settingsSections(manager), 'messenger'), 'messenger')
+  assert.equal(settingsTab(settingsSections(manager), 'instagram'), 'instagram')
   assert.equal(settingsTab(settingsSections(manager), 'billing'), 'overview', 'A tab the person may not open falls back')
-  assert.deepEqual(['access', 'overview', 'hub', 'teams'].map(settingsRoute), ['#/teams', '#/settings', '#/settings?tab=hub', '#/settings?tab=teams'])
+  assert.deepEqual(['access', 'overview', 'hub', 'teams', 'messenger', 'instagram'].map(settingsRoute),
+    ['#/teams', '#/settings', '#/settings?tab=hub', '#/settings?tab=teams', '#/settings?tab=messenger', '#/settings?tab=instagram'])
 })
 
 test('long names shrink with an ellipsis, Desk links are touch targets and contact endpoints stay linked', () => {
@@ -94,7 +97,7 @@ test('list pages use the shared sidebar and side panel, and tables stack into ca
   assert.match(source('components/AccessWorkspace.vue'), /<SidePanel /)
   assert.match(source('components/whatsapp/TemplateEditor.vue'), /<SidePanel wide /)
   const css = source('pages.css')
-  assert.match(css, /@media\(max-width:768px\)\{[\s\S]*\.page-table thead\{display:none\}/)
+  assert.match(css, /@media\(max-width:820px\)\{[\s\S]*\.page-table thead\{display:none\}/)
   assert.match(css, /\.side-panel\.is-sheet\{position:fixed;inset:0/)
   for (const file of ['components/TicketsWorkspace.vue', 'components/AccessWorkspace.vue', 'components/SiteSettings.vue', 'components/whatsapp/WhatsAppTemplates.vue']) {
     assert.doesNotMatch(source(file), /setInterval|setTimeout\(\s*load/, file + ' does not poll')

@@ -45,7 +45,7 @@ class BusinessTypeAccessTests(unittest.TestCase):
             throw=lambda msg, exc=ValueError: (_ for _ in ()).throw(exc(msg)),
             has_permission=Mock(side_effect=lambda dt, *a, **kw: dt.startswith('Relay ')), get_doc=Mock(),
             get_all=self.get_all, db=SimpleNamespace(escape=lambda value: "'" + value.replace("'", "''") + "'",
-                                                   sql=self.sql, exists=lambda *a: True, get_value=lambda *a: None))
+                                                   sql=self.sql, exists=Mock(return_value=True), get_value=lambda *a, **kw: None))
         self.fake.parse_json = lambda value: json.loads(value) if isinstance(value, str) else value
         self.fake._ = lambda value: value
         self.fake.get_meta = Mock(return_value=_dict(title_field='customer_name', issingle=0, istable=0, module='Selling',
@@ -164,11 +164,13 @@ class BusinessTypeAccessTests(unittest.TestCase):
     def test_manager_opens_customer_context_without_desk_read(self):
         self.fake.session.user = 'manager'
         self.fake._ = lambda value: value
-        self.fake.get_doc.return_value = _dict(name='LOCAL-C1', customer_name='Local test customer')
+        row = _dict(name='LOCAL-C1', customer_name='Local test customer')
+        self.fake.db.get_value = Mock(return_value=row)
         with patch.object(business_inbox, '_linked_contacts', return_value=[_dict(name='customer')]), \
                 patch.object(business_groups, 'configuration', return_value=[]):
             result = business_inbox.context('Customer', 'LOCAL-C1')
         self.assertEqual((result['title'], result['contact_count']), ('Local test customer', 1))
+        self.fake.get_doc.assert_not_called()
         self.fake.has_permission.assert_not_called()
 
     def test_shared_contact_does_not_grant_unassigned_message_history(self):
@@ -381,13 +383,16 @@ class BusinessTypeAccessTests(unittest.TestCase):
     def test_record_selectors_never_reach_document_loading(self):
         selectors = [{'name': 'LOCAL-C1', 'private_field': ['like', 's%']}, ['LOCAL-C1'], 1, None,
                      '', '  ', 'x' * 141, 'LOCAL-C1\n']
+        self.fake.db.exists.reset_mock()
         for value in selectors:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 business_inbox.view_state('Customer', value)
         self.fake.get_doc.assert_not_called()
+        self.fake.db.exists.assert_not_called()
         with patch.object(business_inbox, '_state', return_value={}) as state:
             self.assertEqual(business_inbox.view_state('Customer', 'LOCAL-C1'), {})
-        self.fake.get_doc.assert_called_once_with('Customer', 'LOCAL-C1')
+        self.fake.get_doc.assert_not_called()
+        self.fake.db.exists.assert_called_once_with('Customer', 'LOCAL-C1')
         state.assert_called_once()
 
     def test_removed_or_unconfigured_types_never_make_contacts_unlinked(self):
@@ -436,7 +441,9 @@ class BusinessTypeAccessTests(unittest.TestCase):
         from relay_core import display, conversation_start, relay_chats, inbox_records
         doc = _dict(name='LOCAL-C1', customer_name='Private value')
         self.fake.get_doc.return_value = doc
-        self.fake.db.get_value = lambda dt, name, field: doc.get(field)
+        self.fake.db.get_value = lambda dt, name, field, **kw: (
+            _dict({col: doc.get(col) for col in field}) if isinstance(field, (list, tuple)) else doc.get(field)
+        )
         self.fake.get_list = Mock(return_value=[])
         row = _dict(name='CHAT1', business_doctype='Customer', business_name='LOCAL-C1', title='Old private cache',
                     last_channel='WA', last_message_at='', unread_count=1)

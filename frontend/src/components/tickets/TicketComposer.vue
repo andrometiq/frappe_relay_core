@@ -244,5 +244,5 @@ function keydown(event) {
 .ticket-composer__tools > .relay-button--icon-only { padding:0; margin-left:-6px; }
 .ticket-composer__send { height:36px; margin-left:auto; padding:0 14px; border-radius:8px; font-size:14px; }
 .ticket-composer__send.is-note, .ticket-composer__send.is-note:hover:not(:disabled) { background:var(--relay-note-ink); color:var(--relay-note-on-solid); }
-@media (max-width:768px) { .ticket-composer { gap:8px; padding:10px 12px; } .ticket-composer__send { height:40px; } .ticket-composer .ticket-composer__text { min-height:28px !important; } }
+@media (max-width:820px) { .ticket-composer { gap:8px; padding:10px 12px; } .ticket-composer__send { height:40px; } .ticket-composer .ticket-composer__text { min-height:28px !important; } }
 </style>

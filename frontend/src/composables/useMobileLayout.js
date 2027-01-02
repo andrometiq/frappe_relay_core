@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 
-// Phone layout: pages instead of panes. Matches the max-width:768px rules in style.css and mobile.css.
+// Phone layout: pages instead of panes. Matches the max-width:820px rules in style.css and mobile.css.
 const isMobile = ref(false)
 let started = false
 
@@ -41,7 +41,7 @@ export function useWideScreen(width) {
 export function useMobileLayout() {
   if (!started && typeof window !== 'undefined' && window.matchMedia) {
     started = true
-    const media = window.matchMedia('(max-width: 768px)')
+    const media = window.matchMedia('(max-width: 820px)')
     isMobile.value = media.matches
     media.addEventListener('change', event => { isMobile.value = event.matches })
     followViewport()

@@ -1,5 +1,6 @@
 import { useLoadMore } from '../src/composables/useLoadMore.js'
 import { useDebouncedSearch } from '../src/composables/useDebouncedSearch.js'
+import { useMobileLayout } from '../src/composables/useMobileLayout.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -8,6 +9,7 @@ import { closeRoute, openRoute } from '../src/useViewRoute.js'
 import { browser } from './browserHistory.js'
 import { defaultDashboardRange, emptySettings, emptyTicketFilters, readTicketRoute, statusLook, ticketFilterRoute, ticketRoute } from '../src/services/ticketSettings.js'
 import { businessTypeOptions } from '../src/services/ticketForm.js'
+import { parseCampaignGroupQuery } from '../src/services/campaignAudience.js'
 import { upcomingTicket } from '../src/services/ticketPanel.js'
 import { TICKET_TABS, activeTab, narrowing, pickFilters, startFilters, tabFilters } from '../src/services/ticketList.js'
 
@@ -18,7 +20,7 @@ async function component(t, file, values, bindings) {
   const source = await readFile(new URL('../src/components/' + file, import.meta.url), 'utf8')
   const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import[\s\S]*?from .*\n/gm, '')
   const mounted = [], scope = effectScope()
-  const globals = { useLoadMore, useDebouncedSearch, computed, ref, watch, openRoute, closeRoute, onMounted: callback => mounted.push(callback), onBeforeUnmount() {},
+  const globals = { useLoadMore, useDebouncedSearch, useMobileLayout, computed, nextTick, ref, watch, openRoute, closeRoute, onMounted: callback => mounted.push(callback), onBeforeUnmount() {},
     useRealtimeRefresh() {}, ...values }
   const make = new Function(...Object.keys(globals), `${script}\nreturn { ${bindings.join(', ')} };`)
   const state = scope.run(() => make(...Object.values(globals)))
@@ -214,8 +216,8 @@ test('failed saves remain in the open ticket dialog across list refreshes and cl
 
 // The list and the address of a campaign; the campaign itself is its own page.
 function campaigns(t) {
-  return component(t, 'CampaignsWorkspace.vue', { inject: () => ref({ channels: {} }), nextTick, whatsappSections: () => [], whatsappRoute: name => name, campaignError: error => error.message,
-    listDetail: () => '', listNow: () => ({}), listTime: () => ({}), coreApi: async () => ({ items: [], next: null }) }, ['name', 'open', 'created', 'missing', 'close', 'page', 'error'])
+  return component(t, 'CampaignsWorkspace.vue', { inject: () => ref({ channels: {} }), nextTick, whatsappSections: () => [], whatsappRoute: name => name, parseCampaignGroupQuery, keepZone() {}, campaignError: error => error.message,
+    listDetail: () => '', listNow: () => ({}), listTime: () => ({}), coreApi: async () => ({ items: [], next: null }) }, ['name', 'open', 'created', 'missing', 'close', 'page', 'error', 'group'])
 }
 
 test('a campaign opened from the list adds one entry and Back shows the list', async t => {
@@ -230,6 +232,17 @@ test('a campaign opened from the list adds one entry and Back shows the list', a
   assert.deepEqual(page.entries(), ['#/whatsapp?tab=campaigns', '#/whatsapp?tab=campaigns&campaign=C-NEW'])
   state.close()
   assert.equal(page.location.hash, '#/whatsapp?tab=campaigns')
+})
+
+test('a business group from the inbox starts a new campaign for that group, and the group goes with the campaign', async t => {
+  const page = browser(t, '#/whatsapp?tab=campaigns&business_type=Customer&group_path=%5B%22North%22%2C%22Erode%22%5D&group_fields=%5B%22territory%22%2C%22area%22%5D')
+  const state = await campaigns(t)
+  assert.deepEqual([state.name.value, page.location.hash], ['new', '#/whatsapp?tab=campaigns&campaign=new'])
+  assert.deepEqual(state.group.value, { doctype: 'Customer', groupPath: ['North', 'Erode'], groupFields: ['territory', 'area'] })
+  state.created('C-NEW')
+  assert.equal(state.group.value.doctype, 'Customer')
+  state.close()
+  assert.equal(state.group.value, null)
 })
 
 test('Back stays on a campaign with changes that are not saved, and a missing one falls back to the list', async t => {

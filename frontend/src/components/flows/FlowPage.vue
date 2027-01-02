@@ -140,5 +140,5 @@ const texts = computed(() => ({ ...templateTexts(flow.templates), ...(template.v
 .work-box .work-answers { margin-top:14px; }
 .flow-page__start { margin-top:12px; }
 a.work-action { text-decoration:none; }
-@media (max-width:768px) { .work-box { padding:16px; } .flow-page__long { display:none; } .relay-button :deep(svg) { display:none; } }
+@media (max-width:820px) { .work-box { padding:16px; } .flow-page__long { display:none; } .relay-button :deep(svg) { display:none; } }
 </style>

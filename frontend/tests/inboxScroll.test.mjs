@@ -15,8 +15,8 @@ test('the inbox renders every loaded row as plain DOM with no JS windowing', asy
 
 test('the inbox rows have one fixed height that a scroll never changes', async () => {
   const inbox = await source('../src/components/messages/InboxDirectory.vue')
-  assert.match(inbox, /\.directory-rows \{ --row-height:87px;/)
-  assert.match(inbox, /\.directory-rows \{ --row-height:75px; \}/)
+  assert.match(inbox, /\.directory-rows \{ --row-height:74px;/)
+  assert.match(inbox, /\.directory-rows \{ --row-height:74px; \}/)
   const row = await source('../src/components/messages/InboxRow.vue')
   assert.match(row, /\.directory-row \{ position:relative; height:var\(--row-height\); overflow:hidden; content-visibility:auto; contain-intrinsic-size:auto var\(--row-height\); \}/)
 })
@@ -75,10 +75,11 @@ test('the inbox asks for large pages and loads about two pages ahead', async () 
   assert.match(inbox, /margin: '0px 0px 10000px 0px'/)
 })
 
-test('the chat thread loads older pages ahead, keeps media frames fixed and formats times once', async () => {
+test('the chat thread loads older pages on scroll or short page 1, keeps media frames fixed and formats times once', async () => {
   const thread = await source('../src/components/messages/MessageThread.vue')
   const style = await source('../src/style.css')
-  assert.match(thread, /margin: '8000px 0px'/)
+  assert.match(thread, /margin: '400px 0px'/)
+  assert.match(thread, /userScrolled\.value \|\| props\.rows\.length < 15/)
   assert.match(thread, /const clock = new Intl\.DateTimeFormat/)
   assert.doesNotMatch(thread, /toLocale(Time)?String/)
   assert.doesNotMatch(style, /\.media-visual\.is-shown\{width:fit-content/)

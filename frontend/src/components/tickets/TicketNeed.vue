@@ -37,5 +37,5 @@ li > span { min-width:0; }
 .is-brief p { font-size:15px; line-height:23px; white-space:pre-wrap; }
 .is-brief p.is-cut { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:4; }
 .is-brief button { margin-top:6px; }
-@media (max-width:768px) { .ticket-need { padding:16px; border-radius:12px; } .ticket-need__text { font-size:17px; line-height:25px; } }
+@media (max-width:820px) { .ticket-need { padding:16px; border-radius:12px; } .ticket-need__text { font-size:17px; line-height:25px; } }
 </style>

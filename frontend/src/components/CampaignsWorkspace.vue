@@ -8,6 +8,7 @@ import { useDebouncedSearch } from '../composables/useDebouncedSearch'
 import { useLoadMore } from '../composables/useLoadMore'
 import { useRealtimeRefresh } from '../composables/useRealtimeRefresh'
 import { campaignError } from '../services/campaignErrors.js'
+import { parseCampaignGroupQuery } from '../services/campaignAudience.js'
 import { keepZone, listDetail, listNow, listTime } from '../services/campaignPage.js'
 import { coreApi } from '../services/coreApi'
 import { whatsappRoute, whatsappSections } from '../services/navigation'
@@ -15,7 +16,7 @@ import { closeRoute, openRoute } from '../useViewRoute'
 
 const LIST = '#/whatsapp?tab=campaigns'
 const capabilities = inject('relayCapabilities')
-const rows = ref([]), next = ref(null), query = ref(''), busy = ref(false), error = ref(''), name = ref(''), first = ref(''), trying = ref(false), opened = ref(0), list = ref(null), page = ref(null)
+const rows = ref([]), next = ref(null), query = ref(''), busy = ref(false), error = ref(''), name = ref(''), first = ref(''), group = ref(null), trying = ref(false), opened = ref(0), list = ref(null), page = ref(null)
 const items = computed(() => rows.value.map(row => ({ name: row.name, title: row.title, detail: listDetail(row), time: listTime(row), now: listNow(row) })))
 const ICONS = { templates: 'file-text', forms: 'clipboard-list', billing: 'credit-card' }
 const menu = computed(() => [...whatsappSections(capabilities.value).filter(row => row.name !== 'campaigns'), { name: 'account', label: 'Account' }].map(row => ({ label: row.label, icon: ICONS[row.name] || 'settings', onClick: () => { location.hash = whatsappRoute(row.name) } })))
@@ -34,7 +35,7 @@ const route = (value, view) => `${LIST}&campaign=${encodeURIComponent(value)}${v
 function open(value) { openRoute(route(value), false); name.value = value; opened.value++ }
 function close(back = true) {
   const last = name.value
-  name.value = ''; first.value = ''; trying.value = false
+  name.value = ''; first.value = ''; group.value = null; trying.value = false
   if (back) closeRoute(LIST)
   nextTick(() => list.value?.focusRow(last))
   load()
@@ -46,14 +47,16 @@ function tryIt() { window.history.pushState({ relayList: true }, '', route(name.
 function readRoute() {
   const [path, search] = location.hash.split('?'), values = new URLSearchParams(search || '')
   if (path !== '#/whatsapp' || values.get('tab') !== 'campaigns') return
-  const wanted = values.get('campaign') || ''
+  // The inbox sends a business group here (&business_type=…&group_path=…): a new campaign for it.
+  const target = values.get('campaign') ? null : parseCampaignGroupQuery(location.hash), wanted = target ? 'new' : values.get('campaign') || ''
   // Back with changes that are not saved asks first.
   if (wanted !== name.value && page.value?.isDirty()) { openRoute(route(name.value), false); page.value.close(); return }
   trying.value = values.get('view') === 'try' && wanted === name.value
   if (values.get('view') === 'try' && !trying.value) window.history.replaceState(window.history.state, '', route(wanted))
   if (wanted === name.value) return
   if (!wanted) { close(false); return }
-  first.value = values.get('template') || ''; name.value = wanted; opened.value++
+  if (target) window.history.replaceState(window.history.state, '', route('new'))
+  group.value = target; first.value = values.get('template') || ''; name.value = wanted; opened.value++
 }
 useDebouncedSearch(query, () => load(), () => { ++request })
 onMounted(() => { load(); readRoute(); window.addEventListener('popstate', readRoute) })
@@ -64,7 +67,7 @@ const more = useLoadMore({ loading: busy, hasMore: next, error, load: () => load
 
 <template>
   <div class="campaigns">
-    <CampaignPage v-if="name" :key="opened" ref="page" :name="name === 'new' ? '' : name" :first="first" :trying="trying" @close="close()" @created="created" @missing="missing" @try="tryIt" @tried="closeRoute(route(name))" />
+    <CampaignPage v-if="name" :key="opened" ref="page" :name="name === 'new' ? '' : name" :first="first" :group="group || undefined" :trying="trying" @close="close()" @created="created" @missing="missing" @try="tryIt" @tried="closeRoute(route(name))" />
     <WorkList v-else ref="list" v-model:query="query" title="Bulk campaigns" create="New campaign" :columns="['Campaign', 'Sent', 'Now']" :items="items" :busy="busy" :error="error" empty="No campaigns yet" hint="Send one message to many customers, and see here who needs you." @create="open('new')" @open="row => open(row.name)" @retry="load()">
       <template #menu><Dropdown :options="menu" touch-targets><Button icon="more-horizontal" variant="ghost" class="hit-zone" aria-label="WhatsApp menu" title="More" /></Dropdown></template>
       <div v-if="next" ref="more" class="h-px" aria-hidden="true" />

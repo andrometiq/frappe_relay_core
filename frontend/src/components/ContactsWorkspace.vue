@@ -68,8 +68,7 @@ onBeforeUnmount(() => { window.removeEventListener('popstate', readRoute); windo
 .contacts-page :deep(.contact-import-trigger) { min-height:44px; }
 .contacts-grid.is-browse { grid-template-columns:minmax(0,1fr); }
 .contacts-grid.is-browse :deep(.business-tiles) { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr)); align-content:start; }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .contacts-grid.has-contact > :deep(.business-browser) { display:none; }
-  .contacts-page :deep(:is(button,input,select,a,summary)) { min-height:44px !important; min-width:44px; }
 }
 </style>

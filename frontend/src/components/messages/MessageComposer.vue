@@ -1,6 +1,12 @@
+<script>
+import { defineAsyncComponent } from "vue";
+// Hoisted to module scope so async component definitions are not recreated on every mount.
+const AiReplyDialog = defineAsyncComponent(() => import("./AiReplyDialog.vue"));
+const InlineTemplateDrawer = defineAsyncComponent(() => import("./InlineTemplateDrawer.vue"));
+</script>
 <script setup>
 import { deadlineTime } from "../relativeTime";
-import { inject, computed, watch, ref, onBeforeUnmount, nextTick, defineAsyncComponent } from "vue";
+import { inject, computed, watch, ref, onBeforeUnmount, nextTick } from "vue";
 import { useRealtimeRefresh } from "../../composables/useRealtimeRefresh";
 import { isReceiptsOnly } from "../../services/realtimeRefreshQueue";
 import { coreApi } from "../../services/coreApi";
@@ -20,8 +26,7 @@ import ComposerTabs from "./ComposerTabs.vue";
 const { identity, load: loadIdentity } = useWhatsAppIdentity({ immediate: false });
 import WhatsAppIdentity from "../WhatsAppIdentity.vue";
 import CannedReplies from './CannedReplies.vue';
-const AiReplyDialog = defineAsyncComponent(() => import('./AiReplyDialog.vue'));
-const showReplies = ref(false), aiReplyOpen = ref(false), editing = ref(false), preview = ref("");
+const showReplies = ref(false), aiReplyOpen = ref(false), templateDrawerOpen = ref(false), editing = ref(false), preview = ref("");
 const isMobile = useMobileLayout();
 
 import { compositionScope, telegramLimit } from '../../services/channelComposition';
@@ -59,7 +64,7 @@ const can = feature => channelCan(capabilities.value, sourceContext.value.provid
 // `mode` is "reply" or "note"; the note slot holds the internal note form, so a note never goes to the customer.
 // `offText` marks a switched-off channel: replies show that banner and only notes stay open.
 // `lock` names the open thread's reply target (see replyLock): the reply goes on its channel to its endpoint.
-const props = defineProps({ contactName: String, mode: { type: String, default: "reply" }, offText: String, noteBusy: Boolean, lock: Object });
+const props = defineProps({ contactName: String, mode: { type: String, default: "reply" }, offText: String, noteBusy: Boolean, lock: Object, initialReplyWindow: Object });
 const attachmentInput = ref(null);
 // Chat drafts belong to the conversation/route, even when a different message is quoted.
 const draftScope = computed(() => compositionScope(source.value ? {
@@ -81,6 +86,7 @@ watch(() => sourceContext.value.provider, provider => { if(provider === 'WhatsAp
 const draftInput = ref(null);
 const requestedAttachmentKind = ref("document");
 const attachmentLimit = computed(() => attachmentMaxBytes(capabilities.value, sourceContext.value.provider, kind.value));
+const quoteAuthor = computed(() => source.value?.sender?.name || (source.value?.direction === 'Outgoing' ? 'You' : source.value?.contact_label || props.contactName || 'Contact'));
 function applySavedReply(item) {
   const type=(item.reply_type||'Text').toLowerCase();
   if(!kinds.value.includes(type))return;
@@ -108,17 +114,25 @@ function clearAttachment() { kind.value = 'text'; attachment.value = null; clear
 function clearPreview() { if (preview.value) URL.revokeObjectURL(preview.value); preview.value = ''; }
 watch(attachment, value => { if (!value) clearPreview(); });
 onBeforeUnmount(clearPreview);
+function toggleTemplateDrawer() {
+  if (noting.value) emit('mode', 'reply');
+  templateDrawerOpen.value = !templateDrawerOpen.value;
+}
+function switchMode(value) {
+  templateDrawerOpen.value = false;
+  emit('mode', value);
+}
 function moreAction(action) {
   if (action === 'saved') showReplies.value = true;
-  else if (action === 'template') emit('template');
+  else if (action === 'template') toggleTemplateDrawer();
   else if (action === 'ai') { stopTyping(); aiReplyOpen.value = true; }
-  else if (action === 'note') { stopTyping(); emit('mode', 'note'); }
+  else if (action === 'note') { templateDrawerOpen.value = false; stopTyping(); emit('mode', 'note'); }
   else if (['location', 'contact', 'poll'].includes(action)) { kind.value = action; attachment.value = null; }
   else chooseAttachment(action);
 }
 function insertEmoji(value) { body.value += value; focusDraft(); }
 function closeReplies() { showReplies.value = false; focusDraft(); }
-watch(() => props.mode, value => { if (value === 'reply') focusDraft(); else stopTyping(); });
+watch(() => props.mode, value => { if (value === 'reply') focusDraft(); else { templateDrawerOpen.value = false; stopTyping(); } });
 // Reply on a message puts the cursor in the draft, also when that reply opens this composer.
 watch(() => quoting.value && source.value?.name, name => { if (name) focusDraft(); }, { immediate: true });
 function resizeDraft() {
@@ -149,13 +163,34 @@ async function attachFile(event) {
   }
   focusDraft();
 }
-const emit = defineEmits(["template", "mode", "closed", "ai-sent"]);
+const emit = defineEmits(["template", "template-sent", "mode", "closed", "ai-sent"]);
 const noting = computed(() => props.mode === "note");
 const windowChecking = ref(false), windowReceivedAt = ref(Date.now()), now = ref(Date.now());
 const clockTimer = setInterval(() => { now.value = Date.now(); }, 30000);
 const windowState = ref({ open: true }),
   windowError = ref("");
-let windowGeneration = 0, expiryTimer;
+let windowGeneration = 0, expiryTimer, consumedInitialWindow = null;
+function applyWindowResult(result) {
+  windowReceivedAt.value = Date.now();
+  if (!can("reply_window_hours") || sourceContext.value.group_id) {
+    windowState.value = { open: true, ai_reply: !!result.ai_reply };
+  } else {
+    windowState.value = result;
+    if (result.open && Number.isFinite(result.remaining_seconds)) {
+      expiryTimer = setTimeout(() => { windowState.value = { ...windowState.value, open: false }; }, Math.min(result.remaining_seconds * 1000, 2147483647));
+    }
+  }
+  windowError.value = "";
+  windowChecking.value = false;
+}
+function matchingInitialWindow() {
+  const initial = props.initialReplyWindow;
+  if (!initial || initial === consumedInitialWindow) return null;
+  if (initial._channel && source.value && (initial._channel !== source.value.channel || (initial._endpoint || "") !== (source.value.sender_endpoint || ""))) {
+    return null;
+  }
+  return initial;
+}
 // A live recheck keeps the composer open while it reads; only a new source waits for its window.
 async function checkWindow(live = false) {
   const generation = ++windowGeneration;
@@ -177,10 +212,7 @@ async function checkWindow(live = false) {
       message: source.value.name,
     });
     if (generation === windowGeneration) {
-      windowReceivedAt.value = Date.now();
-      windowState.value = result;
-      if(result.open && Number.isFinite(result.remaining_seconds)) expiryTimer=setTimeout(()=>{windowState.value={...windowState.value,open:false};},Math.min(result.remaining_seconds*1000,2147483647));
-      windowError.value = "";
+      applyWindowResult(result);
     }
   } catch (e) {
     if (generation === windowGeneration) {
@@ -193,6 +225,15 @@ async function checkWindow(live = false) {
 watch(
   () => source.value && [source.value.relay_contact, source.value.channel, source.value.sender_endpoint, sourceContext.value.group_id].join('\n'),
   () => {
+    templateDrawerOpen.value = false;
+    const initial = matchingInitialWindow();
+    if (initial) {
+      consumedInitialWindow = initial;
+      ++windowGeneration;
+      clearTimeout(expiryTimer);
+      applyWindowResult(initial);
+      return;
+    }
     windowState.value = {
       open: !can("reply_window_hours") || !!sourceContext.value.group_id,
     };
@@ -282,17 +323,20 @@ function keydown(event) {
 </script>
 <template>
   <form class="message-composer composer-dock" :class="{ 'is-note': noting }" aria-label="Message composer" @submit.prevent="!noting && canSend && send()">
+    <InlineTemplateDrawer v-if="templateDrawerOpen && can('templates') && !offReason && source"
+      :source="source" :business-doctype="businessType" :business-name="businessName" :disabled="busy"
+      @close="templateDrawerOpen = false" @sent="emit('template-sent', $event)" @fallback="templateDrawerOpen = false; emit('template')" />
     <template v-if="noting">
-      <ComposerTabs mode="note" :template="can('templates')" :disabled="busy || noteBusy" @mode="emit('mode', $event)" @template="emit('template')" />
+      <ComposerTabs mode="note" :template="can('templates')" :template-active="templateDrawerOpen" :disabled="busy || noteBusy" @mode="switchMode" @template="toggleTemplateDrawer" />
       <p class="composer-note-hint"><FeatherIcon name="lock" :size="13" />Only your team sees this note</p>
       <slot name="note" />
     </template>
     <template v-else>
       <ReplyLock v-if="lock" :lock="lock" />
-      <ComposerTabs mode="reply" :template="can('templates') && !offReason" :disabled="busy" @mode="value => value === 'note' && moreAction('note')" @template="emit('template')" />
+      <ComposerTabs mode="reply" :template="can('templates') && !offReason" :template-active="templateDrawerOpen" :disabled="busy" @mode="value => value === 'note' ? moreAction('note') : (templateDrawerOpen = false)" @template="toggleTemplateDrawer" />
       <p v-if="sourceContext.message_thread_id" class="composer-status">Topic {{ sourceContext.message_thread_id }}</p>
       <div v-if="quoting" class="composer-context composer-quote">
-        <span class="composer-quote-body"><strong>{{ source.direction === 'Outgoing' ? 'You' : props.contactName || 'Contact' }}</strong><span>{{ (source.content || 'Message').split('\n')[0].slice(0, 120) }}</span></span>
+        <span class="composer-quote-body"><strong>{{ quoteAuthor }}</strong><span>{{ (source.content || 'Message').split('\n')[0].slice(0, 120) }}</span></span>
         <Button icon="x" variant="ghost" aria-label="Cancel reply" title="Cancel reply" :disabled="busy" @click="clearQuote" />
       </div>
       <p v-if="error" role="alert" class="composer-error">{{ error }}</p>
@@ -332,7 +376,7 @@ function keydown(event) {
         <template v-if="closed">
           <div class="composer-closed-copy" role="status"><strong><FeatherIcon :name="offReason ? 'alert-circle' : 'clock'" :size="16" />{{ offReason || '24-hour reply window closed' }}</strong><p v-if="!offReason">Send an approved template to continue.</p></div>
           <Button v-if="aiReply" label="Reply with AI" icon-left="sparkles" variant="ghost" :disabled="busy" @click="moreAction('ai')" />
-          <Button v-if="can('templates') && !offReason" label="Choose template" icon-left="file-text" variant="solid" :disabled="busy" @click="emit('template')" />
+          <Button v-if="can('templates') && !offReason" label="Choose template" icon-left="file-text" variant="solid" :disabled="busy" @click="toggleTemplateDrawer" />
         </template>
         <template v-else>
           <textarea v-if="kind === 'text' || (mediaKind && captionAllowed)" ref="draftInput" v-model="body" class="chat-draft"

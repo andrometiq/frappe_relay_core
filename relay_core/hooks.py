@@ -113,6 +113,10 @@ doc_events.setdefault('Relay AI Event', {}).update(
 
 # A deleted User takes their Relay profile with them, so the profile's link never blocks the delete.
 doc_events.setdefault('User', {})['on_trash'] = 'relay_core.user_profiles.on_user_trash'
+# Keep the cached realtime reader lists aligned whenever user roles change.
+doc_events['User']['after_insert'] = 'relay_core.realtime.clear_readers_cache'
+doc_events['User']['on_update'] = 'relay_core.realtime.clear_readers_cache'
+doc_events['Has Role'] = {event: 'relay_core.realtime.clear_readers_cache' for event in ('after_insert', 'on_update', 'on_trash')}
 
 # Cover generic Desk/REST access as well as the dedicated AI APIs. Events, their builds and playbooks (the
 # knowledge base) stay open while AI is off: staff and external agents use them; only the model work is gated.

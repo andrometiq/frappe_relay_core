@@ -49,9 +49,9 @@ MAX_NEW_MESSAGES = 60
 EVENT_BUDGET = 12000
 QUIET_MINUTES = 10
 # mode: (days of messages scanned, minutes the chat must be quiet, most chats queued per run)
-MODES = {'recent': (2, QUIET_MINUTES, 50), 'daily': (8, 0, 300)}
+MODES = {'recent': (2, QUIET_MINUTES, 15), 'daily': (8, 0, 60)}
 MODEL_TIMEOUT = 60
-MAX_ROLLS_PER_RUN = 2000
+MAX_ROLLS_PER_RUN = 100
 MAX_BACKFILL_CALLS_PER_CHAT = 40
 BACKFILL_SECONDS = 240
 BACKFILL_JOB = 'relay-contact-summary-backfill'

@@ -19,7 +19,10 @@ export function useQueueCounts(medium, filters = {}) {
     previous?.release()
   }, { immediate: true })
   onScopeDispose(() => lease.value?.release())
-  return { counts: computed(() => lease.value.counts.value) }
+  return {
+    counts: computed(() => lease.value.counts.value),
+    adjustUnread: delta => lease.value?.adjustUnread?.(delta),
+  }
 }
 
 // The inbox list has one row per business record or uncovered chat; the Chats badge counts the same rows.

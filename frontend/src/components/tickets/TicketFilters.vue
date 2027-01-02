@@ -5,7 +5,7 @@ import ChoiceField from '../fields/ChoiceField.vue'
 import { coreApi } from '../../services/coreApi'
 import { linkedTitle } from '../../services/linkedTitle'
 import { distinctPeople } from '../../services/ticketForm'
-import { listValues } from '../../services/ticketList'
+import { groupLevels, listValues } from '../../services/ticketList'
 import { useMobileLayout } from '../../composables/useMobileLayout'
 
 // The filters behind the one Filter button: a popover under it, a bottom sheet on a phone. `own` hides the owner.
@@ -21,6 +21,33 @@ const tagField = computed(() => ({ label: 'Tags', placeholder: 'Any tag', option
 const ownerField = computed(() => ({ label: 'Owner', placeholder: 'Anyone', initialOptions: props.filters.assigned_to ? [{ value: props.filters.assigned_to, label: linkedTitle('User', props.filters.assigned_to) }] : [],
   search: async (query, signal) => distinctPeople(await coreApi('tickets.colleagues', { query }, false, { signal })) }))
 const ownerShown = computed(() => props.filters.assigned_to ? [props.filters.assigned_to] : [])
+
+// The groups of the chosen business type, one field for each level; a level shows once the one above it is chosen.
+const business = computed(() => props.filters.business_type || (props.businessTypes.length === 1 ? props.businessTypes[0].value : ''))
+const levels = computed(() => groupLevels(props.filters.group_path)), groups = ref([])
+let request = 0
+const groupRows = async (path, query, signal) => {
+  const page = await coreApi('business_groups.directory', { doctype: business.value, path: JSON.stringify(path), query }, false, { signal })
+  return { field: page.field, items: page.items.filter(row => row.value).map(row => ({ value: row.value, label: row.label || row.value })) }
+}
+watch(() => open.value && business.value && JSON.stringify([business.value, levels.value]), async key => {
+  const current = ++request, shown = []
+  if (!key) { groups.value = []; return }
+  for (let depth = 0; depth <= levels.value.length; depth++) {
+    const path = levels.value.slice(0, depth).map(row => row.value), chosen = levels.value[depth]?.value
+    const { field, items } = await groupRows(path, '').catch(() => ({}))
+    if (current !== request) return
+    if (!field || !items.length) break
+    const label = field.replaceAll('_', ' ')
+    shown.push({ name: field, chosen, field: { label: label[0].toUpperCase() + label.slice(1), placeholder: 'Any', initialOptions: chosen ? [{ value: chosen, label: items.find(row => row.value === chosen)?.label || chosen }] : items,
+      search: async (query, signal) => (await groupRows(path, query, signal)).items } })
+  }
+  groups.value = shown
+})
+function pickGroup(depth, value) {
+  const path = [...levels.value.slice(0, depth), ...(value ? [{ field: groups.value[depth].name, value }] : [])]
+  emit('pick', { business_type: business.value, group_path: path.length ? JSON.stringify(path) : undefined })
+}
 
 // The popover is fixed to the button, so the scrolling list never clips it.
 function place() {
@@ -60,6 +87,7 @@ onBeforeUnmount(stopListening)
         <label v-if="businessTypes.length > 1" class="ticket-filters__business">Business type
           <select class="page-select" :value="filters.business_type || ''" @change="emit('pick', { business_type: $event.target.value || undefined })"><option value="">Any</option><option v-for="row in businessTypes" :key="row.value" :value="row.value">{{ row.label }}</option></select>
         </label>
+        <ChoiceField v-for="(row, depth) in groups" :key="business + row.name" :field="row.field" :model-value="row.chosen ? [row.chosen] : []" multiple @update:model-value="value => pickGroup(depth, value.at(-1))" />
         <Button variant="solid" label="Show tickets" @click="leave" />
       </div>
     </Transition>
@@ -72,5 +100,5 @@ onBeforeUnmount(stopListening)
 .ticket-filters:focus { outline:0; }
 .ticket-filters__business { display:flex; flex-direction:column; gap:6px; color:var(--relay-ink-3); font-size:12px; }
 .ticket-filters__business select { max-width:none; height:32px; }
-@media (max-width:768px) { .ticket-filters :deep(input), .ticket-filters__business select { height:44px; font-size:16px; } .ticket-filters > .relay-button { min-height:44px; } }
+@media (max-width:820px) { .ticket-filters :deep(input), .ticket-filters__business select { height:44px; font-size:16px; } .ticket-filters > .relay-button { min-height:44px; } }
 </style>

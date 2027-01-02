@@ -177,6 +177,9 @@ def save(kind, label, name=None, colour=None, state=None, description=None, fall
     if kind == 'tag' and enabled is not None:
         doc.enabled = frappe.utils.cint(enabled)
     doc.save()
+    if kind == 'status':
+        from relay_core.tickets import clear_status_names_cache
+        clear_status_names_cache()
     return read()
 
 
@@ -205,6 +208,9 @@ def remove(kind, name):
     """Delete a value that no ticket uses."""
     _require_manager(kind)
     frappe.delete_doc(_kind(kind), name)
+    if kind == 'status':
+        from relay_core.tickets import clear_status_names_cache
+        clear_status_names_cache()
     return read()
 
 
@@ -234,6 +240,8 @@ def _keep_one_of_type(status_type, name):
 
 def validate_status(doc):
     """A status that tickets use keeps its type, and each type keeps at least one status."""
+    from relay_core.tickets import clear_status_names_cache
+    clear_status_names_cache()
     previous = doc.get_doc_before_save()
     if not previous or doc.state == previous.state:
         return
@@ -271,3 +279,5 @@ def block_used_setting(doc):
         frappe.throw(f'Tickets use "{doc.name}", so it cannot be deleted.' + (' Switch it off instead.' if kind == 'tag' else ''))
     if kind == 'status':
         _keep_one_of_type(doc.state, doc.name)
+        from relay_core.tickets import clear_status_names_cache
+        clear_status_names_cache()

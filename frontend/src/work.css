@@ -36,7 +36,7 @@
 .work-fold>button{display:inline-flex;align-items:center;gap:10px;margin-right:auto;border-radius:4px}
 .work-fold>button:hover{color:var(--relay-ink)}.work-fold>button:focus-visible{outline:2px solid var(--relay-accent);outline-offset:3px}
 .work-fold>button svg{transition:transform var(--relay-fast) ease}.work-fold>button[aria-expanded=true] svg{transform:rotate(180deg)}
-@media (max-width:768px){
+@media (max-width:820px){
   .work-box{padding:14px;border-radius:12px}.work-box__text{font-size:17px;line-height:25px}
   .work-field .relay-select{height:44px}.work-action.relay-button{padding:0 12px}
 }

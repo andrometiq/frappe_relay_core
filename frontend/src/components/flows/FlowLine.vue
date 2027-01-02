@@ -30,7 +30,7 @@ button.flow-line:hover .flow-line__arrow { color:var(--relay-ink); }
 .flow-line__ask { color:var(--relay-warning-ink); font-weight:500; }
 .flow-line__result { max-width:200px; text-align:right; }
 .flow-line__arrow { color:var(--relay-ink-soft); }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .flow-line { grid-template-columns:minmax(0,1fr) auto 18px; gap:6px 10px; padding:14px 0; }
   .flow-line__words { grid-column:1 / -1; grid-row:2; }
   .flow-line__key { min-height:26px; }

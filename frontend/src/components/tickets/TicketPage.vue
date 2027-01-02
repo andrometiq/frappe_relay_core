@@ -148,7 +148,7 @@ h1:focus { outline:0; }
 .ticket-view__plain { color:var(--relay-ink-3); font-size:15px; }
 .ticket-view__failed { display:flex; align-items:center; gap:12px; }
 .ticket-view__drawer { position:absolute; inset:0 0 0 auto; z-index:7; width:380px; max-width:calc(100% - 24px); box-shadow:var(--relay-shadow-2); }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .ticket-view { position:fixed; inset:0; z-index:55; padding-top:env(safe-area-inset-top); }
   .ticket-view__scroll { display:flex; flex-direction:column; }
   .ticket-view__bar { flex:none; gap:8px; height:56px; padding:0 16px 0 10px; }

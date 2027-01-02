@@ -1,12 +1,15 @@
 import { channelEnabled } from './enabledChannels.js'
 
 // Settings sidebar. Access lives on its own page (#/teams) so every Relay user can read their own access.
+// All 5 channels stay visible in Settings regardless of enabled_channels so administrators can always configure them.
 const SECTIONS = [
   { key: 'start', items: [{ key: 'overview', label: 'Setup checklist', icon: 'clipboard-list' }] },
   { key: 'channels', title: 'Channels', items: [
-    { key: 'whatsapp', label: 'WhatsApp numbers', icon: 'phone', channel: 'WhatsApp' },
-    { key: 'telegram', label: 'Telegram', icon: 'send', channel: 'Telegram' },
-    { key: 'email', label: 'Email', icon: 'mail', channel: 'Email' },
+    { key: 'whatsapp', label: 'WhatsApp', icon: 'message-circle' },
+    { key: 'email', label: 'Email', icon: 'mail' },
+    { key: 'telegram', label: 'Telegram', icon: 'send' },
+    { key: 'messenger', label: 'Facebook Messenger', icon: 'message-square' },
+    { key: 'instagram', label: 'Instagram DM', icon: 'camera' },
   ] },
   { key: 'people', title: 'People', items: [
     { key: 'access', label: 'Access', icon: 'user-check', open: true },

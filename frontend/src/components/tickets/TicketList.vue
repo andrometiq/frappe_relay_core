@@ -109,7 +109,7 @@ defineExpose({ focusRow })
 .ticket-list__columns > :last-child { text-align:right; }
 @media (max-width:1100px) { .ticket-list { --ticket-type:120px; --ticket-owner:150px; --ticket-time:80px; padding-inline:28px; } .ticket-list__tabs { gap:20px; } }
 /* A phone has the search, the filter, the menu and "New ticket" on one line, and the tabs under it. */
-@media (max-width:768px) {
+@media (max-width:820px) {
   .ticket-list { display:grid; grid-template-columns:minmax(0,1fr) auto auto; grid-auto-rows:max-content; align-content:start; align-items:center; gap:0 4px; padding:8px 16px 24px; }
   .ticket-list__head, .ticket-list__bar { display:contents; }
   .ticket-list > :not(.ticket-list__head,.ticket-list__bar) { grid-column:1 / -1; }

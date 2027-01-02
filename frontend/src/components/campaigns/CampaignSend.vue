@@ -43,5 +43,5 @@ strong { display:block; font-size:16px; font-weight:600; line-height:24px; }
 .send__button.is-pale:disabled { border-color:transparent; background:color-mix(in srgb,var(--relay-accent) 48%,var(--relay-layer)); color:var(--relay-accent-ink); opacity:1; }
 .send__note { margin-top:12px; }
 .send > .work-link { flex:none; }
-@media (max-width:768px) { .send { flex-direction:column; align-items:stretch; gap:12px; padding:16px; } .send > .work-link { order:3; justify-content:center; } }
+@media (max-width:820px) { .send { flex-direction:column; align-items:stretch; gap:12px; padding:16px; } .send > .work-link { order:3; justify-content:center; } }
 </style>

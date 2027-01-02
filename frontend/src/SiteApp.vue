@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, onErrorCaptured, onMounted, provide, ref } from 'vue'
+import { computed, defineAsyncComponent, onErrorCaptured, onMounted, provide, ref, watch } from 'vue'
 import { Button, Dropdown, ErrorMessage, FeatherIcon } from '@relay/ui'
 import { linkedTitle } from './services/linkedTitle'
 import { coreApi, frappeRequest } from './services/coreApi'
@@ -36,7 +36,8 @@ const views = {
   'Channel automation': defineAsyncComponent(() => import('./components/ChannelAutomation.vue')),
   Flows: defineAsyncComponent(() => import('./components/FlowsWorkspace.vue')),
   Contacts: defineAsyncComponent(() => import('./components/ContactsWorkspace.vue')),
-  WhatsApp: defineAsyncComponent(() => import('./components/whatsapp/WhatsAppSection.vue')),
+  Channels: defineAsyncComponent(() => import('./components/channels/ChannelsWorkspace.vue')),
+  WhatsApp: defineAsyncComponent(() => import('./components/channels/ChannelsWorkspace.vue')),
   Teams: defineAsyncComponent(() => import('./components/AccessWorkspace.vue')),
   Settings: defineAsyncComponent(() => import('./components/SiteSettings.vue')),
   Activity: defineAsyncComponent(() => import('./components/ActivityWorkspace.vue')),
@@ -46,6 +47,7 @@ const navigation = [
   { name: 'Messages', label: 'Inbox', icon: 'inbox' },
   { name: 'Tickets', label: 'Tickets', icon: 'ticket' },
   { name: 'Contacts', label: 'Contacts', icon: 'users' },
+  { name: 'Channels', label: 'Channels', icon: 'radio' },
   { name: 'WhatsApp', label: 'WhatsApp', icon: 'message-circle', channel: 'WhatsApp' },
   { name: 'Business events', label: 'Business events', icon: 'zap', business_events: true },
   { name: 'Channel automation', label: 'Channel automation', icon: 'list-ordered', manage: true },
@@ -79,22 +81,38 @@ const section = computed(() => {
 const currentGroup = computed(() => activeRailGroup(rail.value, view.value, section.value))
 const sidebarGroup = computed(() => currentGroup.value?.pages.length > 1 && !currentGroup.value.ownSidebar ? currentGroup.value : null)
 // Pages that draw their own heading and section sidebar; the shell title stays for phones and screen readers.
-const ownTitle = computed(() => ['Tickets', 'Flows', 'Settings', 'Teams'].includes(view.value) || (view.value === 'WhatsApp' && ['templates', 'campaigns'].includes(section.value)))
+const ownTitle = computed(() => ['Tickets', 'Flows', 'Settings', 'Teams', 'Channels', 'WhatsApp'].includes(view.value))
 // Desktop pages that head themselves (the inbox, Tickets, Templates, Settings) get no shell header; phones always keep it.
 const shellHeader = computed(() => isMobile.value || !(view.value === 'Messages' || ownTitle.value))
 const live = computed(() => realtimeStatus.value === 'Live')
-const pageTitle = computed(() => view.value === 'WhatsApp' && ['templates', 'campaigns'].includes(section.value) ? { templates: 'Templates', campaigns: 'Bulk campaigns' }[section.value] : current.value?.label)
+const connectionLabel = computed(() => realtimeStatus.value === 'Reconnecting' ? 'Reconnecting' : realtimeStatus.value === 'Connecting' ? 'Connecting' : 'Offline')
+const pageTitle = computed(() => {
+  if (view.value === 'WhatsApp') {
+    if (section.value === 'templates') return 'Templates'
+    if (section.value === 'campaigns') return 'Bulk campaigns'
+    if (section.value === 'forms') return 'Forms'
+    if (section.value === 'billing') return 'Billing'
+    return 'Channels'
+  }
+  return current.value?.label
+})
+watch([hash, view], () => { moreOpen.value = false; pagesOpen.value = false })
 function openSection(name) { location.hash = whatsappRoute(name) }
 function openGroup(group) {
   if (group.section) openSection(group.section)
+  else if (group.pages[0].name === 'Channels' && view.value === 'Channels' && location.hash !== '#/channels') location.hash = '#/channels'
   else view.value = group.pages[0].name
+}
+function navigatePage(name) {
+  if (name === 'Channels' && view.value === 'Channels' && location.hash !== '#/channels') location.hash = '#/channels'
+  else view.value = name
 }
 const user = window.frappe?.session?.user || document.getElementById('app')?.dataset.user || 'Account'
 const userTitle = computed(() => linkedTitle('User', user, 'Account'))
 const accountActions = computed(() => [
   { label: 'Your profile', icon: 'user', onClick: () => { profileOpen.value = true } },
   { label: `Theme: ${THEME_LABELS[theme.value][1]}`, icon: THEME_LABELS[theme.value][0], onClick: nextTheme },
-  { label: 'Open Frappe Desk', icon: 'grid', onClick: () => location.assign('/desk/relay-core') },
+  { label: 'Open Frappe Desk', icon: 'grid', onClick: () => location.assign('/app/relay-core') },
   { label: 'Sign out', icon: 'log-out', onClick: logout },
 ])
 provide('relayCapabilities', capabilities)
@@ -117,7 +135,7 @@ async function logout() {
 }
 function focusSearch(event) {
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
-  const input = document.querySelector('.inbox-filters input')
+  const input = document.querySelector('.inbox-filters input, .business-search input')
   if (!input) return
   event.preventDefault()
   input.focus()
@@ -149,6 +167,9 @@ onErrorCaptured(e => {
             <FeatherIcon :name="group.icon" :size="18" />
           </button>
         </template>
+        <button type="button" class="rail-item" :title="`Theme: ${THEME_LABELS[theme][1]}`" :aria-label="`Theme: ${THEME_LABELS[theme][1]}`" @click="nextTheme">
+          <FeatherIcon :name="THEME_LABELS[theme][0]" :size="18" />
+        </button>
         <NotificationInbox v-if="!isMobile" class="rail-notifications" />
         <Dropdown :options="accountActions" placement="right">
           <button type="button" class="rail-account" :title="userTitle" :aria-label="`Account: ${userTitle}`"><UserAvatar :user="user" :label="userTitle" size="sm" /></button>
@@ -159,7 +180,7 @@ onErrorCaptured(e => {
     <header v-if="shellHeader" class="page-header v1-header" :inert="moreOpen || pagesOpen || undefined">
       <button v-if="sidebarGroup" type="button" class="section-toggle" :aria-label="`${sidebarGroup.name} pages`" :aria-expanded="pagesOpen" @click="pagesOpen = true"><FeatherIcon name="list" :size="18" /></button>
       <h1 :class="{ 'inbox-title': view === 'Messages', 'page-titled': ownTitle }">{{ pageTitle }}</h1>
-      <div class="ml-auto flex items-center gap-2"><div id="relay-header-actions" class="relay-header-actions" /><span v-if="isMobile && !live" class="v1-connection" role="status" :title="`Live updates: ${realtimeStatus}`"><span aria-hidden="true" /><span class="sr-only">Live updates: {{ realtimeStatus }}</span></span><NotificationInbox v-if="isMobile" /></div>
+      <div class="ml-auto flex items-center gap-2"><div id="relay-header-actions" class="relay-header-actions" /><span v-if="isMobile && !live" class="v1-connection" role="status" :aria-label="`Live updates: ${realtimeStatus}`" :title="`Live updates: ${realtimeStatus}`"><span class="v1-connection-dot" aria-hidden="true" /><em class="v1-connection-label">{{ connectionLabel }}</em></span><NotificationInbox v-if="isMobile" /></div>
     </header>
     <h1 v-if="!shellHeader" class="sr-only">{{ pageTitle }}</h1>
     <main class="workspace" :inert="moreOpen || pagesOpen || undefined">
@@ -169,9 +190,9 @@ onErrorCaptured(e => {
       <AccessDenied v-else-if="current && !navAllowed(current, capabilities)" :page="current" :capabilities="capabilities" />
       <component :is="views[view]" v-else-if="ready" v-bind="['Skills', 'Business events', 'Knowledge', 'Persona', 'Events'].includes(view) ? { kind: {Skills:'skills', 'Business events':'business_events', Knowledge:'knowledge', Persona:'persona', Events:'events'}[view] } : {}" />
     </main>
-    <MobileTabBar v-if="isMobile && ready" v-model:open="moreOpen" :items="visible" :sections="sections" :view="view" :section="section" :badge="inboxBadge" @navigate="view = $event" @section="openSection">
+    <MobileTabBar v-if="isMobile && ready" v-model:open="moreOpen" :items="visible" :sections="sections" :view="view" :section="section" :badge="inboxBadge" @navigate="navigatePage" @section="openSection">
       <template #footer>
-        <a href="/desk/relay-core" class="mobile-sheet-item"><span class="mobile-sheet-icon"><FeatherIcon name="grid" :size="18" /></span><span>Frappe Desk</span></a>
+        <a href="/app/relay-core" class="mobile-sheet-item"><span class="mobile-sheet-icon"><FeatherIcon name="grid" :size="18" /></span><span>Frappe Desk</span></a>
         <div class="relay-account mobile-sheet-account">
           <button type="button" class="mobile-sheet-profile" @click="moreOpen = false; profileOpen = true"><UserAvatar :user="user" :label="userTitle" size="sm" /><span class="relay-user-name" :title="userTitle">{{ userTitle }}</span></button>
           <Button :icon="THEME_LABELS[theme][0]" :aria-label="`Theme: ${THEME_LABELS[theme][1]}`" :title="`Theme: ${THEME_LABELS[theme][1]}`" @click="nextTheme" /><Button icon="log-out" aria-label="Sign out" @click="logout" />

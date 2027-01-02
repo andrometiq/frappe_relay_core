@@ -25,5 +25,5 @@ h2 { font-size:17px; font-weight:600; line-height:24px; }
 .part__line { grid-column:2; color:var(--relay-ink-3); font-size:15px; line-height:22px; overflow-wrap:anywhere; }
 .part__line :deep(b) { color:var(--relay-ink); font-weight:600; }
 .part__body { grid-column:2; display:grid; gap:14px; min-width:0; margin-top:14px; }
-@media (max-width:768px) { .part { grid-template-columns:28px minmax(0,1fr); gap:0 12px; padding:18px 0; } .part__body { grid-column:1 / -1; } }
+@media (max-width:820px) { .part { grid-template-columns:28px minmax(0,1fr); gap:0 12px; padding:18px 0; } .part__body { grid-column:1 / -1; } }
 </style>

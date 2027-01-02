@@ -16,7 +16,7 @@ def setUpModule():
 
 class ChannelRegistryTests(unittest.TestCase):
     def test_every_channel_declares_the_whole_contract(self):
-        self.assertEqual(set(CHANNELS), {'WhatsApp', 'Telegram', 'Email'})
+        self.assertEqual(set(CHANNELS), {'WhatsApp', 'Telegram', 'Email', 'Messenger', 'Instagram'})
         for item in CHANNELS.values():
             self.assertEqual(set(item.features), set(FEATURES), item.name)
 

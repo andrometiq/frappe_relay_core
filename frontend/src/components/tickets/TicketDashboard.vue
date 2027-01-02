@@ -75,7 +75,7 @@ const pickDate = (key, value) => { range.value = { ...range.value, [key]: value 
       <LoadingRows v-if="!todo" class="ticket-todo-loading" :count="2" label="Loading to-do board…" />
       <DashboardTodo v-else class="ticket-panel--todo" :todo="todo" @open="ticket => emit('open', ticket)" />
       <div class="ticket-range" role="group" aria-label="Date range">
-        <button v-for="[value, label] in RANGE_OPTIONS" :key="value" type="button" class="ticket-range__option" :aria-pressed="range.period === value" @click="pickPeriod(value)">{{ label }}</button>
+        <button v-for="[value, label] in RANGE_OPTIONS" :key="value" type="button" class="ticket-range__option hit-zone" :aria-pressed="range.period === value" @click="pickPeriod(value)">{{ label }}</button>
         <template v-if="range.period === 'custom'">
           <input class="ticket-range__date" type="date" aria-label="From" :max="range.end || today" :value="range.start" @change="pickDate('start', $event.target.value)">
           <input class="ticket-range__date" type="date" aria-label="To" :min="range.start" :max="today" :value="range.end" @change="pickDate('end', $event.target.value)">
@@ -141,8 +141,8 @@ const pickDate = (key, value) => { range.value = { ...range.value, [key]: value 
 <style scoped>
 .ticket-dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: 'todo todo' 'range range' 'kpis kpis' 'rangekpis rangekpis' 'assignees statuses' 'types business' 'people people' 'groups groups' 'messages messages' 'recent recent'; gap: 12px; align-items: start; }
 .ticket-dashboard > :deep(.relay-error), .ticket-dashboard > .loading-rows { grid-column: 1 / -1; }
-.ticket-range { grid-area: range; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.ticket-range__option { height: 28px; padding: 0 12px; border-radius: 999px; color: var(--relay-ink-3); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.ticket-range { grid-area: range; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ticket-range__option { display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 12px; border-radius: 999px; color: var(--relay-ink-3); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
 .ticket-range__option:hover { color: var(--relay-ink); background: var(--relay-hover); }
 .ticket-range__option[aria-pressed=true] { background: var(--relay-ink); color: var(--relay-layer); }
 .ticket-range__date { height: 28px; padding: 0 8px; border: 1px solid var(--outline-gray-2); border-radius: 6px; background: var(--surface-white); color: var(--ink-gray-8); font-size: 13px; }
@@ -190,5 +190,10 @@ a.ticket-kpi:hover, button.ticket-kpi:hover { background: var(--surface-gray-1);
   .ticket-bar__label { grid-area: label; }
   .ticket-bar__track { grid-area: track; }
   .ticket-bar__value { grid-area: value; }
+}
+@media (max-width: 820px) {
+  .ticket-panel { padding: 12px; }
+  .ticket-range { gap: 4px; padding: 3px; border-radius: 9px; background: var(--surface-gray-2); width: fit-content; max-width: 100%; }
+  .ticket-range__option { height: 28px; padding: 0 10px; border-radius: 7px; font-size: 12px; }
 }
 </style>

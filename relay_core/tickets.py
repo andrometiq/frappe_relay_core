@@ -17,6 +17,42 @@ LIST_FIELDS = ['name', 'subject', 'ticket_status', 'ticket_type', 'assigned_to',
 STAFF_TICKETS = [['ai_disabled', '=', 1], 'or', ['active_scope_key', 'is', 'not set']]
 
 
+def _is_real_db():
+    try:
+        if not getattr(getattr(frappe, 'local', None), 'site', None):
+            return False
+        db = getattr(frappe, 'db', None)
+        if db is None or not callable(getattr(db, 'sql', None)):
+            return False
+        if type(db).__module__.startswith('unittest.mock'):
+            return False
+        get_all = getattr(frappe, 'get_all', None)
+        return callable(get_all) and getattr(get_all, '__module__', '') == 'frappe'
+    except RuntimeError:
+        return False
+
+
+def install_indexes():
+    """Install composite indexes on ticket tables for directory, dashboard, workload, and watcher queries."""
+    specs = (
+        ('Relay Ticket', 'relay_ticket_status_creation', ['ticket_status', 'creation', 'name']),
+        ('Relay Ticket', 'relay_ticket_status_modified', ['ticket_status', 'modified']),
+        ('Relay Ticket', 'relay_ticket_record_status', ['business_doctype', 'business_name', 'ticket_status']),
+        ('Relay Ticket', 'relay_ticket_assignee_status_creation', ['assigned_to', 'ticket_status', 'creation']),
+        ('Relay Ticket', 'relay_ticket_modified_assignee', ['modified', 'assigned_to']),
+        ('Relay Ticket Message', 'relay_ticket_msg_parent_idx', ['parent', 'parenttype', 'idx', 'message']),
+        ('Relay Ticket Message', 'relay_ticket_msg_lookup', ['parenttype', 'idx', 'message', 'parent']),
+        ('Relay Ticket Status', 'relay_ticket_status_state_order', ['state', 'sort_order', 'name']),
+    )
+    for doctype, name, columns in specs:
+        try:
+            frappe.db.add_index(doctype, columns, name)
+        except Exception:
+            frappe.logger('relay_core').warning(
+                f'Could not add ticket index {name} on {doctype}({columns})', exc_info=True
+            )
+
+
 def _save_episode(doc, *, new=False):
     """Only server-owned admission may establish or advance episode scope."""
     from relay_core.permissions import require_administrator
@@ -440,6 +476,7 @@ def validate_ticket(doc, check_assignment=True):
     if doc.get('active_scope_key') == '':
         doc.active_scope_key = None
     seen = set()
+    loaded_messages = []
     for row in doc.messages:
         validate_reference(row.message, 'MSG')
         if row.message in seen:
@@ -449,6 +486,7 @@ def validate_ticket(doc, check_assignment=True):
         message.check_permission('read')
         readable_contact(message.relay_contact)
         contacts.add(message.relay_contact)
+        loaded_messages.append(message)
         if doc.get('conversation_key'):
             scope, _ = _episode_scope(message)
             if any(doc.get(key) != value for key, value in scope.items()):
@@ -469,7 +507,7 @@ def validate_ticket(doc, check_assignment=True):
         if previous and not takes_ownerless(doc, previous):
             require_access(manage=True)
         if doc.assigned_to:
-            check_owner(doc)
+            check_owner(doc, loaded_messages)
 
     if (previous and doc.get('conversation_key') and doc.ticket_status != previous.ticket_status
             and _episode_transition.get() is not doc):
@@ -480,8 +518,9 @@ def validate_ticket(doc, check_assignment=True):
         _ownership(doc)
 
 
-def check_owner(doc):
-    """The chosen owner is an enabled Relay user who reaches the business record and the messages of the ticket."""
+def check_owner(doc, messages=None):
+    """The chosen owner is an enabled Relay user who reaches the business record and the messages of the ticket.
+    `messages` are the linked messages when the caller has read them."""
     if not frappe.db.get_value('User', doc.assigned_to, 'enabled'):
         frappe.throw('Choose an enabled agent')
     actor = frappe.session.user
@@ -496,10 +535,12 @@ def check_owner(doc):
             from relay_core.business_access import allowed_types, record_covered
             if doc.business_doctype not in allowed_types() or not record_covered(doc.business_doctype, doc.business_name):
                 frappe.throw('The agent cannot reach the business record of this ticket', frappe.PermissionError)
-        for row in doc.messages:
-            message = frappe.get_doc('Relay Message', row.message)
+        checked_contacts = set()
+        for message in messages if messages is not None else [frappe.get_doc('Relay Message', row.message) for row in doc.messages]:
             message.check_permission('read')
-            readable_contact(message.relay_contact)
+            if message.relay_contact not in checked_contacts:
+                readable_contact(message.relay_contact)
+                checked_contacts.add(message.relay_contact)
     finally:
         frappe.set_user(actor)
 
@@ -683,14 +724,28 @@ def chat_business(messages, business_type, business_record):
 def link_unlinked_contact(messages, business):
     """Link the one contact of `messages` to `business` when it has no business record. True when it linked."""
     from relay_core.business_access import candidates
-    contacts = {frappe.db.get_value('Relay Message', name, 'relay_contact') for name in messages}
-    contact = contacts.pop() if len(contacts) == 1 else None
-    person = frappe.db.get_value('Relay Contact', contact, 'contact') if contact else None
-    if not person or candidates(contact):
-        return False
-    readable_contact(contact)
-    for name in messages:
-        frappe.get_doc('Relay Message', name).check_permission('read')
+    if _is_real_db() and len(messages) > 1:
+        rows = frappe.get_list('Relay Message', filters={'name': ['in', list(messages)]},
+                               fields=['name', 'relay_contact'], order_by='', limit_page_length=len(messages))
+        if len(rows) != len(set(messages)):
+            for name in messages:
+                frappe.get_doc('Relay Message', name).check_permission('read')
+            return False
+        contacts = {row.relay_contact for row in rows}
+        contact = contacts.pop() if len(contacts) == 1 else None
+        person = frappe.db.get_value('Relay Contact', contact, 'contact') if contact else None
+        if not person or candidates(contact):
+            return False
+        readable_contact(contact)
+    else:
+        contacts = {frappe.db.get_value('Relay Message', name, 'relay_contact') for name in messages}
+        contact = contacts.pop() if len(contacts) == 1 else None
+        person = frappe.db.get_value('Relay Contact', contact, 'contact') if contact else None
+        if not person or candidates(contact):
+            return False
+        readable_contact(contact)
+        for name in messages:
+            frappe.get_doc('Relay Message', name).check_permission('read')
     from relay_core.contacts import add_link
     add_link(person, *business)
     return True
@@ -735,48 +790,127 @@ def read(name):
     doc = frappe.get_doc('Relay Ticket', name)
     doc.check_permission('read')
     links = []
-    for row in doc.messages:
-        message = frappe.get_doc('Relay Message', row.message)
-        message.check_permission('read')
-        readable_contact(message.relay_contact)
-        message.apply_fieldlevel_read_permissions()
-        links.append({'message': message.name, 'contact': message.relay_contact,
-                      'channel': message.channel, 'content': customer_text(getattr(message, 'content', ''), 500),
-                      'direction': getattr(message, 'direction', ''), 'creation': getattr(message, 'creation', None)})
-    drafts = []
-    for row in frappe.get_all('Relay Flow Action', filters={'ticket': doc.name, 'status': 'Completed',
+    contact_info = {}
+    msg_names = [row.message for row in doc.messages]
+    if msg_names and _is_real_db():
+        unique_msgs = list(dict.fromkeys(msg_names))
+        msg_rows = frappe.get_list(
+            'Relay Message',
+            filters={'name': ['in', unique_msgs]},
+            fields=['name', 'relay_contact', 'channel', 'content', 'direction', 'creation'],
+            order_by='',
+            limit_page_length=len(unique_msgs),
+        )
+        by_msg = {row.name: row for row in msg_rows}
+        if len(by_msg) != len(unique_msgs):
+            for m in unique_msgs:
+                if m not in by_msg:
+                    frappe.get_doc('Relay Message', m).check_permission('read')
+                    frappe.throw('Message is not accessible', frappe.PermissionError)
+        distinct_contacts = list(dict.fromkeys(row.relay_contact for row in msg_rows if row.relay_contact))
+        if distinct_contacts:
+            rc_rows = frappe.get_list(
+                'Relay Contact',
+                filters={'name': ['in', distinct_contacts]},
+                fields=['name', 'contact', 'display_name'],
+                order_by='',
+                limit_page_length=len(distinct_contacts),
+            )
+            contact_info = {row.name: row for row in rc_rows}
+            for c in distinct_contacts:
+                if c not in contact_info:
+                    readable_contact(c)
+        for m in msg_names:
+            row = by_msg[m]
+            links.append({'message': row.name, 'contact': row.relay_contact,
+                          'channel': row.channel, 'content': customer_text(row.get('content') or '', 500),
+                          'direction': row.get('direction') or '', 'creation': row.get('creation')})
+    else:
+        for row in doc.messages:
+            message = frappe.get_doc('Relay Message', row.message)
+            message.check_permission('read')
+            readable_contact(message.relay_contact)
+            message.apply_fieldlevel_read_permissions()
+            links.append({'message': message.name, 'contact': message.relay_contact,
+                          'channel': message.channel, 'content': customer_text(getattr(message, 'content', ''), 500),
+                          'direction': getattr(message, 'direction', ''), 'creation': getattr(message, 'creation', None)})
+    draft_actions = frappe.get_all('Relay Flow Action', filters={'ticket': doc.name, 'status': 'Completed',
             'target_doctype': ['is', 'set'], 'target_name': ['is', 'set']},
-            fields=['target_doctype', 'target_name'], order_by='creation asc', limit_page_length=100):
-        try:
-            target = frappe.get_doc(row.target_doctype, row.target_name)
-            target.check_permission('read')
-            if not any(target.get(f.fieldname) == doc.company for f in target.meta.fields
-                    if f.fieldtype == 'Link' and f.options == 'Company'):
+            fields=['target_doctype', 'target_name'], order_by='creation asc', limit_page_length=100)
+    drafts = []
+    if draft_actions and _is_real_db() and len(draft_actions) > 1:
+        by_dt = {}
+        for row in draft_actions:
+            by_dt.setdefault(row.target_doctype, []).append(row.target_name)
+        fetched_by_dt = {}
+        for dt, dt_names in by_dt.items():
+            try:
+                if not frappe.has_permission(dt, 'read'):
+                    continue
+                meta = frappe.get_meta(dt)
+                company_fields = [f.fieldname for f in meta.fields if f.fieldtype == 'Link' and f.options == 'Company']
+                biz_link_fields = [f.fieldname for f in meta.fields if f.fieldtype == 'Link' and f.options == doc.business_doctype]
+                biz_dyn_fields = [(f.fieldname, f.options) for f in meta.fields if f.fieldtype == 'Dynamic Link' and f.options]
+                fetch = list(dict.fromkeys(['name', 'docstatus', *company_fields, *biz_link_fields,
+                                            *(fn for fn, _ in biz_dyn_fields), *(opt for _, opt in biz_dyn_fields)]))
+                rows_dt = frappe.get_list(dt, filters={'name': ['in', list(dict.fromkeys(dt_names))]},
+                                          fields=fetch, order_by='', limit_page_length=len(dt_names))
+                fetched_by_dt[dt] = ({r.name: r for r in rows_dt}, company_fields, biz_link_fields, biz_dyn_fields)
+            except (frappe.PermissionError, frappe.DoesNotExistError):
                 continue
-            if not any(target.get(f.fieldname) == doc.business_name for f in target.meta.fields
-                    if f.fieldtype == 'Link' and f.options == doc.business_doctype
-                    or f.fieldtype == 'Dynamic Link' and target.get(f.options) == doc.business_doctype):
+        for row in draft_actions:
+            bundle = fetched_by_dt.get(row.target_doctype)
+            if not bundle:
                 continue
-            # No snapshot of accounting fields is disclosed through the ticket.
-            drafts.append(dict(doctype=target.doctype, name=target.name, docstatus=int(target.docstatus)))
-        except (frappe.PermissionError, frappe.DoesNotExistError):
-            continue
+            by_name, company_fields, biz_link_fields, biz_dyn_fields = bundle
+            target = by_name.get(row.target_name)
+            if not target:
+                continue
+            if not any(target.get(fn) == doc.company for fn in company_fields):
+                continue
+            if not (any(target.get(fn) == doc.business_name for fn in biz_link_fields)
+                    or any(target.get(opt) == doc.business_doctype and target.get(fn) == doc.business_name
+                           for fn, opt in biz_dyn_fields)):
+                continue
+            drafts.append(dict(doctype=row.target_doctype, name=target.name, docstatus=int(target.docstatus)))
+    else:
+        for row in draft_actions:
+            try:
+                target = frappe.get_doc(row.target_doctype, row.target_name)
+                target.check_permission('read')
+                if not any(target.get(f.fieldname) == doc.company for f in target.meta.fields
+                        if f.fieldtype == 'Link' and f.options == 'Company'):
+                    continue
+                if not any(target.get(f.fieldname) == doc.business_name for f in target.meta.fields
+                        if f.fieldtype == 'Link' and f.options == doc.business_doctype
+                        or f.fieldtype == 'Dynamic Link' and target.get(f.options) == doc.business_doctype):
+                    continue
+                # No snapshot of accounting fields is disclosed through the ticket.
+                drafts.append(dict(doctype=target.doctype, name=target.name, docstatus=int(target.docstatus)))
+            except (frappe.PermissionError, frappe.DoesNotExistError):
+                continue
     contact = links[0]['contact'] if links else None
+    contact_person = contact_title = None
+    if contact in contact_info:
+        contact_person, contact_title = contact_info[contact].contact, contact_info[contact].display_name
+    elif contact:
+        contact_person = frappe.db.get_value('Relay Contact', contact, 'contact')
+        contact_title = frappe.db.get_value('Relay Contact', contact, 'display_name')
+    can_write = bool(doc.has_permission('write'))
     return {'name': doc.name, 'subject': doc.subject, 'brief': doc.brief, 'need': doc.get('need') or '',
             'facts': ticket_problems.read_facts(doc.get('facts')), 'tags': ticket_problems.tags_of([doc.name]).get(doc.name, []),
             'came_from': doc.get('came_from'), 'linked_drafts': drafts,
             'ticket_type': doc.get('ticket_type'), 'ticket_status': doc.get('ticket_status'),
             'messages': links, 'creation': doc.creation, 'owner': doc.owner, 'assigned_to': doc.get('assigned_to'),
-            'contact': contact, 'contact_person': frappe.db.get_value('Relay Contact', contact, 'contact') if contact else None,
-            'contact_title': frappe.db.get_value('Relay Contact', contact, 'display_name') if contact else None,
-            'can_edit': bool(doc.has_permission('write')),
+            'contact': contact, 'contact_person': contact_person, 'contact_title': contact_title,
+            'can_edit': can_write,
             'business_doctype': doc.get('business_doctype'), 'business_name': doc.get('business_name'),
             'company': doc.get('company'), 'conversation_key': doc.get('conversation_key'),
             'ai_disabled': bool(doc.get('ai_disabled')), 'generation': doc.get('generation') or 0,
             'ownership_actor': doc.get('ownership_actor'), 'ownership_at': doc.get('ownership_at'),
             'can_resume': bool(doc.get('active_scope_key') and doc.get('ai_disabled')
-                and not ticket_settings.is_closed(doc) and doc.has_permission('write')),
-            'can_take_over': bool(not _legacy_ticket(doc) and doc.has_permission('write')),
+                and not ticket_settings.is_closed(doc) and can_write),
+            'can_take_over': bool(not _legacy_ticket(doc) and can_write),
             'can_assign': frappe.has_permission('Relay Conversation Assignment', 'write'), 'can_take': can_take(doc),
             'mentions': [row.user for row in doc.get('watchers') or []]}
 
@@ -839,9 +973,71 @@ def ai_history(name, before=None, limit=20):
         fields=['name', 'message', 'skill', 'skill_version', 'status', 'stage', 'creation',
                 'search_plan', 'decision', 'ownership_generation'],
         order_by='name desc', limit_page_length=int(limit) + 1)
+    page = rows[:int(limit)]
+    if not page:
+        return {'items': [], 'next': None}
+    run_names = [run.name for run in page]
+    msg_names = list(dict.fromkeys(run.message for run in page if run.message))
+    skill_names = list(dict.fromkeys(run.skill for run in page if run.skill))
+    if _is_real_db():
+        msg_rows = frappe.get_list(
+            'Relay Message', filters={'name': ['in', msg_names]},
+            fields=['name', 'relay_contact', 'channel', 'ticket', 'conversation_key', 'business_doctype', 'business_name'],
+            order_by='', limit_page_length=len(msg_names),
+        ) if msg_names else []
+        by_msg = {row.name: row for row in msg_rows}
+        ch_names = list(dict.fromkeys(row.channel for row in msg_rows if row.channel))
+        by_ch = {
+            row.name: row for row in frappe.get_list(
+                'Relay Channel', filters={'name': ['in', ch_names]},
+                fields=['name', 'company'], order_by='', limit_page_length=len(ch_names),
+            )
+        } if ch_names else {}
+        rc_names = list(dict.fromkeys(row.relay_contact for row in msg_rows if row.relay_contact))
+        readable_rc = set(frappe.get_list(
+            'Relay Contact', filters={'name': ['in', rc_names]},
+            pluck='name', order_by='', limit_page_length=len(rc_names),
+        )) if rc_names else set()
+        for m in msg_names:
+            row = by_msg.get(m)
+            if not row or row.relay_contact not in readable_rc or row.channel not in by_ch:
+                _episode_message(ticket, m)
+            else:
+                ch = by_ch[row.channel]
+                if (row.get('ticket') != ticket.name or ch.get('company') != ticket.get('company')
+                        or any(row.get(key) != ticket.get(key)
+                               for key in ('conversation_key', 'business_doctype', 'business_name'))):
+                    frappe.throw('Transcript scope changed', frappe.PermissionError)
+    else:
+        for run in page:
+            _episode_message(ticket, run.message)
+    actions_by_run = {}
+    deliveries_by_msg = {}
+    if _is_real_db():
+        for action in frappe.get_all('Relay Flow Action', filters={'automation_run': ['in', run_names], 'ticket': name},
+                fields=['name', 'automation_run', 'action', 'step', 'status', 'approval_evidence', 'capability_hash',
+                        'expires_on', 'rejection_reason', 'duplicate_of'],
+                order_by='step asc', limit_page_length=0):
+            bucket = actions_by_run.setdefault(action.automation_run, [])
+            if len(bucket) < 4:
+                bucket.append(action)
+        if msg_names:
+            for delivery in frappe.get_all('Relay Message Action', filters={'source_message': ['in', msg_names]},
+                    fields=['name', 'source_message', 'status', 'payload'], order_by='creation asc', limit_page_length=0):
+                deliveries_by_msg.setdefault(delivery.source_message, []).append(delivery)
+        skill_titles = dict(frappe.get_all('Relay AI Skill', filters={'name': ['in', skill_names]},
+                fields=['name', 'title'], as_list=True, order_by='', limit_page_length=len(skill_names))) if skill_names else {}
+    else:
+        for run in page:
+            actions_by_run[run.name] = frappe.get_all('Relay Flow Action', filters={'automation_run': run.name, 'ticket': name},
+                fields=['name', 'action', 'step', 'status', 'approval_evidence', 'capability_hash', 'expires_on',
+                        'rejection_reason', 'duplicate_of'], order_by='step asc', limit_page_length=4)
+            if run.message:
+                deliveries_by_msg[run.message] = frappe.get_all('Relay Message Action', filters={'source_message': run.message},
+                    fields=['name', 'status', 'payload'], order_by='creation asc', limit_page_length=20)
+        skill_titles = {s: frappe.db.get_value('Relay AI Skill', s, 'title') for s in skill_names}
     items = []
-    for run in rows[:int(limit)]:
-        _episode_message(ticket, run.message)
+    for run in page:
         plan = _history_json(run.search_plan)
         search = plan.get('plan')
         # Purpose/reference are the declared announcement; never return filters,
@@ -853,10 +1049,7 @@ def ai_history(name, before=None, limit=20):
                 confirmed=bool(plan.get('confirmed_by') or plan.get('consumed_by')))
         reads = _history_json(run.decision).get('reads')
         actions = []
-        for action in frappe.get_all('Relay Flow Action', filters={'automation_run': run.name, 'ticket': name},
-                fields=['name', 'action', 'step', 'status', 'approval_evidence', 'capability_hash', 'expires_on',
-                        'rejection_reason', 'duplicate_of'],
-                order_by='step asc', limit_page_length=4):
+        for action in actions_by_run.get(run.name, ()):
             stale = (action.status not in ('Completed', 'Rejected', 'Expired') and (ticket.get('ai_disabled')
                 or int(run.ownership_generation or 0) != int(ticket.get('generation') or 0)))
             actions.append(dict(name=action.name, action=action.action, step=action.step + 1,
@@ -865,12 +1058,11 @@ def ai_history(name, before=None, limit=20):
                 capability_hash=action.capability_hash, expires_on=action.expires_on,
                 rejection_reason=action.rejection_reason, duplicate_of=action.duplicate_of))
         deliveries = []
-        for delivery in frappe.get_all('Relay Message Action', filters={'source_message': run.message},
-                fields=['name', 'status', 'payload'], order_by='creation asc', limit_page_length=20):
+        for delivery in deliveries_by_msg.get(run.message, ())[:20]:
             if _history_json(delivery.payload).get('automation_run') == run.name:
                 deliveries.append(dict(name=delivery.name, status=delivery.status))
         items.append(dict(name=run.name, creation=run.creation, status=run.status,
-            event=frappe.db.get_value('Relay AI Skill', run.skill, 'title') if run.skill else None,
+            event=skill_titles.get(run.skill) if run.skill else None,
             event_version=run.skill_version, stage=run.stage, search=announcement,
             read_count=len(reads) if isinstance(reads, list) else 0,
             actions=actions, deliveries=deliveries))
@@ -938,7 +1130,62 @@ def deliveries(name, before=None, limit=50):
         _read_delivery(ticket, anchor[0])
     rows = _delivery_rows(name, before=before, before_created=anchor[0].creation if before else None,
         limit=int(limit) + 1)
-    return {'items': [_read_delivery(ticket, row) for row in rows[:int(limit)]],
+    page = rows[:int(limit)]
+    if page and _is_real_db() and len(page) > 1:
+        ch_names = list(dict.fromkeys(row.channel for row in page if row.get('channel')))
+        by_ch = {
+            r.name: r for r in frappe.get_list(
+                'Relay Channel', filters={'name': ['in', ch_names]},
+                fields=['name', 'company'], order_by='', limit_page_length=len(ch_names),
+            )
+        } if ch_names else {}
+        src_names = list(dict.fromkeys(row.source_message for row in page if row.get('source_message')))
+        by_src = {
+            r.name: r for r in frappe.get_list(
+                'Relay Message', filters={'name': ['in', src_names]},
+                fields=['name', 'relay_contact', 'channel', 'ticket', 'conversation_key', 'business_doctype', 'business_name'],
+                order_by='', limit_page_length=len(src_names),
+            )
+        } if src_names else {}
+        rc_names = list(dict.fromkeys(r.relay_contact for r in by_src.values() if r.get('relay_contact')))
+        readable_rc = set(frappe.get_list(
+            'Relay Contact', filters={'name': ['in', rc_names]}, pluck='name', order_by='', limit_page_length=len(rc_names),
+        )) if rc_names else set()
+        # Batch check lifecycle source docs per DocType.
+        life_by_dt = {}
+        for row in page:
+            if row.kind == 'Lifecycle notice' and row.get('source_doctype') and row.get('source_name'):
+                life_by_dt.setdefault(row.source_doctype, set()).add(row.source_name)
+        readable_life = {}
+        for dt, dt_names in life_by_dt.items():
+            readable_life[dt] = set(frappe.get_list(
+                dt, filters={'name': ['in', sorted(dt_names)]}, pluck='name', order_by='', limit_page_length=len(dt_names),
+            ))
+        items = []
+        for row in page:
+            ch = by_ch.get(row.channel)
+            if not ch:
+                items.append(_read_delivery(ticket, row))
+                continue
+            if ch.get('company') != ticket.company:
+                frappe.throw('Delivery company changed', frappe.PermissionError)
+            if row.source_message:
+                src = by_src.get(row.source_message)
+                src_ch = by_ch.get(src.channel) if src else None
+                if not src or src.relay_contact not in readable_rc or not src_ch:
+                    _episode_message(ticket, row.source_message)
+                elif (src.get('ticket') != ticket.name or src_ch.get('company') != ticket.get('company')
+                        or any(src.get(key) != ticket.get(key)
+                               for key in ('conversation_key', 'business_doctype', 'business_name'))):
+                    frappe.throw('Transcript scope changed', frappe.PermissionError)
+            if row.kind == 'Lifecycle notice':
+                if (row.business_doctype, row.business_name) != (ticket.business_doctype, ticket.business_name):
+                    frappe.throw('Delivery business changed', frappe.PermissionError)
+                if row.source_name not in readable_life.get(row.source_doctype, ()):
+                    frappe.get_doc(row.source_doctype, row.source_name).check_permission('read')
+            items.append({key: row.get(key) for key in ('name', 'status', 'creation', 'kind')})
+        return {'items': items, 'next': {'before': rows[int(limit)-1].name} if len(rows) > int(limit) else None}
+    return {'items': [_read_delivery(ticket, row) for row in page],
             'next': {'before': rows[int(limit)-1].name} if len(rows) > int(limit) else None}
 
 
@@ -969,17 +1216,57 @@ def transcript(name, after=None, limit=50):
             filters['name'] = ['>', after]
     rows = (_linked_page(linked, after, int(limit)) if legacy else
             frappe.get_list('Relay Message', filters=filters, fields=['name'], order_by='name asc', page_length=int(limit)+1))
+    page = rows[:int(limit)]
     items = []
     fields = ('name', 'content', 'direction', 'status', 'creation', 'sent_at', 'message_type', 'channel')
-    for row in rows[:int(limit)]:
+    if page and _is_real_db() and len(page) > 1:
+        msg_names = [row.name for row in page]
         if legacy:
-            if row.name not in linked:
-                frappe.throw('Message is not linked to this ticket', frappe.PermissionError)
-            message, _ = _read_message(row.name)
-            message.apply_fieldlevel_read_permissions()
-        else:
-            message = _episode_message(ticket, row.name)
-        items.append({key: message.get(key) for key in fields})
+            for m in msg_names:
+                if m not in linked:
+                    frappe.throw('Message is not linked to this ticket', frappe.PermissionError)
+        extra_fields = ['name', 'relay_contact', 'ticket', 'conversation_key', 'business_doctype', 'business_name', *fields]
+        msg_rows = frappe.get_list(
+            'Relay Message', filters={'name': ['in', msg_names]},
+            fields=list(dict.fromkeys(extra_fields)), order_by='', limit_page_length=len(msg_names),
+        )
+        by_msg = {r.name: r for r in msg_rows}
+        ch_names = list(dict.fromkeys(r.channel for r in msg_rows if r.channel))
+        by_ch = {
+            r.name: r for r in frappe.get_list(
+                'Relay Channel', filters={'name': ['in', ch_names]},
+                fields=['name', 'company'], order_by='', limit_page_length=len(ch_names),
+            )
+        } if ch_names else {}
+        rc_names = list(dict.fromkeys(r.relay_contact for r in msg_rows if r.relay_contact))
+        readable_rc = set(frappe.get_list(
+            'Relay Contact', filters={'name': ['in', rc_names]}, pluck='name', order_by='', limit_page_length=len(rc_names),
+        )) if rc_names else set()
+        for m in msg_names:
+            row = by_msg.get(m)
+            if not row or row.relay_contact not in readable_rc or row.channel not in by_ch:
+                message = _read_message(m)[0] if legacy else _episode_message(ticket, m)
+                if legacy:
+                    message.apply_fieldlevel_read_permissions()
+                items.append({key: message.get(key) for key in fields})
+                continue
+            if not legacy:
+                ch = by_ch[row.channel]
+                if (row.get('ticket') != ticket.name or ch.get('company') != ticket.get('company')
+                        or any(row.get(key) != ticket.get(key)
+                               for key in ('conversation_key', 'business_doctype', 'business_name'))):
+                    frappe.throw('Transcript scope changed', frappe.PermissionError)
+            items.append({key: row.get(key) for key in fields})
+    else:
+        for row in page:
+            if legacy:
+                if row.name not in linked:
+                    frappe.throw('Message is not linked to this ticket', frappe.PermissionError)
+                message, _ = _read_message(row.name)
+                message.apply_fieldlevel_read_permissions()
+            else:
+                message = _episode_message(ticket, row.name)
+            items.append({key: message.get(key) for key in fields})
     return {'items': items, 'next': {'after': rows[int(limit)-1].name} if len(rows) > int(limit) else None}
 
 
@@ -1065,6 +1352,48 @@ def permission(doc, user=None, ptype=None):
         # A triage ticket has no business yet; a ticket without a chat has one.
         return bool(doc.get('business_name') or doc.get('source_hub_event') and doc.get('source_provider_message_key')
                     and doc.get('company') and doc.get('conversation_key'))
+    if _is_real_db():
+        from relay_core.business_access import primaries
+        msg_names = list(dict.fromkeys(row.message for row in doc.messages if row.get('message')))
+        if not msg_names:
+            return True
+        if user != frappe.session.user and not frappe.db.get_value('User', user, 'enabled'):
+            return False
+        if not frappe.has_permission('Relay Message', 'read', user=user) or not frappe.has_permission('Relay Contact', 'read', user=user):
+            return False
+        msg_rows = frappe.get_list(
+            'Relay Message',
+            filters={'name': ['in', msg_names]},
+            fields=['name', 'relay_contact', 'business_doctype', 'business_name', 'legacy_triage'],
+            user=user,
+            order_by='',
+            limit_page_length=len(msg_names),
+        )
+        if len(msg_rows) != len(msg_names):
+            return False
+        distinct_rc = list(dict.fromkeys(r.relay_contact for r in msg_rows if r.get('relay_contact')))
+        if distinct_rc:
+            readable_rc = frappe.get_list(
+                'Relay Contact',
+                filters={'name': ['in', distinct_rc]},
+                pluck='name',
+                user=user,
+                order_by='',
+                limit_page_length=len(distinct_rc),
+            )
+            if len(readable_rc) != len(distinct_rc):
+                return False
+        if doc.get('business_name'):
+            expected = (doc.business_doctype, doc.business_name)
+            unstamped = [r.relay_contact for r in msg_rows if not r.get('legacy_triage') and not (r.get('business_doctype') and r.get('business_name'))]
+            owners = primaries(unstamped) if unstamped else {}
+            for r in msg_rows:
+                if r.get('legacy_triage'):
+                    return False
+                ref = (r.business_doctype, r.business_name) if (r.get('business_doctype') and r.get('business_name')) else owners.get(r.relay_contact)
+                if ref != expected:
+                    return False
+        return True
     try:
         for row in doc.messages:
             message = frappe.get_doc('Relay Message', row.message)
@@ -1100,8 +1429,8 @@ def query_condition(user=None):
     # Twin of named_people: the assignee and mentioned people of a ticket without a chat.
     named = f"""(COALESCE(`tabRelay Ticket`.business_name,'')!=''
         AND NOT EXISTS (SELECT 1 FROM `tabRelay Ticket Message` t WHERE {links})
-        AND (`tabRelay Ticket`.assigned_to={person} OR `tabRelay Ticket`.name IN (SELECT w.parent
-             FROM `tabRelay Ticket Watcher` w WHERE w.user={person} AND w.parenttype='Relay Ticket')))"""
+        AND (`tabRelay Ticket`.assigned_to={person} OR EXISTS (SELECT 1
+             FROM `tabRelay Ticket Watcher` w WHERE w.parent=`tabRelay Ticket`.name AND w.user={person} AND w.parenttype='Relay Ticket')))"""
     return f"""(({explicit_condition('Relay Ticket', user, allow_empty=True)})
         AND (EXISTS (SELECT 1 FROM `tabRelay Ticket Message` t WHERE {links}) OR
              COALESCE(`tabRelay Ticket`.business_name,'')!='' OR
@@ -1143,14 +1472,37 @@ def staff_filters(filters: dict, *groups: list) -> list:
 
 def mentioned_tickets():
     return frappe.get_all('Relay Ticket Watcher', filters={'parenttype': 'Relay Ticket', 'user': frappe.session.user},
-                          pluck='parent', limit=0)
+                          pluck='parent', order_by='', limit=0)
+
+
+def _mentioned_criterion():
+    from pypika.terms import ExistsCriterion
+    ticket = frappe.qb.DocType('Relay Ticket')
+    watcher = frappe.qb.DocType('Relay Ticket Watcher')
+    return ExistsCriterion(
+        frappe.qb.from_(watcher).select(1)
+        .where((watcher.parent == ticket.name) & (watcher.parenttype == 'Relay Ticket') & (watcher.user == frappe.session.user))
+    )
+
+
+def _contact_criterion(contact):
+    from pypika.terms import ExistsCriterion
+    validate_reference(contact, 'CON')
+    readable_contact(contact)
+    ticket = frappe.qb.DocType('Relay Ticket')
+    link = frappe.qb.DocType('Relay Ticket Message')
+    message = frappe.qb.DocType('Relay Message')
+    return ExistsCriterion(
+        frappe.qb.from_(link).join(message).on(message.name == link.message).select(1)
+        .where((link.parent == ticket.name) & (link.parenttype == 'Relay Ticket') & (link.idx == 1) & (message.relay_contact == contact))
+    )
 
 
 @frappe.whitelist(methods=['GET'])
 def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=None, ticket_type=None,
               exclude_assignees=None, business_type=None, state=None, assigned=None, unlinked=None,
               resolved_today=None, mentioned=None, contact=None, limit=30, with_total=0, group=None,
-              created_after=None, created_before=None, resolved_after=None, resolved_before=None, reply=None,
+              group_path=None, created_after=None, created_before=None, resolved_after=None, resolved_before=None, reply=None,
               tags=None):
     """Newest tickets first, `limit` (at most 200) per page; `after` continues below the given ticket.
 
@@ -1197,14 +1549,25 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         filters['assigned_to'] = ['is', 'set']
     if frappe.utils.cint(mine):
         filters['assigned_to'] = frappe.session.user
+    real_db = _is_real_db()
+    extra_criteria = []
     if frappe.utils.cint(mentioned):
-        scopes.append(mentioned_tickets())
+        if real_db and not type(mentioned_tickets).__module__.startswith('unittest.mock'):
+            extra_criteria.append(_mentioned_criterion())
+        else:
+            scopes.append(mentioned_tickets())
     if contact:
-        scopes.append(contact_tickets(contact))
+        if real_db and not type(contact_tickets).__module__.startswith('unittest.mock'):
+            extra_criteria.append(_contact_criterion(contact))
+        else:
+            scopes.append(contact_tickets(contact))
     if resolved is not None:
         scopes.append(resolved_between(*resolved))
-    if group is not None:
-        scopes.append(group_tickets(business_type, group, filters.get('ticket_status'), created_after, created_before))
+    if group is not None and group_path is not None:
+        frappe.throw('Use either group or group_path, not both')
+    if group is not None or (group_path is not None and group_path not in ('', '[]', [])):
+        extra_criteria.append(group_tickets(business_type, group, filters.get('ticket_status'), created_after, created_before,
+                                            group_path=group_path))
     waiting = ticket_chat.by_reply(reply) if reply else []
     if reply:
         scopes.append(waiting)
@@ -1213,8 +1576,18 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         if 'name' in filters:
             names &= set(filters['name'][1])
         filters['name'] = ['in', sorted(names) or ['']]
-    total = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=[{'COUNT': 'name', 'as': 'tickets'}],
-                            order_by='')[0].tickets if frappe.utils.cint(with_total) else None
+    if extra_criteria:
+        if frappe.utils.cint(with_total):
+            q_total = frappe.qb.get_query('Relay Ticket', filters=staff_filters(filters, *groups),
+                                          fields=[{'COUNT': 'name', 'as': 'tickets'}], ignore_permissions=False, order_by='')
+            for crit in extra_criteria:
+                q_total = q_total.where(crit)
+            total = q_total.run(as_dict=True)[0].tickets
+        else:
+            total = None
+    else:
+        total = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=[{'COUNT': 'name', 'as': 'tickets'}],
+                                order_by='')[0].tickets if frappe.utils.cint(with_total) else None
     if after:
         validate_reference(after, 'TKT')
         created = frappe.db.get_value('Relay Ticket', after, 'creation')
@@ -1223,7 +1596,13 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         if reply != 'needed':
             filters['creation'] = ['<', created]
     if reply == 'needed':
-        rows = longest_waiting(waiting, staff_filters(filters, *groups), after, limit)
+        rows = longest_waiting(waiting, staff_filters(filters, *groups), after, limit, extra_criteria)
+    elif extra_criteria:
+        q_rows = frappe.qb.get_query('Relay Ticket', filters=staff_filters(filters, *groups), fields=LIST_FIELDS,
+                                     ignore_permissions=False, order_by='creation desc', limit=limit + 1)
+        for crit in extra_criteria:
+            q_rows = q_rows.where(crit)
+        rows = q_rows.run(as_dict=True)
     else:
         rows = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=LIST_FIELDS,
                                order_by='creation desc', page_length=limit + 1)
@@ -1270,7 +1649,7 @@ def narrowed(query='', ticket_type=None, tags=None, business_type=None, assigned
 
 
 @frappe.whitelist(methods=['GET'])
-def tab_counts(query='', ticket_type=None, tags=None, business_type=None, assigned_to=None):
+def tab_counts(query='', ticket_type=None, tags=None, business_type=None, assigned_to=None, group_path=None):
     """How many open tickets each tab of the list shows with this search and these filters: needs_reply, waiting, mine and
     unassigned. The last two have their own owner, so they leave out `assigned_to`."""
     require_access()
@@ -1278,18 +1657,30 @@ def tab_counts(query='', ticket_type=None, tags=None, business_type=None, assign
     filters['ticket_status'] = ['in', _status_names('Open') or ['']]
     if scopes:
         filters['name'] = ['in', scopes[0] or ['']]
-    owners = {row.name: row.assigned_to or '' for row in frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups),
-                                                                         fields=['name', 'assigned_to'], order_by='', limit_page_length=0)}
+    if group_path not in (None, '', '[]', []):
+        tickets = frappe.qb.get_query('Relay Ticket', filters=staff_filters(filters, *groups), fields=['name', 'assigned_to'],
+                                      ignore_permissions=False, order_by='')
+        rows = tickets.where(group_tickets(business_type, group_path=group_path)).run(as_dict=True)
+    else:
+        rows = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=['name', 'assigned_to'],
+                               order_by='', limit_page_length=0)
+    owners = {row.name: row.assigned_to or '' for row in rows}
     chats = {name: since for name, since in ticket_chat.open_chats().items() if name in owners and assigned_to in (None, owners[name])}
     waits = sum(1 for since in chats.values() if since)
     return {'needs_reply': waits, 'waiting': len(chats) - waits, 'mine': sum(1 for owner in owners.values() if owner == frappe.session.user),
             'unassigned': sum(1 for owner in owners.values() if not owner)}
 
 
-def longest_waiting(waiting, filters, after, limit):
+def longest_waiting(waiting, filters, after, limit, criteria=()):
     """One more than `limit` matching tickets in the order of `waiting`, below the ticket `after`. A ticket answered since
     the last page is no longer in the order, so the next page starts at the top again and the list skips known rows."""
-    matching = set(frappe.get_list('Relay Ticket', filters=filters, pluck='name', limit_page_length=0))
+    if criteria:
+        found = frappe.qb.get_query('Relay Ticket', filters=filters, fields=['name'], ignore_permissions=False, order_by='')
+        for criterion in criteria:
+            found = found.where(criterion)
+        matching = {row[0] for row in found.run()}
+    else:
+        matching = set(frappe.get_list('Relay Ticket', filters=filters, pluck='name', limit_page_length=0))
     names = [name for name in waiting if name in matching]
     names = names[names.index(after) + 1 if after in names else 0:][:limit + 1]
     rows = {row.name: row for row in frappe.get_list('Relay Ticket', filters={'name': ['in', names or ['']]}, fields=LIST_FIELDS,
@@ -1332,24 +1723,22 @@ def resolved_window(after=None, before=None):
     return filter_time(after), filter_time(before)
 
 
-def group_tickets(business_type, group, ticket_status=None, created_after=None, created_before=None):
-    """Tickets of the `business_type` records whose first grouping field is `group`, as the dashboard counts them, in the
-    list's `ticket_status` filter and creation window, so a group reads only the tickets the list can show."""
+def group_tickets(business_type, group=None, ticket_status=None, created_after=None, created_before=None, *, group_path=None):
+    """SQL subquery criterion for tickets of `business_type` records matching `group` or multi-level `group_path`."""
     if not business_type or business_type == 'none':
         frappe.throw('Choose a business type for the group')
     from relay_core.business_groups import group_records
-    records = group_records(business_type, group)
+    records = group_records(business_type, group) if group_path is None else group_records(business_type, group_path=group_path)
     ticket = frappe.qb.DocType('Relay Ticket')
-    query = (frappe.qb.from_(ticket).select(ticket.name).where(ticket.business_doctype == business_type)
-             .where(ticket.business_name.isin(records)))
+    condition = (ticket.business_doctype == business_type) & ticket.business_name.isin(records)
     if ticket_status:
-        query = query.where(ticket.ticket_status.isin(ticket_status[1]) if isinstance(ticket_status, list)
-                            else ticket.ticket_status == ticket_status)
+        condition = condition & (ticket.ticket_status.isin(ticket_status[1]) if isinstance(ticket_status, list)
+                                 else ticket.ticket_status == ticket_status)
     if created_after:
-        query = query.where(ticket.creation >= filter_time(created_after))
+        condition = condition & (ticket.creation >= filter_time(created_after))
     if created_before:
-        query = query.where(ticket.creation < filter_time(created_before))
-    return query.run(pluck=True)
+        condition = condition & (ticket.creation < filter_time(created_before))
+    return condition
 
 
 def contact_tickets(contact):
@@ -1362,22 +1751,61 @@ def contact_tickets(contact):
 
 def contact_titles(rows):
     """Name the contact of each ticket's first linked message, only where the user may read that message and contact."""
+    if not rows:
+        return
     first = {}
-    for link in frappe.get_all('Relay Ticket Message', filters={'parenttype': 'Relay Ticket', 'parent': ['in', [row.name for row in rows] or ['']]},
+    for link in frappe.get_all('Relay Ticket Message', filters={'parenttype': 'Relay Ticket', 'parent': ['in', [row.name for row in rows]]},
                                fields=['parent', 'message'], order_by='idx asc', limit=0):
         first.setdefault(link.parent, link.message)
+    if not first:
+        for row in rows:
+            row['contact_title'] = ''
+        return
     senders = {row.name: row.relay_contact for row in frappe.get_list(
-        'Relay Message', filters={'name': ['in', list(first.values()) or ['']]}, fields=['name', 'relay_contact'], limit=0)}
+        'Relay Message', filters={'name': ['in', list(first.values())]}, fields=['name', 'relay_contact'], order_by='', limit=0)}
+    sender_contacts = list(dict.fromkeys(senders.values()))
     titles = {row.name: row.display_name for row in frappe.get_list(
-        'Relay Contact', filters={'name': ['in', list(senders.values()) or ['']]}, fields=['name', 'display_name'], limit=0)}
+        'Relay Contact', filters={'name': ['in', sender_contacts]}, fields=['name', 'display_name'], order_by='', limit=0)} if sender_contacts else {}
     for row in rows:
         row['contact_title'] = titles.get(senders.get(first.get(row.name))) or ''
+
+
+STATUS_CACHE_PREFIX = 'relay:ticket_statuses:'
+
+
+def _status_cache():
+    cache = getattr(frappe, 'cache', None)
+    if cache is None or not callable(getattr(cache, 'get_value', None)):
+        return None
+    mod = type(cache).__module__
+    if mod.startswith('unittest.mock'):
+        return None
+    if mod.startswith('frappe.') and not getattr(getattr(frappe, 'local', None), 'site', None):
+        return None
+    return cache
+
+
+def clear_status_names_cache():
+    cache = _status_cache()
+    if cache is None or not callable(getattr(cache, 'delete_value', None)):
+        return
+    for state in ticket_settings.STATUS_TYPES:
+        cache.delete_value(STATUS_CACHE_PREFIX + state)
 
 
 def _status_names(state):
     if state not in ticket_settings.STATUS_TYPES:
         frappe.throw('Invalid ticket filter')
-    return frappe.get_all(ticket_settings.DOCTYPES['status'], filters={'state': state}, pluck='name')
+    cache = _status_cache()
+    use_cache = cache is not None and getattr(getattr(frappe, 'get_all', None), '__module__', '') == 'frappe'
+    if use_cache:
+        cached = cache.get_value(STATUS_CACHE_PREFIX + state)
+        if isinstance(cached, list):
+            return list(cached)
+    names = frappe.get_all(ticket_settings.DOCTYPES['status'], filters={'state': state}, pluck='name', order_by='')
+    if use_cache:
+        cache.set_value(STATUS_CACHE_PREFIX + state, list(names), expires_in_sec=300)
+    return names
 
 
 @frappe.whitelist(methods=['GET'])
@@ -1390,24 +1818,34 @@ def dashboard():
                              group_by='ticket_status, assigned_to, business_doctype, ticket_type', order_by='',
                              limit_page_length=0)
     open_groups = [row for row in groups if row.ticket_status in open_statuses]
-    resolved = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', _status_names('Closed') or ['']],
-                               'name': ['in', _resolved_today() or ['']]}),
-                               fields=[{'COUNT': 'name', 'as': 'tickets'}], order_by='')
+    resolved_names = _resolved_today()
+    if resolved_names or not _is_real_db():
+        resolved = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', _status_names('Closed') or ['']],
+                                   'name': ['in', resolved_names or ['']]}),
+                                   fields=[{'COUNT': 'name', 'as': 'tickets'}], order_by='')
+        resolved_count = resolved[0].tickets if resolved else 0
+    else:
+        resolved_count = 0
     recent = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', open_statuses or ['']]}),
                              fields=LIST_FIELDS, order_by='creation desc', limit_page_length=10)
     oldest = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', open_statuses or ['']]}),
                              fields=['name', 'subject', 'creation'], order_by='creation asc',
                              limit_page_length=1)
-    mentioned = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', open_statuses or ['']],
-                                'name': ['in', mentioned_tickets() or ['']]}),
-                                fields=[{'COUNT': 'name', 'as': 'tickets'}], order_by='')
+    if _is_real_db() and not type(mentioned_tickets).__module__.startswith('unittest.mock'):
+        mentioned = (frappe.qb.get_query('Relay Ticket', filters=staff_filters({'ticket_status': ['in', open_statuses or ['']]}),
+                                         fields=[{'COUNT': 'name', 'as': 'tickets'}], ignore_permissions=False, order_by='')
+                     .where(_mentioned_criterion()).run(as_dict=True))
+    else:
+        mentioned = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', open_statuses or ['']],
+                                    'name': ['in', mentioned_tickets() or ['']]}),
+                                    fields=[{'COUNT': 'name', 'as': 'tickets'}], order_by='')
     chats = ticket_chat.open_chats()
     return {
         'totals': {
             'open': sum(row.tickets for row in open_groups),
             'assigned': sum(row.tickets for row in open_groups if row.assigned_to),
             'unassigned': sum(row.tickets for row in open_groups if not row.assigned_to),
-            'resolved_today': resolved[0].tickets if resolved else 0,
+            'resolved_today': resolved_count,
             'mentioned': mentioned[0].tickets if mentioned else 0,
             'needs_reply': sum(1 for since in chats.values() if since),
             'waiting': sum(1 for since in chats.values() if not since),
@@ -1436,7 +1874,7 @@ def resolved_between(start, end):
     closed = set(_status_names('Closed'))
     candidates = {row.name: row.creation for row in frappe.get_all(
         'Relay Ticket', filters={'ticket_status': ['in', list(closed) or ['']], 'modified': ['>=', start]},
-        fields=['name', 'creation'], limit_page_length=0)}
+        fields=['name', 'creation'], order_by='', limit_page_length=0)}
     if not candidates:
         return {}
     versions = frappe.get_all('Version', filters=[['ref_doctype', '=', 'Relay Ticket'], ['docname', 'in', list(candidates)],

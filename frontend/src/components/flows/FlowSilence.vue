@@ -46,7 +46,7 @@ defineExpose({ add, full: computed(() => reminders.value.length >= MAX_REMINDERS
 .flow-after { display:grid; grid-template-columns:104px 72px 112px 62px minmax(0,1fr) 28px; gap:8px; align-items:center; font-size:15px; line-height:22px; }
 .flow-after__then { text-align:right; }
 .flow-after__remove { width:28px; height:28px; min-height:28px; color:var(--relay-ink-3); }
-@media (max-width:768px) {
+@media (max-width:820px) {
   .flow-after { grid-template-columns:auto 64px minmax(96px,1fr) 32px; padding-bottom:12px; border-bottom:1px solid var(--relay-stroke); }
   .flow-after > :first-child { min-width:48px; max-width:64px; }
   .flow-after__remove { grid-column:4; grid-row:1; }

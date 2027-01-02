@@ -84,20 +84,51 @@ def file_content(name,source,limit=None):
     return file,raw
 
 
+def _request_file(field='file'):
+    """Return an uploaded Werkzeug FileStorage from multipart FormData if present, else None."""
+    try:
+        req = getattr(frappe, 'request', None)
+        files = getattr(req, 'files', None) if req is not None else None
+        if files and hasattr(files, 'get'):
+            return files.get(field)
+    except RuntimeError:
+        return None
+    return None
+
+
+def read_uploaded_file(uploaded, limit, subject='The attachment'):
+    """Read bounded raw bytes from a multipart uploaded file without base64 overhead."""
+    stream = getattr(uploaded, 'stream', None)
+    raw = stream.read(limit + 1) if stream is not None else uploaded.read(limit + 1)
+    if not isinstance(raw, (bytes, bytearray)):
+        frappe.throw('Invalid file data')
+    raw = bytes(raw)
+    if error := file_limits.size_error(len(raw), limit, subject):
+        frappe.throw(error)
+    return raw
+
+
 @frappe.whitelist(methods=['POST'])
-def upload(message,filename,content_base64):
-    source,channel,_=messaging.readable_source(message)
-    if channel.channel not in ('Telegram','Email','WhatsApp'):frappe.throw('This channel does not support attachments')
-    if not isinstance(filename,str) or not 1<=len(filename)<=120 or any(ord(c)<32 for c in filename) or any(c in filename for c in ('/','\\','"')):
+def upload(message, filename=None, content_base64=None):
+    source, channel, _ = messaging.readable_source(message)
+    if channel.channel not in ('Telegram', 'Email', 'WhatsApp'):
+        frappe.throw('This channel does not support attachments')
+    uploaded = _request_file('file')
+    if uploaded is not None and not filename:
+        filename = os.path.basename(getattr(uploaded, 'filename', '') or '')
+    if not isinstance(filename, str) or not 1 <= len(filename) <= 120 or any(ord(c) < 32 for c in filename) or any(c in filename for c in ('/', '\\', '"')):
         frappe.throw('Use a plain attachment filename of at most 120 characters')
-    limit=file_limits.get_max_bytes()
-    raw=file_limits.get_decoded_bytes(content_base64,limit,'The attachment')
+    limit = file_limits.get_max_bytes()
+    if uploaded is not None:
+        raw = read_uploaded_file(uploaded, limit, 'The attachment')
+    else:
+        raw = file_limits.get_decoded_bytes(content_base64, limit, 'The attachment')
     from frappe.core.doctype.file.utils import get_content_hash
     # A repeated upload, such as a retried send, reuses the same file.
-    name=frappe.db.get_value('File',{'attached_to_doctype':'Relay Message','attached_to_name':source.name,'is_private':1,
-                                     'file_name':filename,'content_hash':get_content_hash(raw)},'name')
-    name=name or save_attachment(filename,raw,source.name).name
-    return {'name':name,'filename':filename,'size':len(raw)}
+    name = frappe.db.get_value('File', {'attached_to_doctype': 'Relay Message', 'attached_to_name': source.name, 'is_private': 1,
+                                        'file_name': filename, 'content_hash': get_content_hash(raw)}, 'name')
+    name = name or save_attachment(filename, raw, source.name).name
+    return {'name': name, 'filename': filename, 'size': len(raw)}
 
 
 def private_file(filename,raw,doctype=None,name=None):

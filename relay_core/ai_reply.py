@@ -193,8 +193,9 @@ def queue(note: str, ticket: str | None = None) -> None:
 def deliver(note: str, ticket: str | None = None) -> None:
     """The background job: hand the chat to its agent with the note, at most once per note. It skips the takeover
     check (staff asked) and leaves the pause as it is. A refusal is logged, never retried."""
-    from frappe_tools.ai.conversation import HandOverError
-    from frappe_tools.ai.conversation import hand_over as send
+    conv = hand_over._conversation_module()
+    if conv is None:
+        return
     if not frappe.cache.set(frappe.cache.make_key(hand_over.CLAIM + note), '1', nx=True, ex=hand_over.CLAIM_SECONDS):
         return
     doc = frappe.get_doc(DOCTYPE, note)
@@ -206,8 +207,8 @@ def deliver(note: str, ticket: str | None = None) -> None:
     body = {**hand_over.payload(anchor),
             'staff_instruction': {**instruction(doc, note_files([note]).get(note, [])), 'ticket': ticket}}
     try:
-        send(skill.ai_model, hand_over.ROUTE, body, headers={'X-Relay-Delivery': note}, timeout=hand_over.TIMEOUT)
-    except HandOverError as error:
+        conv.hand_over(skill.ai_model, hand_over.ROUTE, body, headers={'X-Relay-Delivery': note}, timeout=hand_over.TIMEOUT)
+    except conv.HandOverError as error:
         frappe.log_error(title='Relay AI hand-over failed', message=f'Staff instruction {note} was not accepted: {error}')
 
 

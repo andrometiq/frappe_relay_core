@@ -68,7 +68,7 @@ class QueueCountTests(unittest.TestCase):
         queue_counts.get_counts(['WA-1'], business)
 
         for sql in self.sql + self.unread_sql:
-            self.assertIn("`link_doctype`='Customer' AND `link_name`='CUST-1'", sql)
+            self.assertIn("`tabDynamic Link`.`link_doctype`='Customer' AND `tabDynamic Link`.`link_name`='CUST-1'", sql)
 
     def test_read_denies_users_without_relay_access_and_bad_filters(self):
         self.access.side_effect = PermissionError

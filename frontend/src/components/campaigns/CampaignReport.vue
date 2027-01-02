@@ -113,5 +113,5 @@ async function pick(row) { outcome.value = row.pick; open.value = true; await ne
 .report__counts button:hover { color:var(--relay-ink); text-decoration:underline; }
 .report__counts button:focus-visible { outline:2px solid var(--relay-accent); outline-offset:3px; }
 .report__all { margin-top:-4px; }
-@media (max-width:768px) { .report, .report__groups { gap:18px; } .report__need { padding:16px; } }
+@media (max-width:820px) { .report, .report__groups { gap:18px; } .report__need { padding:16px; } }
 </style>

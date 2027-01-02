@@ -3,9 +3,9 @@
 // A message change carries one `change` key in every room it reaches; `open` holds the keys that also came with
 // message names, which only the rooms of an open conversation send. `unknown` is a message change without a key.
 export function realtimeRefreshQueue(refresh, visible, delay = 150) {
-  const kinds = new Set(), messages = new Set(), changes = new Set(), open = new Set()
+  const kinds = new Set(), messages = new Set(), changes = new Set(), open = new Set(), ownReads = []
   let timer, running = false, disposed = false, unknown = false
-  function schedule(kind, names = [], change = null) {
+  function schedule(kind, names = [], change = null, detail = null) {
     if (disposed) return
     if (kind) kinds.add(kind)
     for (const name of names) messages.add(name)
@@ -13,13 +13,14 @@ export function realtimeRefreshQueue(refresh, visible, delay = 150) {
       if (!change) unknown = true
       else { changes.add(change); if (names.length) open.add(change) }
     }
+    if (kind === 'own_reads' && detail) ownReads.push(detail)
     if (!timer && !running && visible() && kinds.size) timer = setTimeout(flush, delay)
   }
-  function clear() { kinds.clear(); messages.clear(); changes.clear(); open.clear(); unknown = false }
+  function clear() { kinds.clear(); messages.clear(); changes.clear(); open.clear(); ownReads.length = 0; unknown = false }
   async function flush() {
     timer = null
     if (disposed || running || !visible() || !kinds.size) return
-    const batch = { kinds: new Set(kinds), messages: new Set(messages), changes: new Set(changes), open: new Set(open), unknown }
+    const batch = { kinds: new Set(kinds), messages: new Set(messages), changes: new Set(changes), open: new Set(open), ownReads: [...ownReads], unknown }
     clear()
     running = true
     try { await refresh(batch) }
@@ -33,7 +34,7 @@ export function realtimeRefreshQueue(refresh, visible, delay = 150) {
 // A view that lists 'receipts' gets a delivery status change under that kind instead of 'messages'.
 export function scheduleEvent(queue, kinds, event) {
   const kind = event?.receipt && kinds.includes('receipts') ? 'receipts' : event?.kind
-  if (kind === 'reconnect' || kind === 'permissions' || kinds.includes(kind)) queue.schedule(kind, Array.isArray(event.messages) ? event.messages : [], event.change)
+  if (kind === 'reconnect' || kind === 'permissions' || kinds.includes(kind)) queue.schedule(kind, Array.isArray(event.messages) ? event.messages : [], event.change, kind === 'own_reads' ? event : null)
 }
 
 // True when a batch holds only delivery status changes, which change no list row, count or reply window.
@@ -46,8 +47,9 @@ export function isReceiptsOnly(kinds) {
 export function listRefresh(kinds) {
   const only = allowed => kinds?.size > 0 && [...kinds].every(kind => allowed.includes(kind))
   if (only(['receipts'])) return 'none'
-  if (only(['receipts', 'reads', 'chats'])) return 'selected'
-  if (only(['receipts', 'reads', 'chats', 'messages'])) return 'loaded'
+  if (only(['receipts', 'own_reads'])) return 'own_reads'
+  if (only(['receipts', 'reads', 'chats', 'own_reads'])) return 'selected'
+  if (only(['receipts', 'reads', 'chats', 'own_reads', 'messages'])) return 'loaded'
   return 'reload'
 }
 
@@ -55,15 +57,21 @@ export function listRefresh(kinds) {
 // held kind when release() is called after the load. A refresh that a page load cancelled is held the same way.
 export function heldRefresh(isLoading, refresh) {
   let held = null
-  function hold(kinds) { if (isLoading()) held = new Set([...(held || []), ...(kinds || [])]) }
+  let heldOwnReads = []
+  function hold(kinds, ownReads = []) {
+    if (isLoading()) {
+      held = new Set([...(held || []), ...(kinds || [])])
+      if (ownReads?.length) heldOwnReads.push(...ownReads)
+    }
+  }
   return {
     hold,
-    refresh(batch = {}) { return isLoading() ? hold(batch.kinds) : refresh(batch) },
+    refresh(batch = {}) { return isLoading() ? hold(batch.kinds, batch.ownReads) : refresh(batch) },
     release() {
       if (!held) return
-      const kinds = held
-      held = null
-      return refresh({ kinds })
+      const kinds = held, ownReads = heldOwnReads
+      held = null; heldOwnReads = []
+      return refresh({ kinds, ownReads })
     },
   }
 }

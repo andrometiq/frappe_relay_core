@@ -180,3 +180,64 @@ class LegacyEmailAncestryTests(unittest.TestCase):
         self.assertIsNone(business)
         self.assertEqual(context['business_rule'], 'triage_conflicting_references')
         self.assertLessEqual(self.fake.db.get_value.call_count, 100)
+
+
+class LightweightBusinessAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.store = {}
+        class FakeCache:
+            def __init__(self, store): self.store = store
+            def get_value(self, key): return self.store.get(key)
+            def set_value(self, key, value, expires_in_sec=None): self.store[key] = value
+            def delete_value(self, key): self.store.pop(key, None)
+
+        self.fake = SimpleNamespace(
+            session=SimpleNamespace(user='agent'),
+            cache=FakeCache(self.store),
+            db=Mock(),
+            get_doc=Mock(),
+            get_all=Mock(return_value=['Customer']),
+            _dict=_dict,
+            DoesNotExistError=LookupError,
+            PermissionError=PermissionError,
+            throw=lambda msg, exc=ValueError: (_ for _ in ()).throw(exc(msg)),
+        )
+        self.fake.db.exists.return_value = True
+        self.fake.db.get_value.return_value = _dict(name='C1', customer_name='Acme', territory='North')
+        self.fake.db.sql.return_value = [(1,)]
+        self.enterContext(patch.object(access, 'frappe', self.fake))
+
+    def test_require_business_access_and_business_record_never_call_get_doc(self):
+        with patch.object(access, 'allowed_types', return_value={'Customer'}), \
+                patch('relay_core.team_access.covered_query', return_value=None):
+            self.assertEqual(access.require_business_access('Customer', 'C1'), 'C1')
+            rec = access.business_record('Customer', 'C1', ['customer_name', 'territory'])
+            self.assertEqual((rec.doctype, rec.name, rec.customer_name, rec.territory), ('Customer', 'C1', 'Acme', 'North'))
+            self.fake.get_doc.assert_not_called()
+
+            self.fake.db.exists.return_value = False
+            with self.assertRaises(LookupError):
+                access.require_business_access('Customer', 'MISSING')
+            self.fake.db.get_value.return_value = None
+            with self.assertRaises(LookupError):
+                access.business_record('Customer', 'MISSING', ['customer_name'])
+
+        with patch.object(access, 'allowed_types', return_value={'Customer'}), \
+                patch('relay_core.team_access.covered_query', return_value="SELECT name FROM `tabCustomer` WHERE territory='North'"):
+            self.fake.db.exists.return_value = True
+            self.fake.db.get_value.return_value = _dict(name='C2', customer_name='South Co')
+            self.fake.db.sql.return_value = []
+            with self.assertRaises(PermissionError):
+                access.require_business_access('Customer', 'C2')
+            with self.assertRaises(PermissionError):
+                access.business_record('Customer', 'C2', ['customer_name'])
+            self.fake.get_doc.assert_not_called()
+
+    def test_enabled_business_types_caches_and_invalidates_cleanly(self):
+        self.assertEqual(access.enabled_business_types(), {'Customer'})
+        self.assertEqual(access.enabled_business_types(), {'Customer'})
+        self.assertEqual(self.fake.get_all.call_count, 1)
+        self.fake.get_all.return_value = ['Customer', 'Supplier']
+        access.clear_enabled_business_types_cache()
+        self.assertEqual(access.enabled_business_types(), {'Customer', 'Supplier'})
+        self.assertEqual(self.fake.get_all.call_count, 2)

@@ -8,7 +8,7 @@ import { useMobileLayout } from '../../composables/useMobileLayout'
 import { sizeLabel } from './attachmentFormats'
 import { composerActions } from '../../services/composerActions'
 import { messagesKey } from '../../composables/messagesContext'
-import { coreApi } from '../../services/coreApi'
+import { coreApi, postForm } from '../../services/coreApi'
 import { randomUUID } from '../../services/crypto'
 import { addressList, compositionScope, emailComposition, channelStatus } from '../../services/channelComposition'
 import { useStoredDraft } from '../../composables/useStoredDraft'
@@ -46,6 +46,12 @@ function modeChanged(mode) {
   Object.assign(draft, {mode, to:composition.to, cc:composition.cc, bcc:'', subject:composition.subject})
   if (mode === 'forward' && !draft.body.trim()) draft.body = composition.body
 }
+function bodyKeydown(event) {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.repeat && !disabled.value && draft.body.trim()) {
+    event.preventDefault()
+    send()
+  }
+}
 async function attach(event) {
   const files = [...event.target.files]; event.target.value = ''; error.value = ''
   const limit = capabilities.value.max_file_bytes
@@ -54,9 +60,20 @@ async function attach(event) {
   }
   sending.value = true; activity.value = 'Uploading…'
   try {
+    const sendForm = typeof postForm === 'function' ? postForm : coreApi?.postForm
     for (const file of files) {
-      const content = await new Promise((resolve,reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',')[1]); reader.onerror = () => reject(Error('Could not read attachment')); reader.readAsDataURL(file) })
-      draft.attachments.push(await coreApi('attachments.upload', {message:anchor.name,filename:file.name,content_base64:content},true))
+      let uploaded
+      if (typeof File !== 'undefined' && file instanceof File && typeof FormData !== 'undefined' && sendForm) {
+        const form = new FormData()
+        form.append('message', anchor.name)
+        form.append('filename', file.name)
+        form.append('file', file, file.name)
+        uploaded = await sendForm('attachments.upload', form)
+      } else {
+        const content = await new Promise((resolve,reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',')[1]); reader.onerror = () => reject(Error('Could not read attachment')); reader.readAsDataURL(file) })
+        uploaded = await coreApi('attachments.upload', {message:anchor.name,filename:file.name,content_base64:content},true)
+      }
+      draft.attachments.push(uploaded)
     }
   } catch (e) { error.value = e.message }
   finally { sending.value = false }
@@ -141,27 +158,56 @@ useRealtimeRefresh([],['message_actions'],check)
     <template v-else>
       <ReplyLock v-if="lock" :lock="lock" />
       <ComposerTabs mode="reply" :disabled="sending || busy" @mode="value => value === 'note' && moreAction('note')">
-        <template #reply><Dropdown :options="modeOptions" placement="top" touch-targets><button type="button" class="hit-zone email-mode" aria-pressed="true" title="Reply, Reply all or Forward" :disabled="disabled">{{ emailModes.find(([value]) => value === draft.mode)?.[1] }}<FeatherIcon name="chevron-down" :size="13" /></button></Dropdown></template>
+        <template #reply>
+          <Dropdown :options="modeOptions" placement="top" touch-targets>
+            <button type="button" class="hit-zone email-mode" aria-pressed="true" title="Reply, Reply all or Forward" :disabled="disabled">
+              {{ emailModes.find(([value]) => value === draft.mode)?.[1] }}<FeatherIcon name="chevron-down" :size="13" />
+            </button>
+          </Dropdown>
+        </template>
       </ComposerTabs>
       <div v-if="lock && draft.mode === 'reply'" class="email-actions">
-        <Button :label="fieldsOpen ? 'Hide recipients' : 'To and subject'" variant="ghost" :aria-expanded="fieldsOpen" @click="fieldsOpen = !fieldsOpen" /></div>
+        <Button class="hit-zone" :label="fieldsOpen ? 'Hide recipients & subject' : 'To, CC & subject'" variant="ghost" size="xs" :aria-expanded="fieldsOpen" @click="fieldsOpen = !fieldsOpen" />
+      </div>
       <template v-if="fieldsShown">
-      <div class="email-address-row"><FormControl v-model="draft.to" class="email-inline-field" label="To" aria-label="To" :disabled="disabled" required /><Button label="CC / BCC" variant="ghost" :aria-expanded="recipientsOpen" @click="recipientsOpen = !recipientsOpen" /></div>
-      <div v-if="recipientsOpen" class="grid gap-2 sm:grid-cols-2"><FormControl v-model="draft.cc" label="CC" :disabled="disabled" /><FormControl v-model="draft.bcc" label="BCC (private delivery audit only)" :disabled="disabled" /></div>
-      <FormControl v-model="draft.subject" class="email-inline-field" label="Subject" aria-label="Subject" maxlength="998" :disabled="disabled" required />
-      <details class="email-signature"><summary>Signature &amp; sender</summary><p>From {{ anchor.channel_title || 'the configured email account' }}. Review recipients before sending.</p><FormControl v-model="draft.signature" label="Signature" type="textarea" maxlength="2000" :disabled="disabled" /><Button label="Save my signature" :disabled="disabled" @click="saveSignature" /></details>
+        <div class="email-address-row">
+          <FormControl v-model="draft.to" class="email-inline-field" label="To" aria-label="To" :disabled="disabled" required />
+          <Button class="hit-zone" label="CC / BCC" variant="ghost" size="xs" :aria-expanded="recipientsOpen" @click="recipientsOpen = !recipientsOpen" />
+        </div>
+        <div v-if="recipientsOpen" class="email-cc-grid">
+          <FormControl v-model="draft.cc" label="CC" :disabled="disabled" />
+          <FormControl v-model="draft.bcc" label="BCC (private delivery audit)" :disabled="disabled" />
+        </div>
+        <FormControl v-model="draft.subject" class="email-inline-field" label="Subject" aria-label="Subject" maxlength="998" :disabled="disabled" required />
+        <details class="email-signature">
+          <summary class="hit-zone">Signature &amp; sender</summary>
+          <p>From {{ anchor.channel_title || 'the configured email account' }}. Review recipients before sending.</p>
+          <FormControl v-model="draft.signature" label="Signature" type="textarea" maxlength="2000" :disabled="disabled" />
+          <Button label="Save my signature" size="xs" class="mt-2" :disabled="disabled" @click="saveSignature" />
+        </details>
       </template>
-      <div v-if="draft.attachments.length" class="email-attachments"><span v-for="(file,index) in draft.attachments" :key="file.name">{{ file.filename }} <Button label="Remove" :disabled="disabled" @click="draft.attachments.splice(index,1)" /></span></div>
-      <div class="composer-writing">
-        <FormControl v-model="draft.body" class="email-body" label="Message" aria-label="Message" type="textarea" rows="2" placeholder="Write an email…" :disabled="disabled" required />
+      <div v-if="draft.attachments.length" class="email-attachments">
+        <span v-for="(file,index) in draft.attachments" :key="file.name" class="email-attachment-chip">
+          <FeatherIcon name="paperclip" :size="12" />
+          <span>{{ file.filename }}</span>
+          <button type="button" class="hit-zone" :aria-label="`Remove ${file.filename}`" :disabled="disabled" @click="draft.attachments.splice(index,1)"><FeatherIcon name="x" :size="12" /></button>
+        </span>
+      </div>
+      <div class="composer-writing" @keydown="bodyKeydown">
+        <FormControl v-model="draft.body" class="email-body" label="Message" aria-label="Message" type="textarea" rows="3" placeholder="Write an email reply…" :disabled="disabled" required />
       </div>
       <div class="composer-toolbar">
-        <ComposerMore :actions="actions" :disabled="sending || busy" @action="moreAction"><template #details>From {{ anchor.channel_title || 'the configured email account' }}<p>To {{ draft.to }}</p></template></ComposerMore>
-        <Button v-if="!locked" class="email-send composer-send hit-zone" type="submit" :label="isMobile ? '' : 'Send email'" aria-label="Send email" icon-left="send" variant="solid" :disabled="disabled || !draft.body.trim()" :loading="sending" :title="draft.body.trim() ? 'Send email' : 'Type a message first'" />
+        <ComposerMore :actions="actions" :disabled="sending || busy" @action="moreAction">
+          <template #details>From {{ anchor.channel_title || 'the configured email account' }}<p>To {{ draft.to }}</p></template>
+        </ComposerMore>
+        <Button class="composer-tool hit-zone" icon="paperclip" variant="ghost" aria-label="Attach files" title="Attach files" :disabled="disabled" @click="fileInput?.click()" />
+        <span v-if="!isMobile" class="email-kbd-hint">Ctrl+Enter to send</span>
+        <Button v-if="!locked" class="email-send composer-send hit-zone" type="submit" :label="isMobile ? '' : 'Send email'" aria-label="Send email" icon-left="send" variant="solid" :disabled="disabled || !draft.body.trim()" :loading="sending" :title="draft.body.trim() ? 'Send email · Ctrl+Enter' : 'Type a message first'" />
       </div>
       <input ref="fileInput" type="file" multiple hidden :disabled="disabled" @change="attach" />
       <p v-if="sending" role="status" class="composer-status">{{ activity }}</p>
-      <ErrorMessage :message="error" /><p v-if="notice" role="status">{{ notice }}</p>
+      <ErrorMessage v-if="error" class="mx-3 mb-2" :message="error" />
+      <p v-if="notice" role="status" class="composer-status mx-3 mb-2">{{ notice }}</p>
       <div v-if="locked" class="email-recovery">
         <p role="status">{{ channelStatus({status:draft.request.status,provider_context: { provider: 'Email' } }) }} · This attempt is saved. Checking its status does not send another email.</p>
         <Button v-if="draft.request.status!=='Rejected'" label="Check status" :loading="sending" @click="check" />
@@ -172,25 +218,33 @@ useRealtimeRefresh([],['message_actions'],check)
   </form>
 </template>
 <style scoped>
-.email-actions, .email-address-row { display:flex; align-items:center; gap:8px; min-width:0; padding:0 8px; }
-.email-actions :deep(.relay-button) { min-height:28px; height:28px; font-size:12.5px; color:var(--relay-ink-3); }
+.email-actions { display:flex; align-items:center; gap:8px; min-width:0; padding:2px 10px; }
+.email-address-row { display:flex; align-items:center; gap:8px; min-width:0; padding:0; border-top:1px solid var(--relay-stroke); }
 .email-mode { display:inline-flex; align-items:center; gap:4px; }
-.email-address-row, .email-inline-field, .email-signature, .email-attachments { margin:0 12px; }
-.email-address-row > .relay-field { flex:1; min-width:0; }
-.email-inline-field { border-top:1px solid var(--relay-stroke); min-height:48px; display:grid; grid-template-columns:58px minmax(0,1fr); align-items:center; gap:8px; }
-.email-inline-field :deep(input) { border:0; border-radius:0; background:transparent; }
+.email-address-row, .email-inline-field, .email-signature, .email-attachments, .email-cc-grid { margin:0 12px; }
+.email-address-row > .relay-field,
+.email-address-row > .email-inline-field { flex:1; min-width:0; margin:0; padding:0; border-top:0; }
+.email-cc-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; padding:6px 0; }
+.email-inline-field { border-top:1px solid var(--relay-stroke); min-height:38px; display:grid; grid-template-columns:56px minmax(0,1fr); align-items:center; gap:8px; }
+.email-inline-field :deep(input) { min-height:36px; border:0; border-radius:0; background:transparent; box-shadow:none; }
 .email-inline-field :deep(.relay-field__label) { margin:0; white-space:nowrap; }
 .email-body { flex:1; min-width:0; }
 .email-body :deep(.relay-field__label) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-.email-body :deep(textarea) { min-height:64px; max-height:130px; overflow-y:auto !important; border:0; background:transparent; }
-.email-signature { font-size:12px; color:var(--relay-ink-3); }
-.email-signature summary { display:flex; align-items:center; min-height:44px; cursor:pointer; }
-.email-signature p { margin-bottom:8px; }
-.email-attachments { display:flex; flex-wrap:wrap; gap:8px; overflow-wrap:anywhere; }
-.email-recovery { display:flex; flex-wrap:wrap; gap:8px; padding:12px; border:1px solid var(--relay-control-border); border-radius:8px; background:var(--relay-layer); font-size:13px; }
+.email-body :deep(textarea) { min-height:66px; max-height:150px; overflow-y:auto !important; border:0; background:transparent; padding:8px 0; box-shadow:none; }
+.email-signature { font-size:12px; color:var(--relay-ink-soft); padding:4px 0; border-top:1px solid var(--relay-stroke); }
+.email-signature summary { display:flex; align-items:center; min-height:28px; cursor:pointer; }
+.email-signature p { margin:4px 0 8px; }
+.email-attachments { display:flex; flex-wrap:wrap; gap:6px; padding:6px 0; }
+.email-attachment-chip { display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 8px; border:1px solid var(--relay-stroke); border-radius:999px; background:var(--relay-panel); color:var(--relay-ink); font-size:11.5px; }
+.email-attachment-chip span { max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.email-attachment-chip button { display:grid; place-items:center; width:16px; height:16px; min-width:0; min-height:0; color:var(--relay-ink-soft); }
+.email-attachment-chip button:hover { color:var(--relay-ink); }
+.email-kbd-hint { margin-left:auto; margin-right:8px; color:var(--relay-ink-soft); font-size:11px; white-space:nowrap; }
+.email-recovery { display:flex; flex-wrap:wrap; gap:8px; margin:0 12px 10px; padding:10px 12px; border:1px solid var(--relay-stroke-strong); border-radius:8px; background:var(--relay-panel); font-size:12.5px; }
 .email-recovery p { flex-basis:100%; }
 .email-composer :deep(.relay-button__label) { position:static; width:auto; height:auto; clip-path:none; overflow:visible; }
-@media (max-width:768px) {
+@media (max-width:820px) {
+  .email-cc-grid { grid-template-columns:1fr; }
   .email-body :deep(textarea) { font-size:16px; }
 }
 </style>

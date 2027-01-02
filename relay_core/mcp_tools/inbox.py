@@ -67,28 +67,61 @@ def inbox_list(mode='all', query='', channel=None, team=None, starred=0, folder=
 def messages_list_unread(channel=None, limit=20, after=None):
     from relay_core.inbox import directory
     page = directory(mode='unread', channel=channel, after=after, limit=limit, with_total=1)
+    newest = newest_of(page['items'], channel)
     chats, left, rest = [], limit, page['next']
     for position, row in enumerate(page['items']):
         count = min(row.get('unread') or 0, UNREAD_PER_CHAT, left)
-        incoming = unread_of(row['name'], count, channel) if count else []
+        incoming = unread_of(row['name'], count, channel, newest.get(row['name'])) if count else []
         if incoming:
             left -= len(incoming)
             chats.append({'contact': row['name'], **brief(row, ('display_name', 'unread', 'channel', 'provider', 'business')), 'messages': incoming})
         if left <= 0 and position + 1 < len(page['items']):
             rest = {'after': row['name']}  # The chats after this one come with the next call.
             break
+    types = channel_types({message['channel'] for chat in chats for message in chat['messages'] if message.get('channel')})
+    for message in (message for chat in chats for message in chat['messages']):
+        message['channel_type'] = types.get(message.get('channel'))
     return {'chats': chats, 'next': rest, 'total': page['total']}
 
 
-def unread_of(contact, count, channel):
-    """The newest `count` customer messages, also when replies were sent between them."""
+def newest_of(chats, channel):
+    """{contact: its newest messages, oldest first} of a page of chats in one query. Empty for one chat, which unread_of reads."""
+    import frappe
+
+    from relay_core.business_access import _is_real_db
+    from relay_core.message_display import business_choice_label
+    from relay_core.timeline import page_query
+    chats = [row for row in chats if row.get('unread')]
+    if len(chats) < 2 or not _is_real_db():
+        return {}
+    fields = ['name', 'relay_contact', 'channel', 'content', 'direction', 'status', 'creation', 'sent_at', 'message_type', 'message_data',
+              'provider_context', 'transcript', 'delivery_error', 'business_doctype', 'business_name']
+    filters = {'channel': channel} if channel else {}
+    pages = [page_query(fields, {**filters, 'relay_contact': row['name']}, min(row['unread'], UNREAD_PER_CHAT)) for row in chats]
+    union = pages[0]
+    for page in pages[1:]:
+        union = union * page
+    rows = union.run(as_dict=True)
+    readable = set(frappe.get_list('Relay Channel', filters={'name': ['in', sorted({row.channel for row in rows if row.channel})]},
+                                   pluck='name', order_by='', limit_page_length=0)) if rows else set()
+    found = {}
+    for row in sorted(rows, key=lambda row: (row.sent_at or row.creation, row.name)):
+        if row.channel in readable:
+            row.content = business_choice_label(row) or row.content
+            found.setdefault(row.relay_contact, []).append(row)
+    return found
+
+
+def unread_of(contact, count, channel, newest=None):
+    """The newest `count` customer messages, also when replies were sent between them. `newest` holds the last messages when they
+    are read already."""
     from relay_core import api
+    rows = [row for row in newest or [] if row.get('direction') == 'Incoming']
     for size in (count, UNREAD_PER_CHAT * 5):
-        rows = [row for row in api.messages(contact, limit=size, channel=channel)['items'] if row.get('direction') == 'Incoming']
         if len(rows) >= count:
             break
-    types = channel_types({row['channel'] for row in rows if row.get('channel')})
-    return [{**listed(row), 'channel_type': types.get(row.get('channel'))} for row in rows[-count:]]
+        rows = [row for row in api.messages(contact, limit=size, channel=channel)['items'] if row.get('direction') == 'Incoming']
+    return [listed(row) for row in rows[-count:]]
 
 
 @tool('messages_list', READ, obj({'contact': CONTACT, 'before': MESSAGE, 'channel': CURSOR, 'query': {'type': 'string', 'maxLength': 200},

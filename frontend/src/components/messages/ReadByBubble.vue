@@ -29,7 +29,7 @@ onBeforeUnmount(close)
 </script>
 <template>
  <div v-if="readers.length" class="message-readers" @pointerdown.stop>
-  <button ref="trigger" type="button" class="reader-summary" aria-label="Open team read details" :title="'Seen by ' + readers.map(name).join(', ')" :aria-expanded="open" @click.stop="toggle">
+  <button ref="trigger" type="button" class="reader-summary hit-zone" aria-label="Open team read details" :title="'Seen by ' + readers.map(name).join(', ')" :aria-expanded="open" @click.stop="toggle">
    <span class="read-coverage" :class="{complete:coverage?.complete}">Seen by<template v-if="readers.length > 2"> {{readers.length}}</template></span>
    <span class="reader-stack" aria-hidden="true"><span v-for="reader in readers.slice(0,2)" :key="reader.user" class="reader-avatar" :class="avatarTone(name(reader))"><img v-if="avatar(reader)" :src="avatar(reader)" alt="" /><em v-else>{{initials(reader)}}</em></span></span>
   </button>
@@ -43,7 +43,7 @@ onBeforeUnmount(close)
 </template>
 <style scoped>
 .message-readers{position:absolute;right:0;top:calc(100% + 4px);z-index:3}
-.reader-summary{display:flex;align-items:center;gap:4px;min-width:0;min-height:0;padding:0;border-radius:10px;cursor:pointer;border:0;background:transparent}
+.reader-summary{display:flex;align-items:center;gap:4px;height:22px;min-width:0;min-height:22px;padding:0;border-radius:10px;cursor:pointer;border:0;background:transparent}
 .reader-stack{display:flex}.reader-stack>.reader-avatar:first-child{margin-left:0}.reader-avatar{display:grid;place-items:center;width:20px;height:20px;margin-left:-4px;border-radius:50%;flex:0 0 auto;overflow:hidden;border:1.5px solid var(--relay-layer-strong);background:var(--relay-tone,#5b6b7f);color:#fff}
 .reader-avatar img{width:100%;height:100%;object-fit:cover}.reader-avatar em{font-size:8.5px;font-style:normal;font-weight:600;letter-spacing:-.02em}
 .read-coverage{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:400;white-space:nowrap;@apply text-ink-gray-5}.read-coverage.complete{@apply text-ink-blue-2}

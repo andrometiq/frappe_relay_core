@@ -128,5 +128,5 @@ test('the selection checkbox takes the avatar column and the outline stays insid
   assert.match(style, /\.is-selecting \.message-group-avatar, \.conversation-bubble\.is-selecting > \.message-footer > time \{ visibility:hidden; \}/)
   assert.match(style, /\.is-selected \{ outline:2px solid var\(--relay-accent\); outline-offset:-2px; \}/)
   const mobile = await readFile(new URL('../src/mobile.css', import.meta.url), 'utf8')
-  assert.match(mobile, /\.is-mine>\.message-selection-check\{left:auto;right:20px\}/, 'On a phone own messages keep the checkbox on the avatar side')
+  assert.match(mobile, /\.is-outgoing>\.message-selection-check\{left:auto;right:20px\}/, 'On a phone outgoing messages keep the checkbox on the avatar side')
 })

@@ -26,11 +26,34 @@ test('the tab bar uses the same gating as the rail', () => {
   assert.deepEqual(names(more), ['Contacts'])
 })
 
+test('Templates tab hides when the templates WhatsApp section is disabled', () => {
+  const admin = { configure: true, teams: true, enabled_channels: ['WhatsApp'] }
+  const items = navigation.filter(item => navAllowed(item, admin))
+  const withoutTemplates = splitMobileNav(items, [{ name: 'campaigns', label: 'Bulk campaigns' }])
+  assert.deepEqual(names(withoutTemplates.tabs), ['Messages', 'Tickets'])
+  const withTemplates = splitMobileNav(items, [{ name: 'templates', label: 'Templates' }, { name: 'campaigns', label: 'Bulk campaigns' }])
+  assert.deepEqual(names(withTemplates.tabs), ['Messages', 'Tickets', 'WhatsApp'])
+})
+
 test('Templates lights only on its own section; other WhatsApp sections and More pages light More', () => {
   const { tabs } = splitMobileNav(navigation)
   assert.equal(activeMobileTab(tabs, 'WhatsApp', 'templates'), 'WhatsApp')
   for (const section of ['campaigns', 'forms', 'billing', 'account']) assert.equal(activeMobileTab(tabs, 'WhatsApp', section), 'More')
   assert.equal(activeMobileTab(tabs, 'Messages', ''), 'Messages')
+  assert.equal(activeMobileTab(tabs, 'Contacts', ''), 'More')
+})
+
+test('when Channels is present, mobile tab bar shows Inbox, Tickets and Channels and lights Channels on Channels or WhatsApp', () => {
+  const withChannels = [...navigation, { name: 'Channels', label: 'Channels', icon: 'radio' }]
+  const admin = { configure: true, teams: true, enabled_channels: ['WhatsApp'] }
+  const { tabs, more } = splitMobileNav(withChannels.filter(item => navAllowed(item, admin)), [{ name: 'templates' }, { name: 'campaigns' }])
+  assert.deepEqual(names(tabs), ['Messages', 'Tickets', 'Channels'])
+  assert.deepEqual(tabs.map(tab => tab.label), ['Inbox', 'Tickets', 'Channels'])
+  assert.equal(tabs[2].icon, 'radio')
+  assert.deepEqual(names(more), ['Contacts', 'Skills', 'Teams', 'Settings'])
+  assert.equal(activeMobileTab(tabs, 'Channels', ''), 'Channels')
+  assert.equal(activeMobileTab(tabs, 'WhatsApp', 'templates'), 'Channels')
+  assert.equal(activeMobileTab(tabs, 'WhatsApp', 'campaigns'), 'Channels')
   assert.equal(activeMobileTab(tabs, 'Contacts', ''), 'More')
 })
 

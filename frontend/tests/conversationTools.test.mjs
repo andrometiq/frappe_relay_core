@@ -8,10 +8,13 @@ test('the chat header has no assignment control', async () => {
   assert.doesNotMatch(await read('components/messages/ConversationTools.vue'), /Assign|assignment|teams\.assign/)
 })
 
-test('the More menu lists delivery failures, notes, topics and search, and the header has no ticket button', () => {
-  const menu = connected.split('const menuActions = computed')[1].split('const channelLine')[0]
-  assert.deepEqual([...menu.matchAll(/label:'([^']+)'/g)].map(match => match[1]), ['Delivery failures and retry', 'Internal notes', 'Topics', 'Search conversation'])
-  assert.doesNotMatch(connected, /Create ticket from this chat|conversation-ticket/)
+test('the More menu lists notes, topics, cases, delivery failures, and search, and desktop header offers a quick Ticket action', () => {
+  const menu = connected.split('const menuActions = computed')[1].split('function retryMessage')[0]
+  const labels = [...menu.matchAll(/label:\s*'([^']+)'/g)].map(match => match[1])
+  for (const expected of ['Internal notes', 'Topics', 'Cases', 'Delivery failures and retry', 'Search conversation']) {
+    assert.ok(labels.includes(expected), `menuActions should include "${expected}"`)
+  }
+  assert.match(connected, /class="header-ticket-btn"[^>]*label="Ticket"/)
 })
 
 test('the More menu is one dropdown that closes itself on choice', async () => {
@@ -24,14 +27,14 @@ test('only one side panel is open at a time and the details button toggles the d
   assert.match(connected, /const panel = ref\(''\);/)
   assert.match(connected, /notesOpen = computed\(\(\) => panel\.value === 'notes'/)
   assert.match(connected, /searchOpen = computed\(\(\) => panel\.value === 'search'\)/)
-  assert.match(connected, /contextShown = computed\(\(\) => panel\.value === 'contact' \|\| \(!panel\.value && detailsPreferred\.value && docked\.value && !isMobile\.value\)\)/,
-    'Wide screens keep the details panel open until another panel takes its place')
-  assert.match(connected, /panel\.value = detailsPreferred\.value \? 'contact' : ''/)
-  assert.match(connected, /function closeDetails\(\) \{ linking\.value = false; rememberDetails\(false\); panel\.value = ''; \}/)
-  assert.match(connected, /<ChatPanel v-if="contextShown && !isMobile" [^>]*@close="closeDetails">/, 'The X closes a panel that opened by default and remembers it')
+  assert.match(connected, /const drawerOpen = ref\(false\);/, 'Calm 3-pane default starts with the right record drawer closed')
+  assert.match(connected, /contextShown = computed\(\(\) => panel\.value === 'contact' \|\| \(!panel\.value && drawerOpen\.value && !isMobile\.value\)\)/)
+  assert.match(connected, /panel\.value = next \? 'contact' : ''/)
+  assert.match(connected, /function closeDetails\(\) \{ linking\.value = false; drawerOpen\.value = false; panel\.value = ''; \}/)
+  assert.match(connected, /<ChatPanel v-if="contextShown && !isMobile" [^>]*@close="closeDetails">/)
   assert.match(connected, /'panel-overlay': !docked/, 'A screen too narrow for a docked panel opens it over the chat')
   assert.doesNotMatch(connected, /contextOpen|notesOpen\.value = |searchOpen\.value = /)
-  assert.match(connected, /<Button :icon="isMobile \? 'info' : 'panel-right'" aria-label="Details"[^>]*@click="toggleInfo"/)
+  assert.match(connected, /<Button :icon="isMobile \? 'info' : 'panel-right'"[^>]*aria-label="Details"[^>]*@click="toggleInfo"/)
   assert.match(connected, /else if \(infoOpen\.value\) closeInfo\(\)/)
 })
 
@@ -39,7 +42,7 @@ test('the header second line names the person, then phone, email and channel', (
   assert.match(connected, /whoLine = computed\(\(\) => \[whoName\.value, phone\.value, email\.value, channelCaption\.value\]/)
   assert.match(connected, /contactRecord\.value\?\.phone/, 'The saved mobile shows in an email chat too')
   assert.match(connected, /contactRecord\.value\?\.email/, 'The saved email shows in a WhatsApp chat too')
-  assert.equal((connected.match(/<ContactEndpoints :phone="phone" :email="email" \/>/g) || []).length, 3, 'Phone and wide headers and the info panel mark each address')
+  assert.equal((connected.match(/<ContactEndpoints :phone="phone" :email="email" \/>/g) || []).length, 2, 'Phone and wide headers mark each address')
 })
 
 test('a switched-off channel shows a plain banner in place of replies', () => {
@@ -67,7 +70,8 @@ test('both composers show the reply lock of the open thread and no channel menu'
 
 test('a reply shows a quote strip with the author and a cancel button', async () => {
   const composer = await read('components/messages/MessageComposer.vue')
-  assert.match(composer, /class="composer-quote-body"><strong>\{\{ source\.direction === 'Outgoing' \? 'You'/)
+  assert.match(composer, /const quoteAuthor = computed\(\(\) => source\.value\?\.sender\?\.name \|\| \(source\.value\?\.direction === 'Outgoing' \? 'You'/)
+  assert.match(composer, /class="composer-quote-body"><strong>\{\{ quoteAuthor \}\}<\/strong>/)
   assert.match(composer, /aria-label="Cancel reply"/)
   assert.doesNotMatch(composer, /Replying to/)
   assert.match(connected, /@reply="replyTo"/)

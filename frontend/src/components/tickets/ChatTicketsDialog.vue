@@ -34,7 +34,7 @@ const clear = () => { filters.value = emptyChatTicketFilters(); query.value = ''
       <ChoiceField v-model="filters.statuses" multiple :field="statusField" />
       <RemoteLinkField v-model="filters.assignedTo" :field="ownerField" />
       <FormControl v-if="settings.types.length" v-model="filters.ticketType" type="select" label="Type" :options="typeOptions" />
-      <button v-if="hasChatTicketFilters({ ...filters, query })" type="button" class="chat-ticket-clear" @click="clear">Clear filters</button>
+      <button v-if="hasChatTicketFilters({ ...filters, query })" type="button" class="chat-ticket-clear hit-zone" @click="clear">Clear filters</button>
     </div>
     <ErrorMessage :message="error" />
     <div ref="root" class="chat-ticket-results" :aria-busy="busy ? 'true' : undefined">
@@ -49,7 +49,8 @@ const clear = () => { filters.value = emptyChatTicketFilters(); query.value = ''
 <style scoped>
 .chat-ticket-filters { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); align-items:end; gap:10px; margin-bottom:12px; }
 .chat-ticket-search { grid-column:1 / -1; }
-.chat-ticket-clear { justify-self:start; padding:6px 0; border:0; background:none; color:var(--relay-accent-text); font-size:13px; cursor:pointer; }
+.chat-ticket-filters :deep(.relay-select-label) { display:flex; align-items:center; }
+.chat-ticket-clear { justify-self:start; height:28px; padding:4px 0; border:0; background:none; color:var(--relay-accent-text); font-size:13px; cursor:pointer; }
 .chat-ticket-results { max-height:min(60vh, 520px); overflow-y:auto; border:1px solid var(--relay-stroke); border-radius:8px; }
 .chat-ticket-list { margin:0; padding:0; }
 .chat-ticket-empty { margin:0; padding:24px; color:var(--relay-ink-3); font-size:13px; text-align:center; }

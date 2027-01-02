@@ -1,5 +1,14 @@
+<script>
+import { defineAsyncComponent } from "vue";
+// Hoisted to module scope so async component definitions are created once, never per message row.
+const MessageTranslation = defineAsyncComponent(() => import("./MessageTranslation.vue"));
+const MessageTranscript = defineAsyncComponent(() => import("./MessageTranscript.vue"));
+const EmailContent = defineAsyncComponent(() => import("./EmailContent.vue"));
+const AttachmentViewer = defineAsyncComponent(() => import("./AttachmentViewer.vue"));
+const TgsSticker = defineAsyncComponent(() => import("./TgsSticker.vue"));
+</script>
 <script setup>
-import { computed, defineAsyncComponent, ref, watch, inject } from "vue";
+import { computed, ref, watch, inject } from "vue";
 import {
   messageData,
   objectValue,
@@ -12,27 +21,39 @@ import {
   templateParts,
   templateHeaderView,
 } from "./messageContent";
-import {messagesKey} from '../composables/messagesContext';
+import { messagesKey } from '../composables/messagesContext';
 import { FeatherIcon } from "@relay/ui";
 import { deliveryError } from '../services/serverError';
 import { loadMedia } from "../services/mediaCache";
-const chat=inject(messagesKey,null), translationOpen=ref(false);
-const translationEnabled=computed(()=>chat?.channels.value.some(row=>row.value===props.message.channel&&row.translation_enabled));
-const MessageTranslation=defineAsyncComponent(()=>import('./MessageTranslation.vue'));
-const MessageTranscript = defineAsyncComponent(() => import("./MessageTranscript.vue"));
-const EmailContent = defineAsyncComponent(() => import("./EmailContent.vue"));
-const AttachmentViewer = defineAsyncComponent(
-  () => import("./AttachmentViewer.vue"),
-);
-const TgsSticker = defineAsyncComponent(() => import("./TgsSticker.vue"));
-const props = defineProps({ message: { type: Object, required: true }, showReplyReference: { type: Boolean, default: true }, showReactions: { type: Boolean, default: true } });
-watch(translationEnabled,value=>{if(!value)translationOpen.value=false});
+const chat = inject(messagesKey, null), translationOpen = ref(false);
+const translationEnabled = computed(() => chat?.channels.value.some(row => row.value === props.message.channel && row.translation_enabled));
+const props = defineProps({
+  message: { type: Object, required: true },
+  showReplyReference: { type: Boolean, default: true },
+  showReactions: { type: Boolean, default: true },
+  showStatusMeta: { type: Boolean, default: true },
+});
+watch(translationEnabled, value => { if (!value) translationOpen.value = false; });
 const data = computed(() => messageData(props.message));
 const template = computed(() => templateParts(data.value));
 const poll = computed(() => data.value.kind === "poll" && data.value.poll ? pollTally(data.value) : null);
 const header = computed(() => template.value && templateHeaderView(props.message));
 const headerData = computed(() => header.value && { kind: header.value.type, media: { file_name: header.value.fileName } });
 const context = computed(() => objectValue(props.message.provider_context));
+const emailData = computed(() => {
+  if (data.value.email) return data.value.email;
+  if (context.value.provider === "Email") {
+    return {
+      subject: context.value.subject || "",
+      from: context.value.from || "",
+      to: Array.isArray(context.value.to) ? context.value.to : [],
+      cc: Array.isArray(context.value.cc) ? context.value.cc : [],
+      html: "",
+      attachments: [],
+    };
+  }
+  return null;
+});
 // A failed sticker image is fetched once more to learn why: expired media offers no retry.
 const mediaError = ref(null), stickerCopy = ref("");
 watch(() => props.message.name, () => { mediaError.value = null; stickerCopy.value = ""; });
@@ -66,8 +87,8 @@ const video = computed(
       Reply to {{ context.reply_to_message_id }}
     </div>
     <template v-if="!translationOpen || !['text','email'].includes(data.kind)">
-    <EmailContent v-if="data.email" :message="message" :email="data.email" />
-    <div v-if="data.kind === 'text' && template" class="message-template">
+    <EmailContent v-if="emailData" :message="message" :email="emailData" :body="data.text || message.content || ''" />
+    <div v-else-if="data.kind === 'text' && template" class="message-template">
       <AttachmentViewer v-if="header && (header.kept || header.link || header.type === 'document')" :message="message" :data="headerData"
         :link="header.kept ? '' : header.link" :downloadable="header.kept || !!header.link" />
       <strong v-if="template.header">{{ template.header }}</strong>
@@ -228,7 +249,7 @@ const video = computed(
     <p v-if="data.referral" class="text-xs text-ink-gray-5 break-words">
       From ad{{ data.referral.headline ? ": " + data.referral.headline : "" }}
     </p>
-    <p v-if="message.status === 'Failed' && message.delivery_error" class="text-xs text-ink-red-3 break-words" role="alert">
+    <p v-if="showStatusMeta && message.status === 'Failed' && message.delivery_error" class="text-xs text-ink-red-3 break-words" role="alert">
       {{ deliveryError(message.delivery_error) }}
     </p>
     <dl
@@ -257,6 +278,6 @@ const video = computed(
         >{{ reaction }}</span
       >
     </div>
-    <span v-if="message.edited_at" class="text-xs text-ink-gray-5">Edited</span>
+    <span v-if="showStatusMeta && message.edited_at" class="text-xs text-ink-gray-5">Edited</span>
   </div>
 </template>

@@ -30,13 +30,20 @@ test('production client uses WebSocket, rejoins rooms and catches up once after 
   assert.equal(client.io.engine.transport.name,'websocket')
   assert.deepEqual(subscriptions,['Relay Message'])
   assert.deepEqual(viewers,[['fixture-user']])
-  assert.deepEqual(batches,[['reconnect']])
+  assert.deepEqual(batches,[],'initial connect does not trigger a duplicate reconnect resync')
   for(let i=0;i<100;i++)connections[0].emit('relay_changed',{kind:'messages'})
-  await wait(100);assert.deepEqual(batches[1],['messages'])
+  await wait(100);assert.deepEqual(batches[0],['messages'])
   connections[0].emit('list_update', {doctype:'Contact'})
   await wait(80);assert.deepEqual(batches.at(-1), ['contacts'])
   connections[0].emit('relay_changed', {kind:'reads'})
   await wait(80);assert.deepEqual(batches.at(-1), ['reads'])
+  rt.suppressOwnReads(2500)
+  const beforeSuppressed=batches.length
+  connections[0].emit('relay_changed', {kind:'reads'})
+  connections[0].emit('relay_changed', {kind:'chats'})
+  await wait(80);assert.equal(batches.length,beforeSuppressed,'self-echoed reads/chats are suppressed within the own-read window')
+  connections[0].emit('relay_changed', {kind:'messages'})
+  await wait(80);assert.deepEqual(batches.at(-1),['messages'],'genuine incoming message events pass through immediately during own-read suppression')
   connections[0].emit('relay_campaign_progress', {name:'Winter launch Oct 2026', counts:{sent:5}})
   await wait(80);assert.deepEqual(batches.at(-1), ['campaign_progress'])
   const initial=batches.length;await wait(200);assert.equal(batches.length,initial)
@@ -54,4 +61,21 @@ test('the socket uses its own port only when the browser reaches the web port di
  assert.equal(socketOrigin({origin:'http://relay.localhost:8001',port:'8001'},'9001'),'http://relay.localhost:9001')
  assert.equal(socketOrigin({origin:'https://relay.trycloudflare.com',port:''},'9001'),'https://relay.trycloudflare.com')
  assert.equal(socketOrigin({origin:'https://relay.example.com',port:''},''),'https://relay.example.com')
+})
+
+test('production client falls back to polling when WebSocket upgrade is blocked', async () => {
+ const rt=await import('../src/services/realtime.js?polling-fallback')
+ const io=new Server({cors:{origin:true},transports:['polling']})
+ io.listen(0,{host:'127.0.0.1'})
+ await once(io.httpServer,'listening')
+ const port=io.httpServer.address().port
+ globalThis.location={origin:'http://127.0.0.1:8000',port:'8000'}
+ globalThis.document={getElementById:()=>({dataset:{site:'relay-test',socketPort:String(port)}})}
+ io.of('/relay-test').on('connection',()=>{})
+ const client=await rt.startRealtime()
+ try{
+  if(!client.connected)await once(client,'connect')
+  assert.equal(client.io.engine.transport.name,'polling')
+  assert.equal(rt.realtimeStatus.value,'Live')
+ }finally{client.disconnect();await io.close();delete globalThis.document;delete globalThis.location}
 })

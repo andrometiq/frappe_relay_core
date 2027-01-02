@@ -25,7 +25,7 @@ test('an undelivered sent message shows its reason on tap and offers Retry throu
   assert.match(messages, /@retry="retryMessage"/)
   assert.match(messages, /if \(message\._pending\) return state\.retryPending\(message\);/)
   assert.match(messages, /coreApi\('messaging\.retry', \{ message: message\.name \}, true\)/)
-  assert.match(messages, /label:'Delivery failures and retry'[^}]*deliveriesOpen\.value = true/)
+  assert.match(messages, /label:\s*'Delivery failures and retry'[^}]*deliveriesOpen\.value = true/)
 })
 
 test('message info always gives a reason for a failed message', async () => {

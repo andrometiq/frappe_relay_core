@@ -48,5 +48,5 @@ function removed() { if (!props.flow.lines.some(line => line.key === props.line.
 .flow-card__more { display:inline-flex; flex:none; align-items:center; gap:6px; margin-left:auto; border-radius:4px; }
 .flow-card__more:hover { color:var(--relay-ink); }
 .flow-card__more.is-open :deep(svg) { transform:rotate(180deg); }
-@media (max-width:768px) { .flow-card { padding:16px 14px; } }
+@media (max-width:820px) { .flow-card { padding:16px 14px; } }
 </style>

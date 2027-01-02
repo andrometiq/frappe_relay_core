@@ -51,5 +51,5 @@ p .work-link { margin-left:8px; white-space:nowrap; }
 .person__act { font-weight:600; text-decoration:none; }
 dl { display:grid; flex-basis:100%; grid-template-columns:minmax(90px,200px) minmax(0,1fr); gap:4px 16px; margin:8px 0 4px 48px; font-size:14px; line-height:20px; overflow-wrap:anywhere; }
 dt { color:var(--relay-ink-3); }
-@media (max-width:768px) { .person { gap:0 10px; } .person__act { padding:0 10px; } dl { grid-template-columns:minmax(0,1fr); margin-left:46px; } dd { margin-bottom:6px; } }
+@media (max-width:820px) { .person { gap:0 10px; } .person__act { padding:0 10px; } dl { grid-template-columns:minmax(0,1fr); margin-left:46px; } dd { margin-bottom:6px; } }
 </style>

@@ -64,7 +64,7 @@ class BusinessContextAccessTests(unittest.TestCase):
         from relay_core import business_inbox
         denied = frappe.PermissionError('Business record is not accessible')
         with patch.object(business_inbox, 'check_type'), \
-                patch.object(business_inbox, 'business_document', side_effect=denied), \
+                patch.object(business_inbox, 'business_record', side_effect=denied), \
                 patch.object(business_types, 'profile') as profile:
             with self.assertRaises(frappe.PermissionError):
                 business_inbox.context('Customer', 'LOCAL-C1')

@@ -64,15 +64,16 @@ class PrimaryLinkTests(unittest.TestCase):
 
     def test_header_record_needs_read_permission(self):
         self.links.return_value = [('Customer', 'C1')]
-        record = Mock(meta=_dict(title_field='customer_name'))
-        record.get.return_value = 'Primary customer'
-        self.fake.get_doc.return_value = record
+        row = _dict(name='C1', customer_name='Primary customer')
+        self.fake.db.get_value.side_effect = lambda dt, name, fields, **kw: row if dt == 'Customer' else self.marked
         profile = [{'label': 'Territory', 'value': 'North'}]
         with patch('relay_core.business_types.type_label', return_value='Client'), \
+                patch('relay_core.business_types.profile_fetch_fields', return_value=[]), \
                 patch('relay_core.business_types.profile', return_value=profile) as read_profile:
             self.assertEqual(access.primary_record('contact'), {'doctype': 'Customer', 'doctype_label': 'Client', 'name': 'C1',
                                                                 'title': 'Primary customer', 'profile': profile})
-        read_profile.assert_called_once_with(record)
+        read_profile.assert_called_once_with(_dict(row, doctype='Customer'))
+        self.fake.get_doc.assert_not_called()
         with patch.object(access, 'record_covered', return_value=False) as covered:
             self.assertIsNone(access.primary_record('contact'), 'A primary outside the teams has no header')
         covered.assert_called_once_with('Customer', 'C1', None)

@@ -79,5 +79,5 @@ defineExpose({ reveal })
 .ticket-entry time { flex:none; min-width:46px; color:var(--relay-ink-3); font-size:13px; text-align:right; white-space:nowrap; }
 .ticket-entry__failed { flex:none; color:var(--relay-red); font-size:12px; font-weight:500; }
 .ticket-entry.is-note { margin:0 -10px; padding-inline:10px; border-bottom-color:transparent; border-radius:8px; background:var(--relay-note-bg); }
-@media (max-width:768px) { .ticket-entry { gap:10px; } .ticket-entry > strong { width:72px; } .ticket-entry.is-note > strong { white-space:normal; } }
+@media (max-width:820px) { .ticket-entry { gap:10px; } .ticket-entry > strong { width:72px; } .ticket-entry.is-note > strong { white-space:normal; } }
 </style>

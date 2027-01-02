@@ -21,7 +21,7 @@ import { useCampaignAnswers } from '../../composables/useCampaignAnswers.js'
 import { campaignError } from '../../services/campaignErrors.js'
 import { customersLine, messageLine, preview, sentLine } from '../../services/campaignPage.js'
 
-const props = defineProps({ name: { type: String, default: '' }, first: String, trying: Boolean })
+const props = defineProps({ name: { type: String, default: '' }, first: String, group: Object, trying: Boolean })
 const emit = defineEmits(['close', 'created', 'missing', 'try', 'tried'])
 const capabilities = inject('relayCapabilities')
 const work = useCampaign(), { campaign, busy, error, reach } = work
@@ -48,7 +48,7 @@ async function message(values) {
   const answer = await work.write('campaign_drafts.change', values)
   if (!answer) return
   part.value = answer.changed.customers === 'needed' ? 'customers' : ''; example.value = answer.changed.example
-  if (answer.changed.customers === 'needed') toast('The sheet does not fit the new message. Choose it again.')
+  if (answer.changed.customers === 'needed') toast('The customers do not fit the new message. Choose them again.')
 }
 const control = (action, values = {}) => work.write('bulk_campaigns.control', { action, ...values })
 const send = values => control('start', values), plan = values => control('schedule', values), unplan = () => control('unschedule')
@@ -91,9 +91,9 @@ defineExpose({ isDirty: () => dirty.value, close })
           <template #line>
             <template v-if="checking">We check every row now. Nothing is being sent.</template>
             <template v-else-if="has && (campaign.validated || planned)"><b>{{ line.ready }}</b>{{ line.own }}. {{ line.left }} <button v-if="campaign.error_rows?.length" type="button" class="work-link hit-zone" @click="rows = true">See it</button></template>
-            <template v-else>One Excel sheet with names and mobile numbers.</template>
+            <template v-else>{{ group ? [group.doctype, ...group.groupPath].join(' › ') : 'One Excel sheet with names and mobile numbers, or a group you have here.' }}</template>
           </template>
-          <template v-if="draft && (!has || part === 'customers' || !campaign.validated)" #default><CampaignCustomers ref="customers" :work="work" :campaign="campaign" @done="part = ''" @columns="part = 'customers'" /></template>
+          <template v-if="draft && (!has || part === 'customers' || !campaign.validated)" #default><CampaignCustomers ref="customers" :work="work" :campaign="campaign" :prefill="group" @done="part = ''" @columns="part = 'customers'" /></template>
         </CampaignPart>
       </div>
       <CampaignSend v-if="campaign" :campaign="campaign" :hold="hold" :reach="reach" :busy="busy" :send="send" :plan="plan" :unplan="unplan" />

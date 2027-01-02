@@ -103,8 +103,24 @@ def history(contact=None, before=None):
     if contact:filters['relay_contact']=contact
     if before:filters['name']=['<',before]
     rows=frappe.get_all('Relay Call',filters=filters,fields=['name','provider_id','relay_contact','channel','endpoint','direction','state','started_at','ended_at','duration'],order_by='name desc',limit_page_length=31)
+    page = rows[:30]
+    from relay_core.business_access import _is_real_db
+    if page and _is_real_db():
+        rc_names = sorted({r.relay_contact for r in page if r.get('relay_contact')})
+        readable_rc = dict(frappe.get_list('Relay Contact', filters={'name': ['in', rc_names]},
+                                           fields=['name', 'display_name'], as_list=True, order_by='', limit_page_length=len(rc_names))) if rc_names else {}
+        ch_names = sorted({r.channel for r in page if r.get('channel')})
+        readable_ch = set(frappe.get_list('Relay Channel', filters={'name': ['in', ch_names]},
+                                          pluck='name', order_by='', limit_page_length=len(ch_names))) if ch_names else set()
+        items = []
+        for row in page:
+            if row.relay_contact not in readable_rc or row.channel not in readable_ch:
+                continue
+            row['display_name'] = readable_rc[row.relay_contact]
+            items.append(row)
+        return {'items': items, 'before': rows[29].name if len(rows) > 30 else None}
     items=[]
-    for row in rows[:30]:
+    for row in page:
         try:readable(row)
         except frappe.PermissionError:continue
         row['display_name']=frappe.db.get_value('Relay Contact',row.relay_contact,'display_name');items.append(row)

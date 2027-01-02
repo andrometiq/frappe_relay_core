@@ -66,5 +66,5 @@ li.is-add { padding:4px 6px; background:none; }
 li.is-add button { border-radius:4px; color:var(--relay-accent-text); font-size:14px; }
 li.is-new { background:var(--relay-layer); box-shadow:0 0 0 2px var(--relay-accent); }
 li.is-new input { width:160px; border:0; background:transparent; color:var(--relay-ink); font:inherit; outline:0; }
-@media (max-width:768px) { li.is-new input { min-height:28px !important; } }
+@media (max-width:820px) { li.is-new input { min-height:28px !important; } }
 </style>

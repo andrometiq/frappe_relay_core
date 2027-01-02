@@ -66,7 +66,10 @@ async function resume() {
 </script>
 <template>
   <section class="workflow-card onboarding-card" aria-labelledby="onboarding-number-title">
-    <h2 id="onboarding-number-title">{{ disconnected && phase === 'choose' ? 'Reconnect WhatsApp' : 'WhatsApp number' }}</h2>
+    <div class="onboarding-card__head">
+      <h2 id="onboarding-number-title">{{ disconnected && phase === 'choose' ? 'Reconnect WhatsApp' : 'WhatsApp Embedded Signup' }}</h2>
+      <Badge label="Meta Partner" theme="green" />
+    </div>
     <ErrorMessage :message="error" />
     <template v-if="phase === 'choose'">
       <p v-if="disconnected" class="onboarding-alert">WhatsApp was disconnected from Relay in Meta. Connect the number again to keep sending and receiving messages.</p>
@@ -111,3 +114,6 @@ async function resume() {
     </template>
   </section>
 </template>
+<style scoped>
+.onboarding-card__head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+</style>

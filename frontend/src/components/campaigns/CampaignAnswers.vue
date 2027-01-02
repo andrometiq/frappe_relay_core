@@ -49,5 +49,5 @@ const open = computed(() => flow.nodes[0]?.choices.some(row => !row.next))
 .changed .is-open :deep(.relay-select-label) { color:var(--relay-warning-ink); }
 .after-foot { display:flex; align-items:center; gap:16px; margin-left:auto; }
 .work-note .work-link { color:inherit; text-decoration:underline; }
-@media (max-width:768px) { .first, .changed li { grid-template-columns:minmax(0,1fr); } .changed li { gap:8px; } }
+@media (max-width:820px) { .first, .changed li { grid-template-columns:minmax(0,1fr); } .changed li { gap:8px; } }
 </style>

@@ -15,7 +15,7 @@ export const TICKET_TABS = Object.freeze([
 const EMPTY_COUNTS = ['assigned_to', 'ticket_type', 'group']
 const isSet = ([key, value]) => (value && value !== '0') || (value === '' && EMPTY_COUNTS.includes(key))
 // Narrowing a tab keeps it active.
-const isNarrowing = ([key, value]) => ['query', 'ticket_type', 'tags', 'business_type'].includes(key) || (key === 'assigned_to' && value !== '')
+const isNarrowing = ([key, value]) => ['query', 'ticket_type', 'tags', 'business_type', 'group_path'].includes(key) || (key === 'assigned_to' && value !== '')
 // What narrows every tab alike, for the numbers on the tabs.
 export const narrowing = filters => Object.fromEntries(Object.entries(filters).filter(isSet).filter(isNarrowing))
 const same = entries => JSON.stringify(entries.map(([key, value]) => [key, String(value)]).sort())
@@ -43,12 +43,17 @@ export function listValues(value) {
   if (!String(value).startsWith('[')) return [value]
   try { return JSON.parse(value).map(String) } catch { return [] }
 }
+// The chosen business group, from the widest level down: [{ field, value }].
+export function groupLevels(value) {
+  try { return JSON.parse(value || '[]').filter(row => row?.field && row.value) } catch { return [] }
+}
 const typeValue = names => names.length > 1 ? JSON.stringify(names) : names[0]
 
 // `filters` with the chosen types and tags as the list takes them; an empty choice is no filter.
 export function pickFilters(filters, { types, tags, ...values }) {
   const next = { ...filters, ...values, ...(types ? { ticket_type: typeValue(types) } : {}), ...(tags ? { tags: tags.length ? JSON.stringify(tags) : undefined } : {}) }
-  if ('business_type' in values) delete next.group
+  if ('business_type' in values || 'group_path' in values) delete next.group
+  if ('business_type' in values && !('group_path' in values)) delete next.group_path
   return startFilters(Object.fromEntries(Object.entries(next).filter(([key, value]) => value !== undefined && (value !== '' || key in emptyTicketFilters() || EMPTY_COUNTS.includes(key)))))
 }
 
@@ -69,6 +74,8 @@ export function filterChips(filters, names) {
   for (const tag of tags) add('tag:' + tag, names.tag(tag), { tags: tags.filter(row => row !== tag) })
   if (owner) add('owner', names.person(owner), { assigned_to: undefined })
   if (filters.business_type) add('business_type', names.business(filters.business_type))
+  const levels = groupLevels(filters.group_path)
+  if (levels.length) add('group_path', levels.map(row => row.value).join(' › '))
   if (filters.group !== undefined) add('group', 'Group: ' + (filters.group || 'not set'))
   if (filters.unlinked) add('unlinked', 'Without a business record')
   if (filters.assigned) add('assigned', 'With an owner')

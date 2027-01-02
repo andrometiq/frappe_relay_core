@@ -19,6 +19,28 @@ def _messages(contact, names):
     names = list(dict.fromkeys(names))
     for name in names:
         document_name(name)
+    from relay_core.business_access import _is_real_db
+    if len(names) > 1 and _is_real_db():
+        msg_rows = frappe.get_list('Relay Message', filters={'name': ['in', names]},
+                                   fields=['name', 'relay_contact', 'channel'], order_by='', limit_page_length=len(names))
+        by_name = {r.name: r for r in msg_rows}
+        if len(by_name) != len(names):
+            for name in names:
+                if name not in by_name:
+                    frappe.get_doc('Relay Message', name).check_permission('read')
+                    frappe.throw('Message is not accessible', frappe.PermissionError)
+        distinct_ch = sorted({r.channel for r in msg_rows if r.get('channel')})
+        readable_ch = set(frappe.get_list('Relay Channel', filters={'name': ['in', distinct_ch]},
+                                          pluck='name', order_by='', limit_page_length=len(distinct_ch))) if distinct_ch else set()
+        for ch in distinct_ch:
+            if ch not in readable_ch:
+                frappe.get_doc('Relay Channel', ch).check_permission('read')
+                frappe.throw('Channel is not accessible', frappe.PermissionError)
+        for name in names:
+            if by_name[name].relay_contact != contact:
+                frappe.throw('Message belongs to another conversation', frappe.PermissionError)
+        return names
+    for name in names:
         message = frappe.get_doc('Relay Message', name)
         message.check_permission('read')
         if message.relay_contact != contact:

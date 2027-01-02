@@ -12,7 +12,6 @@ import WhatsAppAccounts from './whatsapp/WhatsAppAccounts.vue'
 import SettingsLayout from './settings/SettingsLayout.vue'
 import TeamSettings from './settings/TeamSettings.vue'
 import ToggleSwitch from './fields/ToggleSwitch.vue'
-import { channelEnabled } from '../services/enabledChannels'
 import { settingsSections, settingsTab } from '../services/settingsSections'
 import { setupRoute } from '../services/onboarding'
 import { whatsappRoute } from '../services/navigation'
@@ -20,6 +19,8 @@ import { categoryLabel } from '../services/billing'
 import { routeTab } from '../useViewRoute'
 import TelegramAccounts from './telegram/TelegramAccounts.vue'
 import EmailAccounts from './email/EmailAccounts.vue'
+import MetaChannelConnectCard from './channels/MetaChannelConnectCard.vue'
+import { resolveChannelCatalog } from '../services/channelsHub'
 const { identity, load: refreshIdentity } = useWhatsAppIdentity({ immediate: false })
 const capabilities = inject('relayCapabilities')
 const channels = ref([])
@@ -36,7 +37,7 @@ const readRoute = () => { if (location.hash.startsWith('#/settings')) requested.
 async function load() {
   loaded.value = false
   const [connection, whatsapp, businessTypes, available] = await Promise.all([coreApi('settings.connection'), coreApi('whatsapp.connection'), coreApi('api.business_types'), coreApi('api.channel_options')])
-  channels.value = available.items.filter(row => channelEnabled(capabilities.value, row.channel)); config.value = connection; channel.value = whatsapp; types.value = businessTypes; loaded.value = true
+  channels.value = available.items || []; config.value = connection; channel.value = whatsapp; types.value = businessTypes; loaded.value = true
 }
 async function save() {
   verified.value = false
@@ -83,12 +84,24 @@ const features = [
   { key: 'auto_seen', label: 'Auto seen', help: 'WhatsApp customers see blue ticks and typing as soon as someone reads a chat. Off: blue ticks show only when someone sends a reply.' },
 ]
 const providerChannels = provider => channels.value.filter(row => row.channel === provider)
+const catalogEntry = provider => resolveChannelCatalog(capabilities.value).find(row => row.name === provider)
 const checklist = computed(() => [
   ...(capabilities.value.configure ? [{ label: 'Get started', icon: 'play', ready: !capabilities.value.onboarding?.required, state: capabilities.value.onboarding?.required ? 'Guided setup is not finished' : 'Finished', href: '#/setup' }] : []),
   { label: 'Hub connection', icon: 'link', ready: verified.value, state: !loaded.value ? 'Not checked' : verified.value ? 'Checked just now' : config.value.url && config.value.account && config.value.token_configured ? 'Saved · select Check connection' : 'Needs setup', href: '#/settings?tab=hub' },
   { label: 'Incoming message secret', icon: 'lock', ready: config.value.callback_configured, state: !loaded.value ? 'Not checked' : config.value.callback_configured ? 'Saved' : 'Missing', href: '#/settings?tab=hub' },
-  ...['Telegram', 'Email'].filter(provider => channelEnabled(capabilities.value, provider)).map(provider => ({ label: provider + ' channel', icon: provider === 'Email' ? 'mail' : 'send', ready: providerChannels(provider).some(row => row.enabled), state: providerChannels(provider).some(row => row.enabled) ? (capabilities.value.configure ? 'Enabled locally · confirm incoming messages in Activity' : 'Enabled locally · ask an administrator to confirm incoming messages') : 'Needs setup', href: '#/settings?tab=' + provider.toLowerCase() })),
   { label: 'WhatsApp channel', icon: 'message-circle', ready: channel.value?.configured, state: !loaded.value ? 'Not checked' : channel.value?.configured ? 'Enabled for this account' : 'Needs setup', href: '#/settings?tab=whatsapp' },
+  ...['Email', 'Telegram'].map(provider => ({ label: provider + ' channel', icon: provider === 'Email' ? 'mail' : 'send', ready: providerChannels(provider).some(row => row.enabled) || Boolean(catalogEntry(provider)?.connected), state: providerChannels(provider).some(row => row.enabled) ? (capabilities.value.configure ? 'Enabled locally · confirm incoming messages in Activity' : 'Enabled locally · ask an administrator to confirm incoming messages') : 'Ready to configure', href: '#/settings?tab=' + provider.toLowerCase() })),
+  ...['Messenger', 'Instagram'].map(provider => {
+    const entry = catalogEntry(provider)
+    const ready = providerChannels(provider).some(row => row.enabled) || Boolean(entry?.connected)
+    return {
+      label: provider === 'Messenger' ? 'Facebook Messenger' : 'Instagram DM',
+      icon: provider === 'Messenger' ? 'message-square' : 'camera',
+      ready,
+      state: ready ? 'Connected via Meta' : 'Ready for Meta Connect',
+      href: '#/settings?tab=' + provider.toLowerCase(),
+    }
+  }),
   { label: 'Business types and grouping', icon: 'users', ready: types.value.length > 0, state: !loaded.value ? 'Not checked' : types.value.length ? `${types.value.length} enabled types` : 'Needs setup', href: '#/settings?tab=business-types' },
   { label: 'Contacts and links', icon: 'users', state: 'Review identities, consent and permitted links', href: '#/contacts' },
   { label: 'Contact numbers and addresses', icon: 'phone', state: 'Verified numbers and email addresses of each contact, in Desk', href: '/desk/relay-contact-endpoint' },
@@ -140,6 +153,8 @@ watch(() => capabilities.value?.configure, configure => { if (configure) loadMar
           <div class="settings-card-body"><template v-if="tab === 'email'"><EmailAccounts /></template><template v-else><TelegramAccounts /></template></div>
           <a v-if="capabilities.configure" class="settings-row" href="#/activity"><span class="settings-row-text"><b>Open Activity</b><small>See what arrived and retry failures</small></span><FeatherIcon name="chevron-right" :size="16" /></a>
         </section>
+
+        <MetaChannelConnectCard v-else-if="tab === 'messenger' || tab === 'instagram'" :channel="tab === 'messenger' ? 'Messenger' : 'Instagram'" />
 
         <BusinessTypeSettings v-else-if="tab === 'business-types'" />
         <section v-else-if="tab === 'replies'" class="settings-card" aria-label="Quick replies"><SavedRepliesWorkspace /></section>

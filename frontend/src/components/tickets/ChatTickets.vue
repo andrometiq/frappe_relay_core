@@ -19,13 +19,13 @@ useRealtimeRefresh(['Relay Ticket'], ['tickets'], () => load())
 
 <template>
   <section class="chat-tickets" aria-label="Tickets">
-    <h3><button type="button" class="chat-tickets-heading" @click="all = true">Tickets</button>
-      <Button v-if="items.length" label="View all" variant="ghost" size="sm" @click="all = true" /></h3>
+    <h3><button type="button" class="chat-tickets-heading hit-zone" @click="all = true">Tickets</button>
+      <Button v-if="items.length" class="hit-zone" label="View all" variant="ghost" size="xs" @click="all = true" /></h3>
     <ErrorMessage :message="error" />
     <p v-if="busy && !items.length" class="chat-tickets-empty" role="status">Loading tickets…</p>
     <p v-else-if="!items.length && !error" class="chat-tickets-empty">No tickets for this chat.</p>
     <ul v-if="items.length" class="chat-tickets-list"><ChatTicketRow v-for="ticket in items" :key="ticket.name" :ticket="ticket" :settings="settings" /></ul>
-    <button v-if="next" type="button" class="chat-tickets-more" @click="all = true">More tickets</button>
+    <button v-if="next" type="button" class="chat-tickets-more hit-zone" @click="all = true">More tickets</button>
     <ChatTicketsDialog v-if="all" v-model="all" :contact="contact" />
   </section>
 </template>

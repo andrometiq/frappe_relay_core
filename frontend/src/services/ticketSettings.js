@@ -61,7 +61,7 @@ export function assigneeChartRows(rows, label) {
 
 const VIEWS = ['dashboard', 'tickets', 'settings']
 const ROUTE_FILTERS = ['query', 'ticket_status', 'reply', 'mine', 'state', 'assigned', 'resolved_today', 'assigned_to',
-  'ticket_type', 'tags', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned', 'group', 'created_after', 'created_before',
+  'ticket_type', 'tags', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned', 'group', 'group_path', 'created_after', 'created_before',
   'resolved_after', 'resolved_before']
 // An empty value of these is itself a filter: no owner, no type, no group value.
 const EMPTY_FILTERS = ['assigned_to', 'ticket_type', 'group']
@@ -115,6 +115,8 @@ export function ticketFiltersFromRoute(hash) {
   for (const field of ROUTE_FILTERS) {
     if (params.has(field)) filters[field] = params.get(field)
   }
+  // An older link names the groups without their fields, next to the widest one in `group`.
+  if (filters.group !== undefined) delete filters.group_path
   filters.mine = Number(filters.mine) ? 1 : 0
   return filters
 }

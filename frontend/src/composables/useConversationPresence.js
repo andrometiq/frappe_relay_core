@@ -27,11 +27,20 @@ export function useConversationPresence(props, onState) {
       businessName=props.businessName,
       version = generation,
       visible = props.lastVisible;
+    const visibleNames = (props.visibleMessages || [])
+      .filter((name) => !marked.has(name))
+      .slice(0, 50);
+    const needsContactUpdate = !business && (
+      visibleNames.length ||
+      (visible && visible > confirmed) ||
+      Date.now() - lastHeartbeat > 30000
+    );
+    if (!visibleNames.length && !needsContactUpdate) {
+      if (activeViewers.length) await refreshPresence();
+      return;
+    }
     reading = true;
     try {
-      const visibleNames = (props.visibleMessages || [])
-        .filter((name) => !marked.has(name))
-        .slice(0, 50);
       if (visibleNames.length) {
         if(business)await coreApi("business_inbox.mark_visible",{
           doctype:businessDoctype,name:businessName,messages:JSON.stringify(visibleNames),
@@ -45,11 +54,7 @@ export function useConversationPresence(props, onState) {
           recent.forEach((name) => marked.add(name));
         }
       }
-      if (!business && (
-        visibleNames.length ||
-        (visible && visible > confirmed) ||
-        Date.now() - lastHeartbeat > 30000
-      )) {
+      if (needsContactUpdate) {
         const state = await coreApi(
           "inbox.update",
           {
@@ -63,7 +68,7 @@ export function useConversationPresence(props, onState) {
         onState(state);
         lastHeartbeat = Date.now();
       }
-      await refreshPresence();
+      if (activeViewers.length) await refreshPresence();
     } catch {
       /* Foreground controls surface actionable API errors. */
     } finally {
@@ -85,13 +90,16 @@ export function useConversationPresence(props, onState) {
   watch(
     () => [props.lastVisible, props.visibleMessages],
     () => {
+      const hasUnmarked = (props.visibleMessages || []).some((name) => !marked.has(name));
+      const business = props.businessDoctype && props.businessName;
+      if (!hasUnmarked && (business || !props.lastVisible || props.lastVisible <= confirmed)) return;
       clearTimeout(timer);
       timer = setTimeout(heartbeat, 1200);
     },
   );
   async function refreshPresence() {
     const contact=props.contact,businessDoctype=props.businessDoctype,businessName=props.businessName,version=generation;
-    if((!contact&&!(businessDoctype&&businessName)) || document.visibilityState!=='visible')return;
+    if(!activeViewers.length || (!contact&&!(businessDoctype&&businessName)) || document.visibilityState!=='visible')return;
     try {
       const result=businessDoctype&&businessName
         ? await coreApi('business_inbox.presence',{doctype:businessDoctype,name:businessName})

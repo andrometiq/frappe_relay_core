@@ -181,7 +181,8 @@ class GroupAggregateTests(unittest.TestCase):
         rows = groups.aggregate('Local Business', ['region', 'team'], [])
         self.assertEqual([(r.value, r.label, r.record_count, r.unread) for r in rows],
                          [('', 'Not set', 2, 8), ('North', 'North', 3, 7)])
-        self.fake.qb.get_query.assert_called_with('Local Business', fields=['name'], ignore_permissions=True, order_by='')
+        self.fake.qb.get_query.assert_any_call('Local Business', fields=['name'], ignore_permissions=True, order_by='')
+        self.fake.qb.get_query.assert_any_call('Relay Channel', fields=['name'], ignore_permissions=False, order_by='')
         totals = groups.aggregate('Local Business', [], [], totals=True)[0]
         self.assertEqual((totals.record_count, totals.unread), (5, 15))
         self.db.execute("UPDATE `tabLocal Business` SET allowed=0 WHERE name='c'")
@@ -236,16 +237,22 @@ class GroupAggregateTests(unittest.TestCase):
             self.assertEqual([row['name'] for row in records['items']], ['a', 'b'])
             self.assertEqual(sum(row['unread'] for row in records['items']), 8)
 
-    def test_restricted_activity_excludes_hidden_contacts_and_reads_only_the_record_page(self):
-        self.chat_query.return_value = "`tabRelay Chat`.business_name LIKE '100% Cotton'"
-        self.db.execute("UPDATE `tabRelay Chat` SET unread_count=99, last_message_at='2026-10-09' WHERE business_name='a'")
+    def test_non_empty_chat_query_still_uses_relay_chat_and_respects_channel_and_chat_access(self):
+        # Production relay_chats.query() always returns a non-empty SQL string; grouping must still use tabRelay Chat.
+        self.chat_query.return_value = "((`tabRelay Chat`.business_doctype='Local Business' AND `tabRelay Chat`.business_name IN (SELECT name FROM `tabLocal Business`)))"
+        self.fake.db.sql.reset_mock()
         row = groups.aggregate('Local Business', [], [], business_name='a')[0]
-        self.assertEqual((row.unread, row.last_activity, row.unread_records), (1, '2026-10-01', 1))
-        page, counts = [call.args for call in self.fake.db.sql.call_args_list]
-        self.assertNotIn('tabRelay Message', page[0])
-        self.assertEqual(counts[1]['page'], ('a',))
-        self.assertIn('IN %(page)s', counts[0])
-        self.db.execute("UPDATE `tabRelay Message` SET allowed=0 WHERE name='m1'")
+        self.assertEqual((row.unread, row.last_activity, row.unread_records), (3, '2026-10-01', 1))
+        for call in self.fake.db.sql.call_args_list:
+            self.assertNotIn('tabRelay Message', call.args[0])
+        self.assertTrue(any('tabRelay Chat' in call.args[0] for call in self.fake.db.sql.call_args_list))
+        # Hiding channel ch1 excludes record a's chat activity without scanning tabRelay Message.
+        self.db.execute("UPDATE `tabRelay Channel` SET allowed=0 WHERE name='ch1'")
+        row = groups.aggregate('Local Business', [], [], business_name='a')[0]
+        self.assertEqual((row.unread, row.last_activity, row.unread_records), (0, None, 0))
+        self.db.execute("UPDATE `tabRelay Channel` SET allowed=1 WHERE name='ch1'")
+        # Explicit '1=0' (no Relay Chat access) hides all chat activity.
+        self.chat_query.return_value = '1=0'
         row = groups.aggregate('Local Business', [], [], business_name='a')[0]
         self.assertEqual((row.unread, row.last_activity, row.unread_records), (0, None, 0))
 
@@ -312,9 +319,9 @@ class GroupAggregateTests(unittest.TestCase):
             self.assertEqual(groups.browse(business_type='Other')['items'], [])
             self.assertEqual(groups.browse('Local Business', business_type='Other')['items'], [])
             self.assertEqual({row['value']: row['record_count'] for row in groups.browse('Local Business', channels=['ch2'])['items']}, {'': 1, 'North': 2})
-            self.chat_query.return_value = 'restricted'
+            self.chat_query.return_value = "(`tabRelay Chat`.business_doctype='Local Business')"
             filtered = groups.browse('Local Business', channels=['ch1'])['items'][0]
-            self.assertEqual((filtered['record_count'], filtered['unread']), (1, 1))
+            self.assertEqual((filtered['record_count'], filtered['unread']), (1, 3))
 
     def test_contacts_count_unique_readable_people_without_multiplying_records(self):
         row = groups.aggregate('Local Business', ['region'], [], contacts=True)[0]
@@ -349,18 +356,13 @@ class GroupAggregateTests(unittest.TestCase):
         total = groups.aggregate('Local Business', ['region'], ['Load'], totals=True)[0]
         self.assertEqual((total.record_count, total.unread, total.unread_records), (10000, 0, 0))
 
-    def test_restricted_activity_checks_contacts_channels_triage_and_read_state(self):
-        self.chat_query.return_value = 'restricted'
-        self.db.execute("UPDATE `tabRelay Message` SET allowed=1 WHERE name='m2'")
-        self.assertEqual(groups.aggregate('Local Business', [], [], business_name='a')[0].unread, 1)
-        self.db.execute("UPDATE `tabRelay Message` SET unread=0 WHERE name='m1'")
+    def test_relay_chat_respects_channel_permissions_and_denies_hidden_channels(self):
+        self.chat_query.return_value = "(`tabRelay Chat`.business_doctype='Local Business')"
         row = groups.aggregate('Local Business', [], [], business_name='a')[0]
-        self.assertEqual((row.unread, row.last_activity), (0, '2026-10-01'))
-        self.db.execute("UPDATE `tabRelay Message` SET legacy_triage=1 WHERE name='m1'")
-        self.assertIsNone(groups.aggregate('Local Business', [], [], business_name='a')[0].last_activity)
-        self.db.execute("UPDATE `tabRelay Message` SET legacy_triage=0 WHERE name='m1'")
+        self.assertEqual((row.unread, row.last_activity), (3, '2026-10-01'))
         self.db.execute("UPDATE `tabRelay Channel` SET allowed=0 WHERE name='ch1'")
         self.assertIsNone(groups.aggregate('Local Business', [], [], business_name='a')[0].last_activity)
+        self.assertEqual(groups.aggregate('Local Business', [], [], business_name='a')[0].unread, 0)
 
     def test_contacts_root_includes_permission_filtered_unlinked_count(self):
         original = self.fake.qb.get_query.side_effect
@@ -401,62 +403,101 @@ class GroupAggregateTests(unittest.TestCase):
         self.assertIn('Contacts tiles show contact counts', doc)
         self.assertTrue(all('\n' not in paragraph for paragraph in doc.strip().split('\n\n')))
 
-    def unstamped(self, *links, primary=None):
-        """Contact carol (r3) with `links`, and one unread incoming message on ch2 that names no record."""
-        self.db.execute("INSERT INTO `tabContact` VALUES ('carol', 'Carol', '555003', '', '', 1)")
-        self.db.execute("INSERT INTO `tabRelay Contact` VALUES ('r3', 'carol', 'Carol', 1, ?, ?)", primary or (None, None))
-        self.db.executemany("INSERT INTO `tabDynamic Link` VALUES ('carol', 'Contact', 'links', ?, ?)", links)
-        self.db.execute("INSERT INTO `tabRelay Message` (name, relay_contact, channel, content, direction, sent_at, creation, "
-                        "legacy_triage, allowed, unread) VALUES ('m4', 'r3', 'ch2', 'No record', 'Incoming', '2026-10-06', '2026-10-06', 0, 1, 1)")
-        self.chat_query.return_value = 'restricted'
-
-    def test_restricted_activity_counts_unstamped_messages_under_the_contacts_only_record(self):
-        self.unstamped(('Local Business', 'e'), ('Disabled Type', 'x'))
-        row = groups.aggregate('Local Business', [], [], business_name='e')[0]
-        self.assertEqual((row.unread, row.last_activity, row.unread_records), (1, '2026-10-06', 1))
-        rows = groups.aggregate('Local Business', ['region'], ['North'], channels=['ch2'])
-        self.assertEqual([(row.name, row.unread) for row in rows], [('e', 1)])
+    def test_totals_and_groups_filter_by_newest_channel_from_relay_chat(self):
+        self.chat_query.return_value = "(`tabRelay Chat`.business_doctype='Local Business')"
         total = groups.aggregate('Local Business', [], [], totals=True)[0]
-        self.assertEqual((total.unread, total.last_activity), (3, '2026-10-06'))
-
-    def test_unstamped_messages_of_multi_record_contacts_need_a_marked_primary(self):
-        self.unstamped(('Local Business', 'e'), ('Other', 'z'))
-        self.assertIsNone(groups.aggregate('Local Business', [], [], business_name='e')[0].last_activity)
-        self.db.execute("UPDATE `tabRelay Contact` SET primary_doctype='Other', primary_name='z' WHERE name='r3'")
-        self.assertIsNone(groups.aggregate('Local Business', [], [], business_name='e')[0].last_activity)
-        self.db.execute("UPDATE `tabRelay Contact` SET primary_doctype='Local Business', primary_name='e' WHERE name='r3'")
-        self.assertEqual(groups.aggregate('Local Business', [], [], business_name='e')[0].unread, 1)
-
-    def test_unstamped_messages_follow_message_scope_and_triage(self):
-        self.unstamped(('Local Business', 'e'))
-        self.db.execute("UPDATE `tabRelay Message` SET allowed=0 WHERE name='m4'")
-        self.assertIsNone(groups.aggregate('Local Business', [], [], business_name='e')[0].last_activity)
-        self.db.execute("UPDATE `tabRelay Message` SET allowed=1, legacy_triage=1 WHERE name='m4'")
-        self.assertIsNone(groups.aggregate('Local Business', [], [], business_name='e')[0].last_activity)
-
-    def test_restricted_totals_and_groups_filter_by_newest_channel(self):
-        self.chat_query.return_value = 'restricted'
-        self.db.execute("UPDATE `tabRelay Message` SET allowed=1 WHERE name='m2'")
-        total = groups.aggregate('Local Business', [], [], totals=True)[0]
-        self.assertEqual((total.record_count, total.unread, total.unread_records, total.last_activity), (5, 2, 2, '2026-10-02'))
+        self.assertEqual((total.record_count, total.unread, total.unread_records, total.last_activity), (5, 15, 3, '2026-10-05'))
         rows = groups.aggregate('Local Business', ['region'], [])
         self.assertEqual([(row.value, row.unread, row.last_activity) for row in rows],
-                         [('', 2, '2026-10-02'), ('North', 0, None)])
+                         [('', 8, '2026-10-02'), ('North', 7, '2026-10-05')])
         rows = groups.aggregate('Local Business', ['region'], [], channels=['ch1'])
-        self.assertEqual([(row.value, row.record_count, row.unread) for row in rows], [('', 1, 1)])
+        self.assertEqual([(row.value, row.record_count, row.unread) for row in rows], [('', 1, 3)])
 
     def test_browse_orders_records_by_newest_readable_activity_then_title(self):
         with patch.object(groups, 'configuration', return_value=[]):
             def names(**kwargs):
                 return [row['name'] for row in groups.browse('Local Business', **kwargs)['items']]
 
-            self.assertEqual(names(), ['f', 'c', 'b', 'a', 'e'], 'Unrestricted viewers use Relay Chat times')
-            self.unstamped(('Local Business', 'e'))
-            self.assertEqual(names(), ['e', 'b', 'a', 'f', 'c'], 'A hidden newer message does not lift a; no activity sorts by title')
-            self.assertEqual(names(query='a'), ['b', 'a', 'f', 'c'], 'Search keeps the order')
-            self.assertEqual(names(channels=['ch2']), ['e', 'b'])
+            self.assertEqual(names(), ['f', 'c', 'b', 'a', 'e'], 'Viewers use Relay Chat times')
+            self.db.execute("INSERT INTO `tabRelay Chat` (business_doctype, business_name, unread_count, last_message_at, allowed, last_channel) "
+                            "VALUES ('Local Business', 'e', 1, '2026-10-06', 1, 'ch2')")
+            self.assertEqual(names(), ['e', 'f', 'c', 'b', 'a'])
+            self.assertEqual(names(query='a'), ['f', 'c', 'b', 'a'], 'Search keeps the order')
+            self.assertEqual(names(channels=['ch2']), ['e', 'f', 'c', 'b'])
             self.assertEqual([row['name'] for row in groups.records('Local Business')['items']], ['a', 'b', 'c', 'e', 'f'],
                              'Legacy pickers keep name order')
+
+    def test_nested_set_tree_expansion_and_multi_level_group_path(self):
+        from frappe.query_builder.utils import get_query_builder
+        self.db.executescript('''
+            CREATE TABLE `tabTerritory` (name TEXT PRIMARY KEY, lft INTEGER, rgt INTEGER);
+            INSERT INTO `tabTerritory` VALUES ('India', 1, 6), ('Tamil Nadu', 2, 5), ('Tiruppur', 3, 4), ('Kerala', 7, 8);
+            UPDATE `tabLocal Business` SET region='Tamil Nadu' WHERE name='a';
+            UPDATE `tabLocal Business` SET region='Tiruppur' WHERE name='b';
+            UPDATE `tabLocal Business` SET region='Kerala' WHERE name='c';
+        ''')
+        meta_business = SimpleNamespace(
+            title_field='title',
+            get_field=lambda field: _dict(fieldname=field, fieldtype='Link' if field == 'region' else 'Data',
+                                          options='Territory' if field == 'region' else None,
+                                          hidden=0, permlevel=0, label=field.title()),
+        )
+        meta_territory = SimpleNamespace(is_tree=1)
+        self.fake.get_meta.side_effect = lambda dt: meta_territory if dt == 'Territory' else meta_business
+        self.fake.db.get_value.side_effect = lambda dt, name, fields=None, as_dict=False: (
+            _dict(lft=1, rgt=6) if (dt, name) == ('Territory', 'India')
+            else _dict(lft=2, rgt=5) if (dt, name) == ('Territory', 'Tamil Nadu')
+            else None
+        )
+        # aggregate() with path=['India'] matches Tamil Nadu (a) and Tiruppur (b), not Kerala (c).
+        rows = groups.aggregate('Local Business', ['region', 'team'], ['India'])
+        self.assertEqual([(r.value, r.record_count) for r in rows], [('One', 1), ('Two', 1)])
+        records = groups.aggregate('Local Business', ['region', 'team'], ['India', 'Two'])
+        self.assertEqual([r.name for r in records], ['b'])
+        # browse() reports is_tree metadata on configured fields.
+        with patch.object(groups, 'configuration', return_value=['region', 'team']):
+            page = groups.browse('Local Business')
+            self.assertEqual([(f['fieldname'], f['is_tree']) for f in page['fields']],
+                             [('region', True), ('team', False)])
+        # group_records() supports multi-level group_path + NestedSet subquery.
+        self.fake.qb = get_query_builder('mariadb')
+        with patch.object(groups, 'configuration', return_value=['region', 'team']):
+            sql = groups.group_records(
+                'Local Business',
+                group_path=[{'field': 'region', 'value': 'India'}, {'field': 'team', 'value': 'Two'}],
+            ).get_sql(quote_char='`')
+            self.assertIn("`region` IN (SELECT `name` FROM `tabTerritory` WHERE `lft`>=1 AND `rgt`<=6)", sql)
+            self.assertIn("`team`='Two'", sql)
+            # Invalid group_path values are rejected cleanly.
+            for bad in ('[{"field":"unknown","value":"x"}]', '[{"field":"region"}]', 'not json',
+                        '[{"field":"region","value":"a"},{"field":"region","value":"b"}]'):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    groups.group_records('Local Business', group_path=bad)
+            with self.assertRaises(ValueError):
+                groups.group_records('Local Business', 'India', group_path=[{'field': 'region', 'value': 'India'}])
+
+    def test_install_indexes_adds_composite_prefix_index_and_handles_errors_safely(self):
+        self.fake.db.add_index.reset_mock()
+        with patch.object(groups, 'configuration', return_value=['region', 'team']):
+            groups.install_indexes('Local Business')
+        calls = [call.args[:2] for call in self.fake.db.add_index.call_args_list]
+        self.assertEqual(calls, [('Local Business', ['region', 'team']), ('Local Business', ['team'])])
+        self.assertTrue(self.fake.db.add_index.call_args_list[0].args[2].startswith('relay_grp_pfx_'))
+        self.assertTrue(self.fake.db.add_index.call_args_list[1].args[2].startswith('relay_group_'))
+        # Single-field configuration creates the single-column index for fields[0].
+        self.fake.db.add_index.reset_mock()
+        with patch.object(groups, 'configuration', return_value=['region']):
+            groups.install_indexes('Local Business')
+        self.assertEqual([call.args[:2] for call in self.fake.db.add_index.call_args_list],
+                         [('Local Business', ['region'])])
+        self.assertTrue(self.fake.db.add_index.call_args_list[0].args[2].startswith('relay_group_'))
+        # Failures on add_index do not crash install_indexes and skip dropping existing indexes.
+        self.fake.db.add_index.reset_mock()
+        self.fake.db.sql.reset_mock()
+        self.fake.db.add_index.side_effect = RuntimeError('key too long')
+        with patch.object(groups, 'configuration', return_value=['region', 'team']):
+            groups.install_indexes('Local Business')
+        self.fake.db.sql.assert_not_called()
 
     def test_record_pages_follow_activity_order_without_duplicates(self):
         self.chat_query.return_value = 'restricted'
@@ -499,6 +540,209 @@ class GroupAggregateTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 groups.aggregate('Local Business', [], [], start=value)
         self.fake.db.sql.assert_not_called()
+
+    def test_unrestricted_scope_omits_self_semijoin_and_uses_sargable_predicates(self):
+        self.fake.qb.get_query.side_effect = lambda doctype, **kwargs: self.query(f'SELECT `name` FROM `tab{doctype}`')
+        self.fake.db.sql.reset_mock()
+        rows = groups.directory('Local Business', after='M', path='[]') if False else groups.aggregate(
+            'Local Business', ['region'], [], after='M')
+        self.assertEqual([r.value for r in rows], ['North', 'Secret'])
+        sql_statements = [call.args[0] for call in self.fake.db.sql.call_args_list]
+        for stmt in sql_statements:
+            self.assertNotIn('b.name IN (SELECT `name` FROM `tabLocal Business`)', stmt)
+        self.assertIn('b.`region`>%(after)s', sql_statements[0])
+        self.assertNotIn("COALESCE(b.`region`, '')>%(after)s", sql_statements[0])
+        # NestedSet leaf (rgt == lft + 1) uses direct equality instead of a NestedSet subquery.
+        meta_business = SimpleNamespace(
+            title_field='title',
+            get_field=lambda field: _dict(fieldname=field, fieldtype='Link' if field == 'region' else 'Data',
+                                          options='Territory' if field == 'region' else None,
+                                          hidden=0, permlevel=0, label=field.title()),
+        )
+        self.fake.get_meta.side_effect = lambda dt: SimpleNamespace(is_tree=1) if dt == 'Territory' else meta_business
+        self.fake.db.get_value.return_value = _dict(lft=3, rgt=4)
+        self.fake.db.sql.reset_mock()
+        groups.aggregate('Local Business', ['region', 'team'], ['North'])
+        self.assertIn('b.`region`=%(level0)s', self.fake.db.sql.call_args_list[0].args[0])
+        self.assertNotIn('tabTerritory', self.fake.db.sql.call_args_list[0].args[0])
+
+    def test_browse_cache_is_per_user_and_invalidated_by_generation(self):
+        from relay_core import queue_counts
+        store = {}
+        self.fake.cache.get_value.side_effect = store.get
+        self.fake.cache.set_value.side_effect = lambda k, v, **kw: store.__setitem__(k, v)
+        with patch.object(groups, 'configuration', return_value=['region']):
+            self.fake.db.sql.reset_mock()
+            first = groups.browse('Local Business')
+            calls_after_first = self.fake.db.sql.call_count
+            self.assertGreater(calls_after_first, 0)
+            second = groups.browse('Local Business')
+            self.assertEqual(first, second)
+            self.assertEqual(self.fake.db.sql.call_count, calls_after_first, 'Warm cache serves browse without SQL')
+            # Another user gets their own cache entry.
+            self.fake.session.user = 'other-user@example.invalid'
+            groups.browse('Local Business')
+            self.assertGreater(self.fake.db.sql.call_count, calls_after_first)
+            # Generation bump invalidates cached tiles for the first user.
+            self.fake.session.user = 'local-only@example.invalid'
+            store[queue_counts.GENERATION_KEY] = 'gen-2'
+            before_bump = self.fake.db.sql.call_count
+            groups.browse('Local Business')
+            self.assertGreater(self.fake.db.sql.call_count, before_bump)
+
+    def test_high_cardinality_groups_paginate_past_scan_limit_without_duplicates(self):
+        for i in range(12):
+            self.db.execute('INSERT INTO `tabLocal Business` VALUES (?, ?, ?, ?, ?)',
+                            (f'hc-{i:02}', f'HC {i:02}', f'Zone-{i:02}', 'One', 1))
+        self.db.execute("INSERT INTO `tabRelay Chat` VALUES ('Local Business', 'hc-09', 2, '2026-10-20', 1, 'ch1')")
+        with patch.object(groups, 'configuration', return_value=['region']), \
+                patch.object(groups, 'GROUP_SCAN_LIMIT', 5), patch.object(groups, 'PAGE', 3):
+            seen, start = [], 0
+            while start is not None:
+                page = groups.browse('Local Business', start=start)
+                seen.extend(page['items'])
+                start = page['next']
+        values = [row['value'] for row in seen]
+        self.assertEqual(len(values), len(set(values)), 'No duplicate groups across high-cardinality pages')
+        self.assertEqual(values[0], 'Zone-09', 'Newest active group still sorts first')
+        self.assertIn('', values)
+        self.assertIn('North', values)
+
+    def test_leaf_cutoff_pagination_handles_ties_and_orphaned_chats(self):
+        self.fake.qb.get_query.side_effect = lambda doctype, **kwargs: self.query(f'SELECT `name` FROM `tab{doctype}`')
+        for i in range(45):
+            self.db.execute('INSERT INTO `tabLocal Business` VALUES (?, ?, ?, ?, ?)',
+                            (f'act-{i:02}', f'Active {i:02}', '', '', 1))
+            # Introduce ties at 2026-10-10 and distinct timestamps elsewhere.
+            ts = '2026-10-10' if 25 <= i <= 35 else f'2026-10-{1 + (i % 9):02}'
+            self.db.execute("INSERT INTO `tabRelay Chat` VALUES ('Local Business', ?, 1, ?, 1, 'ch1')",
+                            (f'act-{i:02}', ts))
+        # Add an orphaned Relay Chat row whose business record does not exist.
+        self.db.execute("INSERT INTO `tabRelay Chat` VALUES ('Local Business', 'deleted-cust', 1, '2026-10-25', 1, 'ch1')")
+        with patch.object(groups, 'configuration', return_value=[]):
+            pages, start = [], 0
+            while start is not None:
+                page = groups.browse('Local Business', start=start)
+                pages.extend(page['items'])
+                start = page['next']
+        names = [row['name'] for row in pages]
+        self.assertNotIn('deleted-cust', names)
+        self.assertEqual(len(names), len(set(names)))
+        # All 51 existing tabLocal Business records (6 initial + 45 added) must appear exactly once.
+        self.assertEqual(len(names), 51)
+        dated = [row['last_activity'] for row in pages if row['last_activity']]
+        self.assertEqual(dated, sorted(dated, reverse=True))
+
+    def test_install_indexes_single_composite_no_redundant_prefixes_and_install_all_indexes(self):
+        # 5 fields: ONE composite (f1..f5) plus standalone single-column indexes on f2..f5;
+        # no redundant (f1), (f1,f2), (f1,f2,f3), or (f1,f2,f3,f4) duplicates.
+        self.fake.db.add_index.reset_mock()
+        fields5 = ['f1', 'f2', 'f3', 'f4', 'f5']
+        with patch.object(groups, 'configuration', return_value=fields5):
+            groups.install_indexes('Local Business')
+        calls5 = [call.args[:2] for call in self.fake.db.add_index.call_args_list]
+        self.assertEqual(calls5, [
+            ('Local Business', ['f1', 'f2', 'f3', 'f4', 'f5']),
+            ('Local Business', ['f2']),
+            ('Local Business', ['f3']),
+            ('Local Business', ['f4']),
+            ('Local Business', ['f5']),
+        ])
+        composite_names = [c.args[2] for c in self.fake.db.add_index.call_args_list if c.args[2].startswith('relay_grp_pfx_')]
+        self.assertEqual(len(composite_names), 1)
+        # 6 fields: composite caps at 5 columns (InnoDB 3072-byte limit) and f6 gets its own single-column index.
+        self.fake.db.add_index.reset_mock()
+        with patch.object(groups, 'configuration', return_value=[*fields5, 'f6']):
+            groups.install_indexes('Local Business')
+        calls6 = [call.args[:2] for call in self.fake.db.add_index.call_args_list]
+        self.assertEqual(calls6, [
+            ('Local Business', ['f1', 'f2', 'f3', 'f4', 'f5']),
+            ('Local Business', ['f2']),
+            ('Local Business', ['f3']),
+            ('Local Business', ['f4']),
+            ('Local Business', ['f5']),
+            ('Local Business', ['f6']),
+        ])
+        # install_all_indexes remains synchronous for after_migrate.
+        self.fake.db.exists.return_value = True
+        self.fake.get_all.return_value = ['Local Business']
+        self.fake.get_doc.return_value = _dict(business_doctype='Local Business', grouping_fields=[])
+        with patch.object(groups, 'install_indexes') as install:
+            groups.install_all_indexes()
+        install.assert_called_once()
+
+    def test_install_indexes_drops_stale_relay_indexes_and_preserves_other_indexes(self):
+        desired_specs = groups._desired_indexes(['region', 'team'])
+        desired_names = [name for name, _ in desired_specs]
+        executed = []
+
+        def fake_sql(query, *args, **kwargs):
+            executed.append(query)
+            if query.startswith('SHOW INDEX FROM'):
+                return [
+                    {'Key_name': 'PRIMARY', 'Seq_in_index': 1},
+                    {'Key_name': 'idx_custom_non_relay', 'Seq_in_index': 1},
+                    {'Key_name': 'relay_business_time', 'Seq_in_index': 1},
+                    # Desired indexes (composite appears on multiple rows for each column)
+                    {'Key_name': desired_names[0], 'Seq_in_index': 1},
+                    {'Key_name': desired_names[0], 'Seq_in_index': 2},
+                    {'Key_name': desired_names[1], 'Seq_in_index': 1},
+                    # Stale relay indexes from an older grouping config (composite repeated twice)
+                    {'Key_name': 'relay_group_oldfield0001', 'Seq_in_index': 1},
+                    {'Key_name': 'relay_grp_pfx_oldpfx000001', 'Seq_in_index': 1},
+                    {'Key_name': 'relay_grp_pfx_oldpfx000001', 'Seq_in_index': 2},
+                ]
+            return []
+
+        self.fake.db.sql.side_effect = fake_sql
+        self.fake.db.add_index.reset_mock()
+        with patch.object(groups, 'configuration', return_value=['region', 'team']):
+            groups.install_indexes('Local Business')
+
+        self.assertEqual(executed[0], 'SHOW INDEX FROM `tabLocal Business`')
+        drops = [stmt for stmt in executed if 'DROP INDEX' in stmt]
+        self.assertEqual(drops, [
+            'ALTER TABLE `tabLocal Business` DROP INDEX `relay_group_oldfield0001`',
+            'ALTER TABLE `tabLocal Business` DROP INDEX `relay_grp_pfx_oldpfx000001`',
+        ])
+        for protected in ('PRIMARY', 'idx_custom_non_relay', 'relay_business_time', *desired_names):
+            self.assertFalse(any(protected in stmt for stmt in drops), f'Must not drop {protected}')
+
+        # Clearing all grouping fields drops all remaining relay_group_* / relay_grp_pfx_* indexes safely.
+        executed.clear()
+        with patch.object(groups, 'configuration', return_value=[]):
+            groups.install_indexes('Local Business')
+        drops = [stmt for stmt in executed if 'DROP INDEX' in stmt]
+        self.assertEqual(len(drops), 4)
+        self.assertFalse(any('PRIMARY' in stmt or 'idx_custom_non_relay' in stmt or 'relay_business_time' in stmt for stmt in drops))
+
+    def test_relay_contact_type_on_update_enqueues_index_install_after_commit(self):
+        fake = Mock()
+        fake.flags.in_test = False
+        doc = _dict(business_doctype='Local Business', grouping_fields=[])
+        with patch.object(controller, 'frappe', fake), patch('relay_core.queue_counts.invalidate') as invalidate:
+            controller.RelayContactType.on_update(doc)
+        invalidate.assert_called_once()
+        fake.enqueue.assert_called_once_with(
+            'relay_core.business_groups.install_indexes',
+            doctype='Local Business',
+            queue='long',
+            enqueue_after_commit=True,
+        )
+        fake.db.after_commit.add.assert_not_called()
+
+        # In unit tests (`frappe.flags.in_test=True`), fall back to direct after_commit hook.
+        fake.reset_mock()
+        fake.flags.in_test = True
+        callbacks = []
+        fake.db.after_commit.add.side_effect = callbacks.append
+        with patch.object(controller, 'frappe', fake), patch('relay_core.queue_counts.invalidate'), \
+                patch('relay_core.business_groups.install_indexes') as install:
+            controller.RelayContactType.on_update(doc)
+            fake.enqueue.assert_not_called()
+            self.assertEqual(len(callbacks), 1)
+            callbacks[0]()
+        install.assert_called_once_with('Local Business', config=doc)
 
 
 if __name__ == '__main__':
