@@ -11,7 +11,9 @@ MAX_WAIT = 30 * 86400
 LATE = 600  # A due job may run a few minutes late, so a text needs this much of the reply window left.
 CLOSED = 10 ** 9  # The person wrote once, but longer ago than the reply window.
 NEVER = math.inf  # The person never wrote.
-SETTINGS = {'quiet_from', 'quiet_to', 'late_text', 'colors'}
+SETTINGS = {'quiet_from', 'quiet_to', 'late_text', 'colors', 'attention'}
+MAPS = ('colors', 'attention')
+STOP = 'STOP'  # A template button that leads here opts the number out; step names are lower case.
 COLORS = ('gray', 'green', 'orange', 'red', 'blue')
 NEEDS_MESSAGE = {'input': 'ask a question', 'ticket': 'raise a ticket', 'topic': 'save a topic', 'handoff': 'hand over',
                  'ai_skill': 'run an AI skill'}
@@ -28,22 +30,23 @@ def seconds(spec) -> int:
 
 
 def check_settings(value) -> dict:
-    """Flow settings: quiet hours without reminders, the reply to an answer after the end, and a colour per result. All off when empty."""
+    """Flow settings: quiet hours without reminders, the reply to an answer after the end, and per result a colour and
+    whether it needs attention. All off when empty."""
     if isinstance(value, str):
         value = json.loads(value or '{}')
     if value is None:
         return {}
     if not isinstance(value, dict) or set(value) - SETTINGS or any(
-            not isinstance(item, str) for key, item in value.items() if key != 'colors'):
+            not isinstance(item, str) for key, item in value.items() if key not in MAPS):
         raise ValueError('Invalid flow settings')
-    colors = check_colors(value.get('colors'))
-    value = {key: item.strip() for key, item in value.items() if key != 'colors' and item.strip()}
+    maps = {'colors': check_colors(value.get('colors')), 'attention': check_attention(value.get('attention'))}
+    value = {key: item.strip() for key, item in value.items() if key not in MAPS and item.strip()}
     start, end = value.get('quiet_from'), value.get('quiet_to')
     if bool(start) != bool(end) or start and (start == end or not CLOCK.fullmatch(start) or not CLOCK.fullmatch(end)):
         raise ValueError('Choose when the quiet hours start and end, such as 21:00 and 08:00')
     if len(value.get('late_text', '')) > 1000:
         raise ValueError('The reply to a late answer must contain at most 1000 characters')
-    return {**value, 'colors': colors} if colors else value
+    return {**value, **{key: item for key, item in maps.items() if item}}
 
 
 def check_colors(value) -> dict:
@@ -54,6 +57,16 @@ def check_colors(value) -> dict:
             not isinstance(name, str) or not 0 < len(name.strip()) <= 80 or color not in COLORS for name, color in value.items()):
         raise ValueError('Choose the colour of each result: ' + ', '.join(COLORS))
     return {name.strip(): color for name, color in value.items()}
+
+
+def check_attention(value) -> dict:
+    """The results whose people need a look, as the manager ticked them. flows.attention has the default of the others."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or len(value) > 50 or any(
+            not isinstance(name, str) or not 0 < len(name.strip()) <= 80 or type(tick) is not bool for name, tick in value.items()):
+        raise ValueError('Say for each result whether it needs attention: true or false')
+    return {name.strip(): tick for name, tick in value.items()}
 
 
 def check_delay(spec):
@@ -109,13 +122,20 @@ def check_waiting(node):
 
 
 def check_start(node):
-    """The first step of a campaign flow: the expected template buttons, each with the step it leads to."""
+    """The first step of a campaign flow: the buttons of its template, each with the step it leads to or STOP."""
     from relay_core.flows.contracts import choice_options
     choices = node.get('choices')
     if not isinstance(choices, list) or not 1 <= len(choices) <= 10 or any(
             not isinstance(row, dict) or set(row) != {'label', 'next'} or not isinstance(row['next'], str) for row in choices):
         raise ValueError('Add 1–10 template buttons and choose the step each one leads to')
     choice_options([row['label'] for row in choices])
+    if all(row['next'] == STOP for row in choices):
+        raise ValueError('At least one template button must lead to a step')
+
+
+def button_targets(node) -> list[str]:
+    """The steps the template buttons lead to; a button that opts the number out leads to none."""
+    return [row['next'] for row in node['choices'] if row['next'] != STOP]
 
 
 def check_nodes(nodes):
@@ -209,7 +229,7 @@ def silence(nodes, settings: dict, window: float) -> list[float]:
         index = pending.pop()
         node, entry = nodes[index], known[index]
         if node['kind'] in WAITING:
-            answered = [places[row['next']] for row in node['choices']] if node['kind'] == 'template' else [
+            answered = [places[target] for target in button_targets(node)] if node['kind'] == 'template' else [
                 places[node['next']] if node.get('next') else index + 1]
             for target in answered:
                 reach(target, 0)

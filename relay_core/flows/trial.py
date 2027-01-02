@@ -107,6 +107,8 @@ class Trial:
         except ValueError as error:
             return self.wrong(node, str(error))
         self.values[node['variable']] = self.values[LAST_INPUT] = value
+        if node['kind'] == 'template' and any(row['label'] == value and row['next'] == waiting.STOP for row in node['choices']):
+            return self.end('Opted out')
         self.go(waiting.after_answer(self.nodes, self.step, value))
 
     def wrong(self, node, error: str) -> None:

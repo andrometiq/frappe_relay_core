@@ -8,6 +8,8 @@
   "field_order": [
     "title",
     "channel",
+    "template_name",
+    "language",
     "command",
     "keywords",
     "trigger_key",
@@ -34,6 +36,17 @@
       "fieldtype": "Link",
       "options": "Relay Channel",
       "reqd": 1
+    },
+    {
+      "fieldname": "template_name",
+      "fieldtype": "Data",
+      "label": "Template",
+      "description": "The approved template whose buttons start this flow in a campaign"
+    },
+    {
+      "fieldname": "language",
+      "fieldtype": "Data",
+      "label": "Template language"
     },
     {
       "fieldname": "command",
@@ -134,5 +147,5 @@
     }
   ],
   "track_changes": 1,
-  "modified": "2027-01-02 12:00:00.000000"
+  "modified": "2027-01-02 15:00:00.000000"
 }

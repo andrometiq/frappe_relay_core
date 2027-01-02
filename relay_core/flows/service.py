@@ -1,5 +1,6 @@
 """Versioned slash-command flows with journaled input and scoped actions."""
 import hashlib
+import html
 import json
 import random
 import re
@@ -18,7 +19,7 @@ from relay_core.flows.campaign_runs import ChannelOff
 from relay_core.flows.contracts import DEFAULT_VISITS, LAST_INPUT, definition, next_step, parse_input, prompt, render, matches
 
 COMMAND = r'/[a-z][a-z0-9_]{0,31}'
-FLOW_FIELDS = {'title', 'command', 'keywords', 'channel', 'execution_user', 'business_doctype', 'enabled', 'nodes', 'template_button', 'settings'}
+FLOW_FIELDS = {'title', 'command', 'keywords', 'channel', 'execution_user', 'business_doctype', 'enabled', 'nodes', 'template_button', 'settings', 'template_name', 'language'}
 KEYWORD_CACHE = 'relay_flow_keywords'
 EXIT_WORDS = {'exit', '/exit', 'cancel', '/cancel', 'stop', '/stop'}
 RUN_DAYS = 7
@@ -59,6 +60,7 @@ def validate_flow(doc):
     channel=frappe.get_doc('Relay Channel',doc.channel);channel.check_permission('read')
     if channel.channel not in ('WhatsApp','Telegram','Email') or not channel.enabled:frappe.throw('Choose an enabled channel')
     if campaign and not channel_type(channel.channel).features['campaign_flows']:frappe.throw(f'{channel.channel} campaigns cannot start a message flow yet')
+    check_start_template(doc,campaign)
     doc.trigger_key=digest(doc.channel,doc.command) if doc.command else None
     check_keywords(doc)
     button=doc.get('template_button') or ''
@@ -71,13 +73,21 @@ def validate_flow(doc):
         frappe.throw('Publish a version before enabling the flow')
 
 
+def check_start_template(doc,campaign):
+    """A campaign flow names the template it starts from; any other flow names none."""
+    if not campaign:
+        doc.template_name=doc.language=None
+    elif doc.get('template_name') or doc.get('language'):
+        waiting.check_template({'name':doc.get('template_name'),'language':doc.get('language')})
+
+
 def validate_compatibility(doc, nodes):
     from relay_core.automation.channel import validate_assignment, validate_skill
     from relay_core.flows.actions import definitions
     channel = frappe.get_doc('Relay Channel', doc.channel)
     if doc.get('template_button') and channel.channel != 'WhatsApp':
         frappe.throw('Template button triggers require WhatsApp')
-    if problems := flow_problems(doc, nodes, channel.channel):
+    if problems := flow_problems(doc, nodes, channel.channel, live=True):
         frappe.throw('<br>'.join(frappe.utils.escape_html(problem) for problem in problems))
     actions = definitions(context='flow')
     for node in nodes:
@@ -94,11 +104,14 @@ def validate_compatibility(doc, nodes):
                 frappe.throw('Email content questions must accept text')
 
 
-def flow_problems(doc, nodes, kind=None):
-    """Plain sentences for what the flow's channel would refuse; publishing needs none of them."""
+def flow_problems(doc, nodes, kind=None, live=False):
+    """Plain sentences for what the flow's channel or its template would refuse; publishing needs none of them.
+    Only `live` may ask Hub for the template."""
+    from relay_core.flows import start_template
     from relay_core.channels import channel as channel_type
     features = channel_type(kind or frappe.db.get_value('Relay Channel', doc.channel, 'channel')).features
-    return waiting.window_problems(nodes, waiting.check_settings(doc.get('settings')), features) + missing_templates(nodes)
+    return [error['message'] for error in start_template.errors(doc, nodes, live)] + waiting.window_problems(
+        nodes, waiting.check_settings(doc.get('settings')), features) + missing_templates(nodes)
 
 
 def missing_templates(nodes):
@@ -246,18 +259,42 @@ def read(name):
     require_access(manage=True)
     features.require('flows')
     doc=frappe.get_doc('Relay Flow',name);doc.check_permission('read')
-    result={key:doc.get(key) for key in ('name','title','command','keywords','channel','execution_user','business_doctype','enabled','nodes','published_version','template_button','legacy_key','settings')}
+    result={key:doc.get(key) for key in ('name','title','command','keywords','channel','execution_user','business_doctype','enabled','nodes','published_version','template_button','legacy_key','settings','template_name','language')}
     result['published_nodes']=None
     nodes=definition(doc.nodes)
     result['missing_actions']=missing_actions(nodes)
     result['campaign']=waiting.is_campaign(nodes)
     result['problems']=flow_problems(doc,nodes)
+    result.update(set_up(doc,nodes,result['problems']))
     if doc.published_version:
         version=frappe.get_doc('Relay Flow Version',doc.published_version)
         if version.flow!=doc.name:frappe.throw('Published workflow version is invalid')
         result['published_nodes']=version.nodes
-        result['published_settings']={key:version.get(key) for key in ('channel','execution_user','business_doctype','command','keywords','template_button','settings')}
+        result['published_settings']={key:version.get(key) for key in ('channel','execution_user','business_doctype','command','keywords','template_button','settings','template_name','language')}
+        result['state']=flow_state(doc,version)
     return result
+
+
+def set_up(doc,nodes,problems):
+    """What the campaign screens show of a flow: its template, its results with their ticks, and its errors by line."""
+    from relay_core.flows import start_template
+    from relay_core.flows.attention import ticks
+    result={'template':None,'results':[],'errors':[],'state':'Draft'}
+    if not waiting.is_campaign(nodes):return result
+    errors=start_template.errors(doc,nodes)
+    known={error['message'] for error in errors}
+    if doc.get('template_name'):result['template']=start_template.describe(doc.template_name,doc.language,doc.channel)
+    return {**result,'errors':errors+[start_template.place(problem,nodes) for problem in problems if problem not in known],
+            'results':[{'name':name,'attention':tick} for name,tick in ticks(nodes,waiting.check_settings(doc.get('settings'))).items()]}
+
+
+VERSION_FIELDS=('nodes','channel','execution_user','business_doctype','template_button','command','keywords','settings','template_name','language')
+
+
+def flow_state(doc,version):
+    """Off, On, or Changed: on, with saved steps newer than the ones in use."""
+    if not doc.enabled:return 'Off'
+    return 'On' if all((doc.get(key) or '')==(version.get(key) or '') for key in VERSION_FIELDS) else 'Changed'
 
 
 @frappe.whitelist(methods=['GET'])
@@ -318,6 +355,64 @@ def save(values,name=None):
 
 
 @frappe.whitelist(methods=['POST'])
+def turn_on(values,name=None,remove_unused=0):
+    """Save a campaign flow, publish it and switch it on. Refused: the errors by line, with the draft kept and a version
+    in use still in use."""
+    require_access(manage=True)
+    features.require('flows')
+    return put_on(values,name,frappe.utils.cint(remove_unused))
+
+
+def put_on(values,name=None,remove_unused=0,check=None):
+    """`check(nodes, settings)` raises what the campaign that wants the flow would refuse."""
+    from relay_core.flows import attention,start_template
+    if name:document_name(name)
+    if isinstance(values,str):values=frappe.parse_json(values)
+    if not isinstance(values,dict) or set(values)-FLOW_FIELDS:frappe.throw('Invalid flow fields')
+    values={key:value for key,value in values.items() if key!='enabled'}
+    nodes=values.get('nodes')
+    if isinstance(nodes,str):nodes=frappe.parse_json(nodes)
+    open_buttons=unsettled(nodes)
+    if open_buttons:return {'saved':False,'on':False,'errors':open_buttons,'flow':None}
+    try:
+        if remove_unused and nodes:values=dict(values,nodes=attention.used(definition(nodes,complete=False)))
+        name=save(values,name or None)['name']
+    except (ValueError,frappe.ValidationError) as error:
+        if isinstance(error,frappe.DoesNotExistError):raise
+        frappe.db.rollback()
+        return {'saved':False,'on':False,'errors':[refused(error,nodes or ())],'flow':None}
+    frappe.db.commit()  # The draft is kept, whatever publishing says.
+    flow=read(name);nodes=definition(flow['nodes']);errors=[]
+    if not flow['campaign']:errors.append(start_template.place('This flow does not start from a campaign. Publish it under Automation'))
+    elif not flow['template_name']:errors.append({'step':'','part':'template','message':'Choose the message this flow starts from.'})
+    errors=errors or start_template.errors(frappe._dict(flow),nodes,live=True) or flow['errors']
+    try:
+        if not errors and check:check(nodes,waiting.check_settings(flow['settings']))
+        if not errors:
+            publish(name);set_enabled(name,1)
+    except (ValueError,frappe.ValidationError) as error:
+        frappe.db.rollback()
+        errors=[refused(error,nodes)]
+    return {'saved':True,'on':not errors,'errors':errors,'flow':read(name)}
+
+
+def unsettled(nodes):
+    """The template buttons of a draft that lead nowhere yet, each as an error."""
+    first=nodes[0] if isinstance(nodes,list) and nodes and isinstance(nodes[0],dict) else {}
+    rows=first.get('choices') if first.get('kind')=='template' else None
+    return [{'step':first.get('id') or '','part':'buttons','button':row['label'],'message':f"The button {row['label']} has no next step."}
+            for row in rows if isinstance(row,dict) and isinstance(row.get('label'),str) and not row.get('next')] if isinstance(rows,list) else []
+
+
+def refused(error,nodes):
+    """An exception as one error of the screen, without the message box it may have left."""
+    from relay_core.flows.start_template import place
+    if isinstance(error,frappe.ValidationError) and frappe.local.message_log:frappe.clear_last_message()
+    text=' '.join(html.unescape(frappe.utils.strip_html(str(error).replace('<br>',' '))).split())
+    return place(text or 'This could not be saved',nodes)
+
+
+@frappe.whitelist(methods=['POST'])
 def validate_draft(values,name=None):
     """Validate a complete AI-authored draft without writing it."""
     if name is not None and name != "":
@@ -343,6 +438,8 @@ def validate_draft(values,name=None):
         'nodes':nodes,
         'template_button':doc.get('template_button') or '',
         'settings':doc.settings,
+        'template_name':doc.get('template_name'),
+        'language':doc.get('language'),
         # Publishing refuses these; a draft may still have them.
         'problems':flow_problems(doc,nodes),
         'times':waiting.times(nodes),
@@ -369,7 +466,7 @@ def publish(name):
     with locks.lock('relay-flow-publish-'+name,timeout=15,blocking_timeout=3):
         doc=frappe.get_doc('Relay Flow',name);doc.check_permission('write')
         validate_compatibility(doc, definition(doc.nodes))
-        data={key:doc.get(key) for key in ('nodes','channel','execution_user','business_doctype','template_button','command','keywords','settings')}
+        data={key:doc.get(key) for key in VERSION_FIELDS}
         version=frappe.get_doc({'doctype':'Relay Flow Version','flow':doc.name,**data,
                               'definition_hash':digest(json.dumps(data,sort_keys=True))})
         internal_save(version,new=True);doc.published_version=version.name

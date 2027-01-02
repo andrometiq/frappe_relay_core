@@ -44,7 +44,7 @@ def produced(node):
 def successors(node,index,positions):
     if node['kind'] in ('end','handoff') or node['kind']=='ai_skill' and node.get('on_reply')=='Stop':return []
     if node['kind']=='condition':return [positions[node['then']],positions[node['otherwise']]]
-    if node['kind']=='template':return [positions[row['next']] for row in node['choices']]
+    if node['kind']=='template':return [positions[target] for target in waiting.button_targets(node)]
     return [positions[node['next']] if node.get('next') else index+1]
 
 
@@ -146,7 +146,7 @@ def check_paths(value,complete=True):
         with named(node):
             for key in ('then','otherwise') if node['kind']=='condition' else ():
                 if node.get(key) not in positions or positions[node[key]]==index:raise ValueError('Condition branches must point to other steps')
-            for target in [row['next'] for row in node['choices']] if node['kind']=='template' else []:
+            for target in waiting.button_targets(node) if node['kind']=='template' else []:
                 if target not in positions or positions[target]==index:raise ValueError('Each template button must lead to another step')
             for limit in waiting.limits(node):
                 if limit.get('next') and (limit['next'] not in positions or positions[limit['next']]==index):raise ValueError('A limit must lead to another step')

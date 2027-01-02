@@ -18,7 +18,8 @@ PREFIX = 'RELAY-FR-'
 OPTED_OUT, NOT_DELIVERED, STOPPED, HANDED_OVER, NOT_REMINDED = 'Opted out', 'Not delivered', 'Stopped', 'Handed over', 'Reminder not sent'
 REACHED, LOST = ('Sent', 'Delivered', 'Read'), ('Failed', 'Rejected', 'Cancelled')
 OPEN = ('Waiting', 'Running')
-STOP = 'STOP'  # A button mapped to this opts the number out; step names are lower case.
+STOP = waiting.STOP
+ENDED = 'The flow was ended for everyone'  # Why a run stopped that somebody closed with its campaign.
 # Values that name their run, so a tap finds its question without a lookup of the sent message.
 CHOICE = re.compile(r'cflow:([\w-]+):(\d+):(\d+):(\d+)')
 REMINDER = re.compile(r'(.+)-w(\d+)-\d+-\d+')
@@ -380,8 +381,8 @@ def close_runs(campaign: str) -> None:
     """End every open run of a closed or cancelled campaign, in short transactions."""
     while True:
         now = frappe.utils.now_datetime()
-        frappe.db.sql(f'''UPDATE `tab{RUN}` SET status='Cancelled', outcome=%s, reason='The flow was ended for everyone', due_at=NULL,
-            ended_at=%s, modified=%s WHERE campaign=%s AND status IN %s LIMIT {CHUNK}''', (STOPPED, now, now, campaign, OPEN))
+        frappe.db.sql(f'''UPDATE `tab{RUN}` SET status='Cancelled', outcome=%s, reason=%s, due_at=NULL,
+            ended_at=%s, modified=%s WHERE campaign=%s AND status IN %s LIMIT {CHUNK}''', (STOPPED, ENDED, now, now, campaign, OPEN))
         changed = frappe.db._cursor.rowcount
         frappe.db.commit()
         if changed < CHUNK:
