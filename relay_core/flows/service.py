@@ -5,9 +5,11 @@ import json
 import random
 import re
 import time
+from contextlib import suppress
 import frappe
 from frappe.exceptions import QueueOverloaded
 from frappe.utils.background_jobs import get_queue
+from redis.exceptions import LockError
 from relay_core.business_access import document_name
 from relay_core.automation.queue import QUEUE, after_message_commit
 from relay_core.permissions import require_access, readable_contact, can_manage
@@ -626,10 +628,7 @@ def run_nodes(run,version):
 
 def send(run,event,source,channel,text,key,choices=None,late=False):
     from relay_core.messaging import send as message_send, outgoing_flow
-    if run.get('campaign') and not late:
-        from relay_core.service_window import accepts_text
-        # The publish check prevents this; a late job still must not end the flow over a text the channel refuses.
-        if not accepts_text(source,channel):return
+    if run.get('campaign') and not may_write(event,source,channel,late):return
     marker = {'name': run.name, 'version': run.version, 'generation': int(run.generation or 0)}
     if run.status == 'Handoff': marker['handoff'] = True
     if run.get('campaign'): marker['campaign'] = run.campaign
@@ -644,6 +643,13 @@ def send(run,event,source,channel,text,key,choices=None,late=False):
     finally:
         outgoing_flow.reset(token)
     if result.get('status')!='Submitted':raise RuntimeError('Delivery not confirmed')
+
+
+def may_write(event,source,channel,late=False):
+    """The publish check keeps texts inside the reply window; a late job still must not end the flow over a text the channel
+    refuses. An answer that waited for long counts, but gets no reply any more."""
+    from relay_core.service_window import accepts_text,is_old
+    return not (event and event.message and is_old(source)) and (late or accepts_text(source,channel))
 
 
 class StepFailed(ValueError):
@@ -728,7 +734,7 @@ def visit(run,nodes,values,index):
     if index<len(nodes):
         node=nodes[index];visits=values.setdefault('_visits',{})
         visits[node['id']]=visits.get(node['id'],0)+1
-        if visits[node['id']]>node.get('max_visits',DEFAULT_VISITS):
+        if visits[node['id']]-values.get('_visits_before',{}).get(node['id'],0)>node.get('max_visits',DEFAULT_VISITS):
             raise StepLimit('Step '+node['id']+' repeated more than '+str(node.get('max_visits',DEFAULT_VISITS))+' times')
     run.values=json.dumps(values)
 
@@ -780,6 +786,16 @@ def wrong_answer(run,event,nodes,values):
     return True
 
 
+def hint_once(run,event,source,channel,node,values):
+    """Whether this message gets the hint of its question. In a campaign a question has one, however many messages come; the
+    mark is saved before the hint goes out, and names the message, so a retry sends the same one again."""
+    if not run.get('campaign'):return True
+    hints=values.setdefault('_hinted',{});place=step_key(run,node,values)
+    if place not in hints and may_write(event,source,channel):
+        hints[place]=event.name;run.values=json.dumps(values);internal_save(run);frappe.db.commit()
+    return hints.get(place)==event.name
+
+
 def finish(event):
     event.status='Complete';event.reason='';internal_save(event);frappe.db.commit()
 
@@ -812,7 +828,9 @@ def _process(event):
             event.status='Rejected';event.reason='No active flow';internal_save(event);frappe.db.commit();return
         event.run=run.name;internal_save(event);frappe.db.commit()
     from relay_core.flows import campaign_runs
-    if run.get('campaign') and message:campaign_runs.show_sent(run)
+    if run.get('campaign') and message:
+        campaign_runs.show_sent(run)
+        if not event.input_applied:campaign_runs.change(run,message)
     if run.status not in ('Running','Waiting'):
         if run.get('campaign') and message:campaign_runs.late(run,event,message)
         finish(event);return
@@ -833,6 +851,8 @@ def _process(event):
         except campaign_runs.Repeated:
             finish(event);return
         except ValueError as error:
+            if run.get('campaign'):  # Staff see what the person wrote, whatever the flow does next.
+                campaign_runs.remark(values,message);run.values=json.dumps(values);campaign_runs.notify(run)
             if staff_wrote(run,message):  # The text may be for them; the question stays open.
                 internal_save(run);finish(event);return
             if wrong_answer(run,event,nodes,values):
@@ -840,7 +860,7 @@ def _process(event):
                 return
             internal_save(run)
             text=node.get('error_text') or ('Please select one of the given options.' if node['kind']=='template' else str(error)+'\n'+prompt(node,values))
-            send(run,event,source,channel,text,'flow-'+event.name+'-invalid')
+            if hint_once(run,event,source,channel,node,values):send(run,event,source,channel,text,'flow-'+event.name+'-invalid')
             finish(event);return
         values[node['variable']]=values[LAST_INPUT]=value
         if run.get('campaign'):values.setdefault('_at',{})[node['variable']]=str(frappe.utils.now_datetime())
@@ -875,7 +895,8 @@ def _steps(event,run,message,nodes,values,settings):
             send_prompt(run,event,source,channel,node,values,key+'-prompt');arm(run,node,settings);internal_save(run);finish(event);return
         if node['kind']=='reply' and node.get('template'):
             from relay_core.flows.template_sends import deliver
-            taken=deliver([(run,values,node['template'],run.campaign_recipient+'-m'+str(run.step)+'-'+str(values['_visits'][node['id']]))])
+            from relay_core.service_window import is_old
+            taken={} if event.message and is_old(source) else deliver([(run,values,node['template'],run.campaign_recipient+'-m'+str(run.step)+'-'+str(values['_visits'][node['id']]))])
             if not any(taken.values()):run.reason='The template '+node['template']['name']+' could not be sent'
         elif node['kind']=='reply':
             send(run,event,source,channel,text,key)
@@ -914,7 +935,11 @@ def _steps(event,run,message,nodes,values,settings):
 def process(name):
     actor=frappe.session.user
     event=frappe.get_doc('Relay Flow Event',name)
-    with locks.lock('relay-flow-conversation-'+event.conversation_key,timeout=300,blocking_timeout=1):
+    from relay_core.flows.campaign_runs import conversation_lock
+    lock=conversation_lock(event.conversation_key)
+    # Busy: the event waits in its order. Who holds the lock wakes it, and so does the recovery every minute.
+    if not lock.acquire():return
+    try:
         frappe.db.commit()  # A fresh snapshot sees what the last holder of the lock committed.
         event.reload()
         if event.status!='Pending':return
@@ -963,7 +988,9 @@ def process(name):
             frappe.db.commit()
         finally:
             frappe.set_user(actor)
-            wake_next(event)
+            if event.status!='Pending':wake(event.conversation_key)
+    finally:
+        with suppress(LockError):lock.release()
 
 
 def is_old(event):
@@ -999,10 +1026,9 @@ def cancel_run(name,reason):
     campaign_runs.end(run,campaign_runs.STOPPED if run.get('campaign') else '','Cancelled')
 
 
-def wake_next(event):
-    """A reply that arrived while this one ran waits in order; start it now instead of at the next recovery pass."""
-    if event.status=='Pending':return
-    following=frappe.db.get_value('Relay Flow Event',{'conversation_key':event.conversation_key,'status':'Pending'},'name',order_by='name asc')
+def wake(key):
+    """A reply that arrived while its conversation was busy waits in order; start it now instead of at the next recovery pass."""
+    following=frappe.db.get_value('Relay Flow Event',{'conversation_key':key,'status':'Pending'},'name',order_by='name asc')
     if following:
         frappe.enqueue('relay_core.flows.service.process',name=following,queue=QUEUE,job_id='relay-flow-'+following,deduplicate=True)
 

@@ -55,7 +55,7 @@ What the recipient sees:
 2. A tap on the opt-in button sends the question with the options.
 3. A tap on an option sends "You chose: <option>" and "Confirm your answer?" with the buttons **Confirm** and **Change**.
 4. **Change** sends the question again. **Confirm** records the answer as final and sends the thank-you message.
-5. After the answer is final, every later tap on a poll message gets "Your response is already recorded. Thank you." The answer does not change.
+5. After the answer is final, every later tap on a poll message gets "Your response is already recorded. Thank you." The answer does not change. A tap that reaches Relay more than 24 hours late is recorded without a reply.
 6. A **Confirm** tap on an older confirmation, from before a **Change**, is ignored.
 7. A tap on the opt-out button sets the marketing opt-out of the number, as the `STOP` keyword does. Relay sends no reply. Later taps from that recipient on this poll get no reply.
 
@@ -87,6 +87,11 @@ Before sending, say for each button what happens, or **No more campaigns to this
 - A run opens for each person when the provider reports the template as sent. The first waiting time starts then, and once more when the message is delivered.
 - Reminder templates take their values and header file from the person's own row, unless the flow gives its own.
 - Only the campaign answers a person with an open run: no other flow, AI or automation. STOP words and the opt-out button always win and end the run as **Opted out**.
+- While a question with buttons waits, the exact text or number of a choice counts as the answer. Other words or a file are kept as a remark, and the person gets the hint of the step once for each question, however many messages come. Staff find the person under **Wrote a message**. A limit of wrong answers in the flow still counts every message.
+- **A changed answer.** A tap on another button of the campaign question is the new answer, also after the run ended. The flow goes on from that button, and the run keeps the earlier answers. This holds until the flow is closed, the time of the question is over or the number opted out. A second tap on the same button does nothing. A tap after that time is **Answered late** and changes no result.
+- **Words after the end** of a run are kept as a remark for 7 days and bring the person to staff. They change no result, and the usual automation or AI answers them. Plain thanks such as "Thank you", "ok" or a thumbs-up are kept but call nobody.
+- **Automatic texts.** The greeting and the away message of a customer's own WhatsApp Business app stay in the chat. They are no answer, no remark and no reply, and nothing answers them. `relay_core/automatic_texts.py` has the two rules. A text that fits no rule counts as written by a person.
+- Messages of one conversation run one after the other. A busy conversation is queued again without an Error Log.
 - A contact that belongs to several business records answers like any other. When the business of the answer is not known, its message has no business, and everybody who can read the contact can read it. A typed answer counts only when it was written after the campaign started.
 - A tap counts for the campaign whose message it quotes. A typed answer counts for the newest open campaign of the number. A run that staff took over does not catch typed answers.
 - **Pause the reminders** stops reminders and time limits; answers still count. **End the flow** ends every open run as **Stopped** and cannot be undone. Cancelling the campaign ends its flow too. Disabling the flow stops the open runs of all its campaigns.
@@ -95,11 +100,13 @@ Before sending, say for each button what happens, or **No more campaigns to this
 - When Hub cannot be reached, every reminder is tried again with the same key. A reminder that fails for another reason is tried 8 times in about 2 hours, without holding the others; then its run ends as **Stopped** with the reason.
 - Every stored time of a campaign, its people and its runs is the site's clock, whatever time zone the database server or the browser has. Code never writes `NOW()` there.
 
-`relay_core/campaign_attention.py` lists the people who need somebody, by reason, with the chat and the ticket of this answer. **Done** keeps who settled it and when, and takes the person off the list. A newer answer or result brings the person back.
+`relay_core/campaign_attention.py` lists the people who need somebody, by reason, with the chat and the ticket of this answer. **Done** keeps who settled it and when, and takes the person off the list. A newer answer, message or result brings the person back.
+
+`campaign_flow_report.late_changes(name)` lists the people who tapped another button after their run had ended, while their result still stands. It only reads: for each person it gives the result, the later answer, the text that this answer leads to and whether the reply window is open.
 
 `relay_core/campaign_again.py` sends the message again to one person, or to everybody whose message failed. A person who got the message or answered never gets it again. A message that was sent but not delivered can still arrive, so it goes again to one person at a time and only with `sure=1`.
 
-The page of a sent campaign shows first who needs somebody, then the count for each result and the list of people, with filters and an Excel file. `Waiting`, `Not delivered`, `Reminder not sent`, `Stopped`, `Opted out` and `Not sent` (the sending was stopped before) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. Rows that were left out are in no result and not in this list; **Rows that were not sent** and its Excel file name them with the reason. The page updates with the existing campaign progress event, without polling.
+The page of a sent campaign shows first who needs somebody, then the count for each result and the list of people, with filters and an Excel file. `Waiting`, `Not delivered`, `Reminder not sent`, `Stopped`, `Opted out` and `Not sent` (the sending was stopped before) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. What a person wrote and a changed answer stand in the person's row and in the columns **Wrote** and **Answer changed**. Each person has a link to the chat and to the file that was sent. Rows that were left out are in no result and not in this list; **Rows that were not sent** and its Excel file name them with the reason. The page updates with the existing campaign progress event, without polling.
 
 A Draft campaign can become a poll, and a poll a plain message again: **Change** the message and choose **A poll**. The customers stay; the question is set up next.
 
@@ -125,7 +132,7 @@ Measured on a laptop with a simulated Hub and 3,000 people: runs opened in 2.6 s
 
 ## Local verification
 
-`tests/test_flow_waiting.py` and `tests/test_campaign_flows.py` cover the rules of message flow campaigns. `tests/integration_campaign_flows_site.py` runs them on a throwaway site with a simulated Hub (set `RELAY_FLOW_TEST_SITE`).
+`tests/test_flow_waiting.py` and `tests/test_campaign_flows.py` cover the rules of message flow campaigns. `tests/integration_campaign_flows_site.py` runs them on a throwaway site with a simulated Hub (set `RELAY_FLOW_TEST_SITE`). `tests/integration_customer_replies_site.py` does the same for what people write back: remarks, changed answers, automatic texts, several business records and waiting messages.
 
 `tests/test_campaign_polls.py` covers the poll set-up, button and choice claims, the confirm and change steps, opt-out, counts and the admission order. `tests/test_campaign_zip_validation.py` covers archive limits and unsafe paths, validation evidence, blocked sending, timeout calculation, permissions and Excel safety. Existing campaign tests exercise missing/wrong media, duplicates, opt-outs, send batching, retries and delivery outcomes.
 

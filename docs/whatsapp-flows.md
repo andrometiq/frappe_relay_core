@@ -37,7 +37,7 @@ A flow starts when the customer sends one of these:
 
 | Step | What it does |
 |---|---|
-| Ask a question | Sends a question and waits. Answer types: text (shortest and longest length), number, email, date, one choice, several choices, any message (text, media, location or contact). A wrong answer gets the step's own message, or the reason and the question again |
+| Ask a question | Sends a question and waits. Answer types: text (shortest and longest length), number, email, date, one choice, several choices, any message (text, media, location or contact). A wrong answer gets the step's own message, or the reason and the question again. In a campaign flow each question says it once |
 | Send a message | Sends text. `{{answer}}` inserts an answer and `{{result.field}}` inserts a field of a business action result |
 | Branch on an answer | Compares an answer or a result field (is, is not, contains, more, less, has a value) and goes to one of two steps |
 | Run AI skill | Hands this message to a selected, compatible Relay AI Skill through the existing AI runner. Waits for completion, delivery or approval; then continues or ends. A search announcement requiring customer confirmation ends the flow so the next reply can confirm it |

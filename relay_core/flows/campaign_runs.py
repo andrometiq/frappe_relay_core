@@ -1,9 +1,12 @@
 """Runs of a flow that starts from a campaign: one per recipient row, from the sent template to an outcome."""
 import json
 import re
+from contextlib import suppress
+from datetime import timedelta
 
 import frappe
 from frappe import _dict
+from redis.exceptions import LockError
 
 from relay_core import locks
 from relay_core.automation.provenance import context_of
@@ -23,6 +26,9 @@ ENDED = 'The flow was ended for everyone'  # Why a run stopped that somebody clo
 CHOICE = re.compile(r'cflow:([\w-]+):(\d+):(\d+):(\d+)')
 REMINDER = re.compile(r'(.+)-w(\d+)-\d+-\d+')
 CHUNK = 500
+COURTESY = {'ok', 'okay', 'thanks', 'thank', 'thankyou', 'thx', 'you', 'u', 'sure', 'noted', 'welcome', 'so', 'very', 'much', 'sir', 'madam'}
+SIGNS = re.compile('[\\s👍🙏👌🤝✅😊🙂💐❤\ufe0f\U0001f3fb-\U0001f3ff]+')  # With the skin tones.
+REMARKS = 20  # Messages kept beside the answers of one person; the chat has all.
 
 
 class ChannelOff(ValueError):
@@ -320,9 +326,78 @@ def choice_values(run, options, visit: int) -> list[dict]:
             for number, row in enumerate(options)]
 
 
+def first_answer(run, message, nodes) -> str | None:
+    """The button of the campaign's own question that this message taps, also on a reminder Hub has not reported yet; None
+    for anything else."""
+    found, data = reference(message), as_object(message.get('message_data'))
+    if not found and data.get('selection_type') == 'template_button':
+        found = (run.campaign_recipient, 0, data.get('text'))
+    return found[2] if found and not found[1] and found[2] in [row['label'] for row in nodes[0]['choices']] else None
+
+
+def change(run, message) -> bool:
+    """A person taps another button of the campaign's question: from now on that is the answer, also after the end. The run
+    waits at its first step again and keeps what it had under `_changes`; the caller takes the answer and saves the run.
+    False leaves the message as it is: no such tap, the same button again, or too late."""
+    from relay_core.flows import service
+    version = frappe.db.get_value('Relay Flow Version', run.version, ['nodes', 'settings'], as_dict=True)
+    nodes, values = service.run_nodes(run, version), json.loads(run.get('values') or '{}')
+    answer, before = first_answer(run, message, nodes), values.get(nodes[0]['variable'])
+    if not answer or answer == before or run.status == 'Waiting' and not run.step or not may_change(run, message, nodes[0], version.settings):
+        return False
+    asked = [node['variable'] for node in nodes if node['kind'] in waiting.WAITING]
+    values.setdefault('_changes', []).append({
+        'at': str(frappe.utils.now_datetime()), 'from': before or '', 'to': answer, 'outcome': run.get('outcome') or '',
+        'answers': {name: values.pop(name) for name in dict.fromkeys(asked) if name in values}})
+    values['_at'] = {name: at for name, at in (values.get('_at') or {}).items() if name not in asked}
+    values['_visits_before'] = dict(values.get('_visits') or {})  # The steps may be visited as often as before.
+    run.update({'status': 'Waiting', 'step': 0, 'values': json.dumps(values), 'outcome': '', 'ended_at': None, 'due_at': None,
+                'reason': '', 'late_at': None, 'late_answer': ''})
+    return True
+
+
+def may_change(run, message, question, settings) -> bool:
+    """Until the campaign is closed or the time for its question is over, and never for a number that opted out."""
+    from relay_core.flows.due import is_opted_out
+    from relay_core.service_window import is_old
+    if run.status not in ('Running', 'Waiting', 'Completed', 'Handoff') or run.outcome == OPTED_OUT or is_old(message):
+        return False
+    campaign = frappe.db.get_value('Relay Campaign', run.campaign, ['status', 'flow_state'], as_dict=True)
+    if campaign.flow_state == 'Closed' or campaign.status in ('Cancelling', 'Cancelled') or not frappe.db.get_value('Relay Flow', run.flow, 'enabled'):
+        return False
+    return not is_over(run, question, settings) and not is_opted_out(run)
+
+
+def is_over(run, question, settings) -> bool:
+    """Whether the time for the campaign's question is over. It counts from the last change of the row, which is the arrival
+    of its message, and a run that ended without an answer after all that time ended by it."""
+    if 'timeout' not in question:
+        return False
+    since = frappe.db.get_value(RECIPIENT, run.campaign_recipient, 'modified')
+    unanswered = question['variable'] not in json.loads(run.get('values') or '{}')
+    if run.status == 'Completed' and unanswered and run.ended_at >= since + timedelta(seconds=waiting.total(question)):
+        return True
+    return frappe.utils.now_datetime() >= since + timedelta(seconds=waiting.total(question, waiting.quiet_length(waiting.check_settings(settings))))
+
+
+def only_courtesy(text) -> bool:
+    """Whether a text says thanks or ok and no more, in words or with an emoji."""
+    words = re.findall(r'[^\W_]+', str(text or '').casefold())
+    return COURTESY.issuperset(words) if words else bool(text) and bool(SIGNS.fullmatch(str(text)))
+
+
+def remark(values: dict, message, call_staff=True) -> None:
+    """Keep what the person wrote beside the answers, for staff; it changes no result."""
+    entry = {'message': message.name, 'text': str(message.content or 'Message')[:500], 'at': str(message.get('sent_at') or message.creation)}
+    if entry['message'] not in [row['message'] for row in values.get('_remarks', [])]:
+        values['_remarks'] = [*values.get('_remarks', []), entry][-REMARKS:]
+        if call_staff:
+            values['_remark_at'] = str(frappe.utils.now_datetime())
+
+
 def late(run, event, message) -> None:
-    """Record an answer after the end that differs from the one given in time. It changes no result; the flow's own
-    text is the only reply."""
+    """Record what comes after the end: another answer, or words as a remark. It changes no result; the flow's own text is the
+    only reply, and only to an answer. Words that crossed the end can be the answer to the last question."""
     from relay_core.flows import service
     version, source, channel = scope(run, message, late=True)
     nodes, values = service.run_nodes(run, version), json.loads(run.get('values') or '{}')
@@ -337,18 +412,23 @@ def late(run, event, message) -> None:
     except ValueError:
         answer = None
     adopt(run, message)
-    if reference(message) or unanswered(nodes, values):
+    crossed = run.ended_at and frappe.utils.get_datetime(message.creation) <= frappe.utils.get_datetime(run.ended_at)
+    is_answer = bool(as_object(message.get('message_data')).get('selection_id') or crossed and unanswered(nodes, values))
+    if is_answer:
         run.late_at, run.late_answer = frappe.utils.now_datetime(), str(answer or message.content or 'Message')[:500]
+    else:
+        remark(values, message, call_staff=message.message_type not in ('', None, 'text') or not only_courtesy(message.content))
+        run.values = json.dumps(values)
     internal_save(run)
     notify(run)
     frappe.db.commit()
     reply = waiting.check_settings(version.settings).get('late_text')
-    if reply and run.outcome != OPTED_OUT:
+    if reply and is_answer and run.outcome != OPTED_OUT:
         service.send(run, event, source, channel, reply, 'flow-' + event.name + '-late', late=True)
 
 
 def unanswered(nodes, values: dict) -> bool:
-    """Whether the flow ended with a question still open. Else a text that crossed the end, such as "Thanks", is no answer."""
+    """Whether the flow ended with a question still open."""
     visits = values.get('_visits') or {}
     return any(node['kind'] in waiting.WAITING and node['id'] in visits and node['variable'] not in values for node in nodes)
 
@@ -358,13 +438,20 @@ def stop_number(channel: str, number: str) -> None:
     """End every open campaign run of a number that opted out. Queued by the opt-out message."""
     for name in frappe.get_all(RUN, filters={'destination': number, 'status': ['in', OPEN], 'campaign': ['is', 'set']}, pluck='name'):
         key = frappe.db.get_value(RUN, name, 'conversation_key')
-        with conversation_lock(key, blocking_timeout=40):
+        lock = conversation_lock(key, blocking_timeout=40)
+        if not lock.acquire():  # The number is marked already; its run ends as soon as the chat is free.
+            frappe.enqueue('relay_core.flows.campaign_runs.stop_number', channel=channel, number=number, queue='long')
+            return
+        try:
             frappe.db.commit()
             run = frappe.get_doc(RUN, name)
             show_sent(run)
             if run.status in OPEN and frappe.db.get_value('Relay Campaign', run.campaign, 'channel') == channel:
                 end(run, OPTED_OUT)
             frappe.db.commit()
+        finally:
+            with suppress(LockError):
+                lock.release()
 
 
 @retry_callback

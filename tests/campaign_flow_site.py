@@ -115,7 +115,7 @@ def capture(method, **kwargs):
         JOBS.append(job)
 
 
-OWN = ('relay_core.flows.', 'relay_core.bulk_', 'relay_core.campaign_flow', 'relay_core.campaign_polls')
+OWN = ('relay_core.flows.', 'relay_core.bulk_', 'relay_core.campaign_flow', 'relay_core.campaign_polls', 'relay_core.ai.hand_over.')
 
 
 def settle():
@@ -142,7 +142,7 @@ def minute():
 def advance(minutes):
     """Let time pass by moving every stored time back."""
     frappe.db.commit()
-    for table, fields in {'Relay Flow Run': ('due_at', 'waiting_since'), 'Relay Message': ('creation', 'sent_at'),
+    for table, fields in {'Relay Flow Run': ('due_at', 'waiting_since', 'ended_at', 'creation'), 'Relay Message': ('creation', 'sent_at'),
                           'Relay Campaign Recipient': ('modified',), 'Relay Flow Event': ('next_attempt',)}.items():
         frappe.db.sql(f'UPDATE `tab{table}` SET ' + ', '.join(f'{field}={field} - INTERVAL %s MINUTE' for field in fields),
                       (minutes,) * len(fields))

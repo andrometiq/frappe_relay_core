@@ -23,6 +23,7 @@ OUTCOME = (f"CASE WHEN f.outcome='{NOT_DELIVERED}' AND r.status IN ('Pending', '
 SHEET_NAME = "CONVERT(JSON_UNQUOTE(JSON_EXTRACT(r.arguments, '$.person')) USING utf8mb4) COLLATE utf8mb4_unicode_ci"
 PERSON = (f"COALESCE(IF(REPLACE(REPLACE(COALESCE(p.full_name, ''), '+', ''), ' ', '') IN ('', r.destination), NULL, p.full_name), "
           f"NULLIF({SHEET_NAME}, ''))")
+REMARK_AT = "CAST(JSON_UNQUOTE(JSON_EXTRACT(f.values, '$._remark_at')) AS DATETIME(6))"  # Of the newest remark.
 JOIN = f'`tab{RECIPIENT}` r LEFT JOIN `tab{RUN}` f ON f.name=CONCAT(\'RELAY-FR-\', r.name)'
 
 
@@ -67,14 +68,14 @@ def summary(doc, snapshot: dict) -> dict:
     asked = questions(nodes)
     for question in asked:
         question['answers'] = answers(doc.name, question['variable']) if question['choices'] else []
-    extra = frappe.db.sql(f'''SELECT COALESCE(SUM(reminders_sent), 0), COUNT(late_at), COUNT(start_message), COALESCE(SUM(reminders_refused), 0) FROM `tab{RUN}`
+    extra = frappe.db.sql(f'''SELECT COALESCE(SUM(reminders_sent), 0), COUNT(late_at), COUNT(start_message), COALESCE(SUM(reminders_refused), 0), MAX({REMARK_AT}) FROM `tab{RUN}` f
         WHERE campaign=%s''', doc.name)[0]
     late = frappe.db.sql(f'''SELECT late_answer AS answer, COUNT(*) AS count FROM `tab{RUN}` WHERE campaign=%s AND late_at IS NOT NULL
         GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5''', doc.name, as_dict=True) if extra[1] else []
     from relay_core import campaign_attention
     setup.update({'attention': campaign_attention.total(doc), 'waiting': next((row['count'] for row in outcomes if row['outcome'] == WAITING), 0)})
     setup.update({'outcomes': outcomes, 'questions': asked, 'reminders': int(extra[0]), 'reminders_refused': int(extra[3]), 'late': extra[1], 'late_answers': late,
-                  'wrote': extra[2]})
+                  'wrote': extra[2], 'remarked_at': extra[4]})
     return setup
 
 
@@ -110,7 +111,7 @@ def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after
         where.append(f'(r.destination LIKE %s OR {PERSON} LIKE %s)')
         values += [needle, needle]
     return frappe.db.sql(f'''SELECT r.name AS recipient, r.sheet_row, r.destination, r.request_key, r.done_at, r.done_by, r.replied_at, r.modified AS changed_at, f.start_message, {PERSON} AS person, r.status AS delivery, r.arguments,
-        {OUTCOME} AS outcome, f.name AS run, f.values, f.reminders_sent, f.reminders_refused, f.ended_at, f.late_at, f.late_answer, f.due_at, f.reason, r.reason AS refused, f.relay_contact
+        {OUTCOME} AS outcome, f.name AS run, f.values, f.reminders_sent, f.reminders_refused, f.ended_at, f.late_at, f.late_answer, {REMARK_AT} AS remark_at, f.due_at, f.reason, r.reason AS refused, f.relay_contact
         FROM {JOIN} LEFT JOIN `tabContact` p ON p.name=r.contact WHERE {' AND '.join(where)}
         ORDER BY r.sheet_row LIMIT {int(limit) + 1}''', values, as_dict=True)
 
@@ -126,6 +127,10 @@ def shown(row, asked, fields) -> dict:
     return {**{key: row[key] for key in ('sheet_row', 'destination', 'person', 'delivery', 'outcome', 'run', 'ended_at',
                                          'late_at', 'late_answer', 'due_at')},
             'reminders': row.reminders_sent or 0, 'reminders_refused': row.reminders_refused or 0,
+            'remarks': values.get('_remarks') or [], 'changes': [
+                {'at': change['at'], 'from': change['from'], 'to': change['to'], 'outcome': change['outcome'],
+                 'answers': [text(change['answers'][question['variable']]) for question in asked[1:] if question['variable'] in change['answers']]}
+                for change in values.get('_changes') or []],
             'reason': (row.reason or '') if row.ended_at else '', 'values': row_values(fields, json.loads(row.arguments or '{}')),
             'answers': {question['variable']: {'text': text(values.get(question['variable'])), 'at': times.get(question['variable'])}
                         for question in asked if question['variable'] in values}}
@@ -190,7 +195,7 @@ def download(name, outcome=None, variable=None, answer=None, query='', late=0):
     def rows():
         yield ('Row', 'Mobile number', 'Name', *given.values(), 'Message', 'Outcome',
                *(cell for question in asked for cell in (question['label'], 'Answered at')), 'Reminders sent', 'Ended at',
-               'Late answer', 'Late answer at', 'Reminders not sent', 'Note')
+               'Late answer', 'Late answer at', 'Reminders not sent', 'Note', 'Wrote', 'Answer changed')
         after = 0
         while True:
             page = people(doc, nodes, outcome, variable, answer, query, after, CHUNK, late)
@@ -199,11 +204,36 @@ def download(name, outcome=None, variable=None, answer=None, query='', late=0):
                 replies = [item['answers'].get(question['variable']) or {} for question in asked]
                 yield (item['sheet_row'], item['destination'], item['person'], *(item['values'][column] for column in given),
                        item['delivery'], item['outcome'], *(cell for one in replies for cell in (one.get('text'), moment(one.get('at')))),
-                       str(item['reminders']), moment(item['ended_at']), item['late_answer'], moment(item['late_at']), str(item['reminders_refused']), item['reason'])
+                       str(item['reminders']), moment(item['ended_at']), item['late_answer'], moment(item['late_at']), str(item['reminders_refused']), item['reason'],
+                       '\n'.join(f"{moment(remark['at'])} {remark['text']}" for remark in item['remarks']),
+                       '\n'.join(f"{moment(change['at'])} {change['from']} → {change['to']}" for change in item['changes']))
             if len(page) <= CHUNK:
                 return
             after = page[CHUNK - 1].sheet_row
     xlsx_response(rows(), 'message-flow-report.xlsx')
+
+
+@frappe.whitelist(methods=['GET'])
+def late_changes(name):
+    """People whose result stands although they tapped another button of the campaign's question after their flow had ended.
+    Only a list: `next_text` is what the other answer leads to, and `open` says whether a text can still reach the person."""
+    from relay_core.service_window import status
+    doc = flow_campaign(name)
+    nodes, snapshot = version_nodes(doc), json.loads(doc.arguments)
+    buttons, steps = snapshot['flow'].get('buttons') or {}, {node['id']: node for node in nodes}
+    answer = f"JSON_UNQUOTE(JSON_EXTRACT(f.values, '$.{nodes[0]['variable']}'))"
+    other = ('f.late_answer IN %s AND f.late_answer!=' + answer, [tuple(buttons) or ('',)])
+    found, after = [], 0
+    while True:
+        rows = people(doc, nodes, after=after, limit=CHUNK, only=other)
+        for row in rows[:CHUNK]:
+            step = steps.get(buttons[row.late_answer]) or {}
+            found.append({**{key: row[key] for key in ('sheet_row', 'person', 'destination', 'outcome', 'late_answer', 'late_at')},
+                          'answer': json.loads(row['values'])[nodes[0]['variable']], 'next_text': step.get('text') or '',
+                          'open': bool(row.relay_contact and status(row.relay_contact, doc.channel, row.destination)['open'])})
+        if len(rows) <= CHUNK:
+            return {'name': doc.name, 'items': found}
+        after = rows[CHUNK - 1].sheet_row
 
 
 @frappe.whitelist(methods=['GET'])

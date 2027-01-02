@@ -5,12 +5,14 @@ import frappe
 
 from relay_core import campaign_again, campaign_flow_report as reports
 from relay_core.flows import attention, waiting
-from relay_core.flows.campaign_runs import ENDED, NOT_DELIVERED, RECIPIENT, RUN, STOPPED, run_name
+from relay_core.flows.campaign_runs import ENDED, NOT_DELIVERED, RECIPIENT, RUN, STOPPED, only_courtesy, run_name
 from relay_core.flows.contracts import definition
 
 PAGE = 50
-# A newer answer or a newer result than the moment somebody said Done needs a look again.
-SETTLED = "(r.done_at IS NOT NULL AND r.done_at >= GREATEST(COALESCE(f.late_at, r.done_at), COALESCE(f.ended_at, r.done_at)))"
+# A newer answer, message or result than the moment somebody said Done needs a look again.
+SETTLED = (f"(r.done_at IS NOT NULL AND r.done_at >= GREATEST(COALESCE(f.late_at, r.done_at), COALESCE(f.ended_at, r.done_at), "
+           f"COALESCE({reports.REMARK_AT}, r.done_at)))")
+WROTE = f"({reports.REMARK_AT} > COALESCE(r.done_at, '1900-01-01'))"
 
 
 def groups(doc) -> list[str]:
@@ -22,10 +24,11 @@ def groups(doc) -> list[str]:
 
 def group_sql(wanted) -> tuple[str, list]:
     """The group a person stands in, as one SQL value: NULL for somebody who needs nothing."""
-    results = [name for name in wanted if name != attention.LATE]
+    results = [name for name in wanted if name not in (attention.LATE, attention.WROTE)]
     late = f"WHEN f.late_at IS NOT NULL THEN '{attention.LATE}' " if attention.LATE in wanted else ''
-    return (f"CASE WHEN {SETTLED} THEN NULL {late}WHEN {reports.OUTCOME}='{STOPPED}' AND f.reason=%s THEN NULL "
-            f'WHEN {reports.OUTCOME} IN %s THEN {reports.OUTCOME} END'), [ENDED, tuple(results) or ('',)]
+    wrote = f"WHEN {WROTE} THEN '{attention.WROTE}' " if attention.WROTE in wanted else ''
+    return (f"CASE WHEN {SETTLED} THEN NULL {late}WHEN {reports.OUTCOME} IN %s AND NOT ({reports.OUTCOME}='{STOPPED}' AND COALESCE(f.reason, '')=%s) "
+            f'THEN {reports.OUTCOME} {wrote}END'), [tuple(results) or ('',), ENDED]
 
 
 def counts(doc) -> dict[str, int]:
@@ -36,7 +39,8 @@ def counts(doc) -> dict[str, int]:
     place, values = group_sql(wanted)
     found = dict(frappe.db.sql(f'SELECT {place} AS place, COUNT(*) FROM {reports.JOIN} WHERE {reports.IN_IT} GROUP BY 1 HAVING place IS NOT NULL',
                                (*values, doc.name)))
-    order = [name for name in wanted if name not in (attention.LATE, NOT_DELIVERED)] + [attention.LATE, NOT_DELIVERED]
+    last = (attention.WROTE, attention.LATE, NOT_DELIVERED)
+    order = [*(name for name in wanted if name not in last), *last]
     return {name: int(found[name]) for name in order if found.get(name)}
 
 
@@ -74,11 +78,13 @@ def extras(doc, rows) -> dict[str, dict]:
 
 
 def is_settled(row) -> bool:
-    return bool(row.done_at) and all(row.done_at >= at for at in (row.late_at, row.ended_at) if at)
+    return bool(row.done_at) and all(row.done_at >= at for at in (row.late_at, row.ended_at, row.remark_at) if at)
 
 
 def is_wanted(row, wanted) -> bool:
     if row.late_at and attention.LATE in wanted:
+        return True
+    if row.remark_at and attention.WROTE in wanted and not (row.done_at and row.done_at >= row.remark_at):
         return True
     return row.outcome in wanted and not (row.outcome == STOPPED and row.reason == ENDED)
 
@@ -118,9 +124,10 @@ def person(row, asked, fields, chats, more) -> dict:
     """One line of the list: what the person said, and what can be done."""
     shown = reports.shown(row, asked, fields)
     said = [{'question': question['label'], **shown['answers'][question['variable']]} for question in asked if question['variable'] in shown['answers']]
-    note = shown['late_answer'] if row.late_at else said[-1]['text'] if said else reports_reason(row, fields)
-    return {**{key: shown[key] for key in ('sheet_row', 'person', 'destination', 'outcome', 'late_answer', 'late_at', 'ended_at', 'delivery')},
-            'said': said, 'note': note, 'at': row.late_at or (said[-1]['at'] if said else None) or row.ended_at or row.changed_at,
+    wrote = next((remark for remark in reversed(shown['remarks']) if not only_courtesy(remark['text'])), None)
+    note = shown['late_answer'] if row.late_at else wrote['text'] if wrote else said[-1]['text'] if said else reports_reason(row, fields)
+    return {**{key: shown[key] for key in ('sheet_row', 'person', 'destination', 'outcome', 'late_answer', 'late_at', 'ended_at', 'delivery', 'remarks', 'changes')},
+            'said': said, 'wrote': wrote['text'] if wrote else None, 'note': note, 'at': row.late_at or (wrote or (said[-1] if said else {})).get('at') or row.ended_at or row.changed_at,
             'contact': row.relay_contact or chats.get(row.destination), 'document': reports.document_name(row.arguments), **more}
 
 
@@ -148,7 +155,7 @@ def people(name, group=None, after=0):
     nodes, result = reports.version_nodes(doc), []
     for title in [group] if group else found:
         rows = reports.people(doc, nodes, after=after if group else 0, only=(f'{place[0]}=%s', [*place[1], title]))
-        result.append({'name': title, 'kind': {attention.LATE: 'late', NOT_DELIVERED: 'undelivered'}.get(title, 'result'), 'count': found[title],
+        result.append({'name': title, 'kind': {attention.LATE: 'late', attention.WROTE: 'wrote', NOT_DELIVERED: 'undelivered'}.get(title, 'result'), 'count': found[title],
                        'items': listed(doc, rows[:PAGE]), 'next': rows[PAGE - 1].sheet_row if len(rows) > PAGE else None})
     return {'name': name, 'total': sum(found.values()), 'groups': result}
 
@@ -200,6 +207,7 @@ def make_ticket(name, row, subject=None):
         lines = [f"{item['question']}: {item['text']}" for item in shown['said']]
         if shown['late_answer']:
             lines.append(f"Answered late: {shown['late_answer']}")
+        lines += [f"Wrote: {remark['text']}" for remark in shown['remarks']]
         reason = ': '.join(filter(None, [shown['outcome'], shown['note']]))
         title = ' '.join(str(subject or '').split()) or ', '.join(filter(None, [shown['person'], reason]))
         # The newest 50 messages are more than any flow asks.

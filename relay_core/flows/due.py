@@ -118,6 +118,7 @@ def hold(row) -> None:
 
 def settle(rows) -> bool:
     """Act on due runs, each under its conversation lock, so an answer and a reminder never cross."""
+    from relay_core.flows.service import wake
     actor, held, batch = frappe.session.user, [], []
     try:
         for row in rows:
@@ -125,7 +126,7 @@ def settle(rows) -> bool:
             if not lock.acquire(blocking=False):
                 postpone(row, 15)
                 continue
-            held.append(lock)
+            held.append((row.conversation_key, lock))
             frappe.db.commit()  # A fresh snapshot sees what the last holder committed.
             try:
                 item = act(row)
@@ -165,9 +166,11 @@ def settle(rows) -> bool:
                     postpone(row)
         return reached
     finally:
-        for lock in held:
+        for key, lock in held:
             with suppress(LockError):
                 lock.release()
+            with suppress(QueueOverloaded):  # The recovery takes what waits then.
+                wake(key)
 
 
 def send_group(group) -> bool:
