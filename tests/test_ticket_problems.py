@@ -338,7 +338,7 @@ class KeepTests(Base):
             self.assertFalse(ticket_problems.only_follow_ups(run, message))
             for _ in range(2):
                 ticket_problems.keep_others(run, message, 'owner@example.com')
-            self.assertEqual(sorted(self.made), ['RUN-1:2', 'RUN-1:3'], 'An unknown number is a new problem')
+            self.assertEqual(sorted(self.made), ['RUN-1-2', 'RUN-1-3'], 'An unknown number is a new problem')
             self.assertEqual({call.args[0]['came_from'] for call in self.insert.call_args_list}, {'TKT-00001'})
             self.assertEqual(self.site.docs['TKT-00005'].need, 'Send the scheme')
             self.made.clear()

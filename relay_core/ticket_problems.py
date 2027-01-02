@@ -428,9 +428,9 @@ def keep_others(run, message, owner):
     taken = only_follow_ups(run, message)
     for index, problem in enumerate(asked(run)):
         if in_chat(problem.get('ticket'), message, run.ticket):
-            continue_ticket(editable(problem['ticket']), [message.name], clean(problem), assigned_to=owner, request_key=f'{run.name}:{index}')
+            continue_ticket(editable(problem['ticket']), [message.name], clean(problem), assigned_to=owner, request_key=f'{run.name}-{index}')
         elif taken or problem.get('ticket') not in (None, '', run.ticket):
-            new_ticket([message.name], clean(problem), assigned_to=owner, request_key=f'{run.name}:{index}', came_from=run.ticket)
+            new_ticket([message.name], clean(problem), assigned_to=owner, request_key=f'{run.name}-{index}', came_from=run.ticket)
         else:
             taken = True
 
