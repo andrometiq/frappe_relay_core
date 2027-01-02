@@ -717,6 +717,19 @@ class SkillDeliveryTests(unittest.TestCase):
         self.send.assert_not_called()
         self.handoff.assert_called_once()
 
+    def test_a_follow_up_goes_to_its_ticket_with_the_fixed_notice_and_no_hand_over(self):
+        self.run.decision = json.dumps({'handoff': True, 'reply': '', 'reason': 'Asks for news', 'user': 'partner', 'reads': [],
+                                        'problems': [{'ticket': 'TKT-00001'}]})
+        with patch('relay_core.ticket_problems.only_follow_ups', return_value=True), \
+                patch('relay_core.ticket_problems.keep_others') as keep, \
+                patch('relay_core.ai.handoff.acknowledgement', return_value='Passed on', create=True), \
+                patch.object(self.service, 'dispatch_reply', return_value={'status': 'Submitted'}) as reply:
+            self.service.process('RUN-1')
+        keep.assert_called_once()
+        self.assertEqual((reply.call_args.args[3], reply.call_args.kwargs), ('Passed on', {'slot': 'reply', 'fixed': True}))
+        self.assertEqual(self.run.status, 'Completed')
+        self.handoff.assert_not_called()
+
     def test_durable_queued_reply_does_not_trigger_handoff(self):
         self.send.return_value = {'status': 'Queued', 'action': 'ACTION-1'}
         self.service.process('RUN-1')
@@ -729,7 +742,8 @@ class SharedAdapterTests(unittest.TestCase):
         self.enterContext(patch('relay_core.ai.capabilities.active', side_effect=ValueError('Capability is not approved')))
         self.enterContext(patch('relay_core.ai.knowledge.prompt', return_value=''))
         self.enterContext(patch('relay_core.ai.persona.prompt', return_value=''))
-        self.enterContext(patch('relay_core.ticket_settings.type_names', return_value=[]))
+        self.enterContext(patch('relay_core.ticket_settings.types_for_ai', return_value=[]))
+        self.enterContext(patch('relay_core.ticket_settings.tag_names', return_value=[]))
         # Privacy lookup data is supplied by the dedicated reply guard tests.
         guard_db = framework()
         guard_db.db.exists.return_value = False
@@ -1125,6 +1139,7 @@ class SharedAdapterTests(unittest.TestCase):
 
 class ConversationIdentityTests(unittest.TestCase):
     def setUp(self):
+        self.tickets = self.enterContext(patch('relay_core.ticket_problems.for_ai', return_value=[]))
         self.enterContext(patch('relay_core.ai.capabilities.active', side_effect=ValueError('Capability is not approved')))
         from contextvars import ContextVar
         self.f = framework()

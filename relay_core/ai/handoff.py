@@ -6,6 +6,7 @@ from contextvars import ContextVar
 import frappe
 from relay_core.automation.queue import QUEUE
 from relay_core.automation.service import internal_save
+from relay_core import ticket_problems
 from relay_core.tickets import ensure_episode, hold_episode, episode_owner_allowed as eligible
 
 
@@ -30,6 +31,7 @@ def handoff(run, skill, reason):
         # Admission uses this run's existing decision for customer intent and links its trigger.
         ticket = ensure_episode(message, owner=owner, run=run, reason=reason)
         ticket = hold_episode(ticket.name)
+        ticket_problems.keep_others(run, message, owner)
         run.ticket, run.status, run.reason = ticket.name, 'Handoff', reason[:500]
         from relay_core.ai.service import sender
         queue_acknowledgement(run, ticket, user=sender(run, skill))

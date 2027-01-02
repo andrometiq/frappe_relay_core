@@ -107,6 +107,7 @@ class OwnerBoundaries(unittest.TestCase):
         self.assertEqual(language.incoming(message), message.transcript)
         with patch.object(service, 'context', return_value=('staff', ('Customer', 'LOCAL'), {'company':'Local', 'provider':'WhatsApp'})), \
                 patch.object(service, 'conversation_history', return_value=[]), \
+                patch('relay_core.ticket_problems.for_ai', return_value=[]), \
                 patch('relay_core.ai.event_memory.ReplyContext') as reference, \
                 patch.object(service, 'decide_text', return_value={'reply':'कार्यक्रम नवंबर में है।'}) as decide:
             service.decide(Doc(), message)
@@ -158,13 +159,16 @@ class DecisionPath(unittest.TestCase):
         self.assertNotIn('Riverside Traders Association on 5 Nov at Sampleville', system)
 
     def test_prompt_lists_the_ticket_types_and_a_handoff_keeps_the_chosen_type(self):
-        with patch('relay_core.ticket_settings.type_names', return_value=['General', 'Return / Exchange']), \
+        types = [{'name': 'General', 'description': 'Anything else', 'fallback': True},
+                 {'name': 'Return / Exchange', 'description': 'The customer sends goods back', 'fallback': False}]
+        with patch('relay_core.ticket_settings.types_for_ai', return_value=types), \
+                patch('relay_core.ticket_settings.tag_names', return_value=['Urgent']), \
                 patch.object(self.case.agent.AgentRun, 'run_route', return_value=self.case.outcome(
                     {'reply': '', 'handoff': True, 'reason': 'Wants to return a damaged parcel',
                      'ticket_type': 'Return / Exchange'})) as model:
             decision = self.complete('Overview of the event?', {})
-        self.assertIn('\nTicket types:\n["General", "Return / Exchange"]\n', model.call_args.args[2][0])
-        self.assertIn('ticket_type', RESPONSE['required'])
+        self.assertIn('\nTicket types:\n' + json.dumps(types) + '\nTicket tags:\n["Urgent"]\n', model.call_args.args[2][0])
+        self.assertLessEqual({'ticket_type', 'problems'}, set(RESPONSE['required']))
         self.assertEqual(decision['ticket_type'], 'Return / Exchange')
 
     def test_management_instructions_follow_the_system_rules_and_override_the_rest(self):
