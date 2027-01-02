@@ -1,6 +1,7 @@
 """A site without a Hub for message flow campaigns: a simulated Hub, real webhook shapes, real jobs run in place.
 
-Set RELAY_FLOW_TEST_SITE and run from that bench's sites folder. Nothing leaves the machine."""
+Set RELAY_FLOW_TEST_SITE and run from that bench's sites folder. Nothing leaves the machine.
+RELAY_TEST_ZONES="+00:00 Asia/Kolkata" gives every database connection the first zone and the site the second."""
 import json
 import os
 import secrets
@@ -13,8 +14,22 @@ import frappe
 from site_labels import run_label
 
 SITE = os.environ['RELAY_FLOW_TEST_SITE']
+DB_ZONE, SITE_ZONE = (os.environ.get('RELAY_TEST_ZONES') or ' ').split(' ')
 frappe.init(SITE)
+if DB_ZONE:
+    from frappe.database import get_db
+    Database = type(get_db(user='', password='', cur_db_name=''))
+
+    def connected(self, real=Database.create_connection):
+        connection = real(self)
+        connection.query(f"SET time_zone='{DB_ZONE}'")
+        return connection
+    Database.create_connection = connected
 frappe.connect()
+if SITE_ZONE and frappe.db.get_single_value('System Settings', 'time_zone') != SITE_ZONE:
+    frappe.db.set_single_value('System Settings', 'time_zone', SITE_ZONE)
+    frappe.db.commit()
+    frappe.clear_cache()
 assert not frappe.db.get_single_value('Relay Settings', 'hub_url'), 'Run only on a site without a Relay Hub'
 frappe.set_user('Administrator')
 
@@ -43,6 +58,7 @@ class Hub:
     def __init__(self):
         self.lock, self.sent, self.direct, self.fail, self.uploads, self.bulk_calls = threading.Lock(), {}, {}, 0, 0, 0
         self.refuse = set()  # Numbers whose reminders Hub rejects.
+        self.files, self.during = {}, None  # Uploaded files by media id; what happens while Hub takes a batch.
 
     def execute(self, payload):
         if payload['operation'] == 'capabilities':
@@ -51,15 +67,19 @@ class Hub:
             return {'data': TEMPLATES}
         if payload['operation'] == 'messages.media_upload':
             self.uploads += 1
+            self.files[str(9000 + self.uploads)] = payload
             return {'id': str(9000 + self.uploads)}
         raise AssertionError(payload['operation'])
 
     def call_tool(self, tool, args):
+        if tool == 'whatsapp.bulk' and self.during:
+            during, self.during = self.during, None
+            during()
         with self.lock:
             if tool == 'whatsapp.bulk':
                 self.bulk_calls += 1
                 for row in args['messages']:
-                    self.sent.setdefault(row['key'], dict(row['message'], id='wamid.' + row['key'], told=False))
+                    self.sent.setdefault(row['key'], dict(row['message'], id='wamid.' + row['key'], told=False, channel=args.get('channel')))
                 if self.fail:
                     self.fail -= 1
                     raise HubError('Synthetic loss of the answer after Hub took the messages')
@@ -82,7 +102,7 @@ class Hub:
                 for row in self.direct.values() if row['to'] == number]
 
     def templates(self, number):
-        return [row['name'] for row in self.sent.values() if row['to'] == number]
+        return [row['name'] for row in self.sent.values() if row['to'] == number and 'name' in row]
 
 
 HUB, JOBS = Hub(), []
@@ -95,7 +115,7 @@ def capture(method, **kwargs):
         JOBS.append(job)
 
 
-OWN = ('relay_core.flows.', 'relay_core.bulk_', 'relay_core.campaign_flow')
+OWN = ('relay_core.flows.', 'relay_core.bulk_', 'relay_core.campaign_flow', 'relay_core.campaign_polls')
 
 
 def settle():
@@ -143,14 +163,14 @@ def delivered(status='delivered', only=None):
     settle()
 
 
-def webhook(number, message, settled=True, identifier=None):
+def webhook(number, message, settled=True, identifier=None, hub_channel=None):
     """One incoming WhatsApp message in Meta's shape, through Hub event, projection and hooks."""
     identifier = identifier or 'wamid.in.' + secrets.token_hex(8)
     payload = {'object': 'whatsapp_business_account', 'entry': [{'changes': [{'field': 'messages', 'value': {
         'messaging_product': 'whatsapp', 'contacts': [{'wa_id': number, 'profile': {'name': 'Person ' + number[-3:]}}],
         'messages': [{'id': identifier, 'from': number, 'timestamp': str(int(time.time())), **message}]}}]}]}
     event = inbound.insert_event({'event_key': ACCOUNT + ':' + secrets.token_hex(6), 'account': ACCOUNT, 'hub_event_id': '1',
-                                  'payload': json.dumps(payload)})
+                                  'payload': json.dumps(payload), **({'hub_channel': hub_channel} if hub_channel else {})})
     frappe.db.commit()
     projection.project(event.name)
     frappe.db.commit()

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from redis.exceptions import LockError
 
-from campaign_flow_site import ACCOUNT, HUB, JOBS, SITE, advance, bulk, campaign, campaign_flows, choose, delivered, due, examples, fixtures, flow, flows, \
+from campaign_flow_site import ACCOUNT, DB_ZONE, HUB, JOBS, SITE, SITE_ZONE, advance, bulk, campaign, campaign_flows, choose, delivered, due, examples, fixtures, flow, flows, \
     frappe, minute, numbers, outcome, patches, pass_time, plain, run_of, settle, tap, webhook, write
 
 from relay_core import campaign_flow_report as reports
@@ -379,7 +379,7 @@ def by_mcp(channel):
     found = call('campaigns_answers', name=title, variable='reason', answer='Amount is wrong')['items']
     assert [(row['destination'], row['outcome']) for row in found] == [(no, 'Not confirmed')]
     assert {row['outcome']: row['count'] for row in call('campaigns_read', name=title)['flow']['outcomes']} == {
-        'Confirmed': 1, 'Not confirmed': 1, 'Not sent': 1}
+        'Confirmed': 1, 'Not confirmed': 1}, 'Who was left out has no result'
     call('campaigns_flow_control', 'confirm', name=title, action='close')
     call('campaigns_flow_control', name=title, action='close', confirm=True)
     call('campaigns_answers', 'no message flow', name=campaign_without_flow(channel))
@@ -506,7 +506,10 @@ def clocks(channel):
             reply = frappe.db.get_value('Relay Campaign Recipient', {'campaign': title, 'destination': closed}, 'replied_at')
             assert reply and abs((reply - frappe.utils.now_datetime()).total_seconds()) < 60, (zone, reply)
         finally:
-            frappe.db.sql('SET time_zone=SYSTEM')
+            frappe.db.sql('SET time_zone=%s', DB_ZONE or 'SYSTEM')
+    frappe.db.set_single_value('System Settings', 'time_zone', SITE_ZONE or 'Asia/Kolkata')
+    frappe.db.commit()
+    frappe.clear_cache()
     print('PASS a database clock in UTC with the site in Asia/Kolkata, and one 16 hours behind and 7 hours ahead: same waits, right times')
 
 

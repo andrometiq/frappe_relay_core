@@ -9,7 +9,7 @@ from unittest.mock import patch
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import requests
-from campaign_flow_site import (ACCOUNT, BODY, HUB, MANAGER, RUN, RUNNER, SERIAL, TEMPLATES, campaign, delivered, fixtures, flow, flows, frappe,
+from campaign_flow_site import (ACCOUNT, BODY, HUB, MANAGER, RUN, RUNNER, SERIAL, TEMPLATES, campaign, choose, delivered, fixtures, flow, flows, frappe,
                                 numbers, outcome, pass_time, patches, plain, run_of, settle, tap, whatsapp, write)
 from frappe.utils.password import set_encrypted_password
 
@@ -63,7 +63,7 @@ def call(path, refused=None, actor=RUNNER, status=None, get=False, **values):
     frappe.db.commit()
     send = {'params': values} if get else {'json': values}
     answer = (requests.get if get else requests.post)(BASE[0] + path, headers=KEYS.get(actor, {}), timeout=60, **send)
-    assert answer.status_code == (status or (417 if refused else 200)), (path, answer.status_code, answer.text[:1500])
+    assert answer.status_code == (status or (417 if refused else 200)), (path, answer.status_code, answer.text[-1500:])
     settle()
     frappe.db.commit()
     if answer.status_code == 200:
@@ -217,6 +217,16 @@ def drafts(channel):
     call('bulk_campaigns.control', '1 button has no next step', name=title, action='schedule', scheduled_at=str(frappe.utils.add_to_date(None, days=1))[:19], check=result['check'], expected_recipients=3)
     refused = call('campaign_flows.turn_on', name=title, values=following['values'], flow=following['flow'])
     assert not refused['on'] and 'campaign' not in refused and refused['errors'][0]['button'] == 'Not correct', refused
+    # A flow nobody asked for never stays: one refused when it is published is not saved, and one in use keeps its steps.
+    flows_now = lambda: frappe.db.sql('SELECT name, nodes, modified FROM `tabRelay Flow` ORDER BY name')  # noqa: E731
+    kept, wrong = flows_now(), {'title': 'Refused', 'nodes': steps('yes', 'Not correct', 'Later')}
+    refused = call('campaign_flows.turn_on', name=title, values=wrong)
+    assert (refused['saved'], refused['on'], refused['flow'], refused['errors'][0]['button']) == (False, False, None, 'Later') and flows_now() == kept, refused
+    page = read('bulk_campaigns.read', name=title)
+    assert page['ready']['state'] == 'needs_flow' and page['flow']['next'], page['ready']
+    mine, _ = made(channel, first, usual=1)
+    refused = call('campaign_flows.turn_on', name=mine, values={'nodes': steps('Yes', 'No', 'Later')}, flow=used)
+    assert (refused['saved'], refused['on']) == (False, False) and flows_now() == kept and read('flows.service.read', name=used)['state'] == 'On', refused
     following['values']['nodes'][0]['choices'][1]['next'] = 'why'
     result = call('campaign_flows.turn_on', name=title, values=following['values'], flow=following['flow'], remove_unused=1)
     assert result['on'] and result['flow']['name'] != used and result['campaign']['ready']['state'] == 'ready' and result['campaign']['check_required'], result
@@ -250,6 +260,36 @@ def drafts(channel):
     assert page['flow'] is None and page['ready']['state'] == 'not_checked', page['ready']
     call('campaign_drafts.change', 'not found', name=title, template_name='no_such_template', language='en')
     print('PASS a draft takes another message, name and list; open buttons, an old check and a wrong count stop the sending')
+
+
+def to_a_poll(channel):
+    """A saved draft becomes a poll and goes out as one; back again it takes its usual answers."""
+    name, silent = template(label(), 'Ask me', 'Stop'), template(label())
+    used, people = turned_on(channel, name, 'Ask me', 'Stop'), numbers(2)
+    title, page = made(channel, name, people, usual=1)
+    assert page['flow']['flow'] == used
+    result = call('campaign_drafts.change', name=title, poll=1)
+    assert (result['changed']['flow'], result['changed']['customers'], result['flow'], result['poll']['buttons']) == ('removed', 'kept', None, ['Ask me', 'Stop']), result
+    assert result['ready'] == {'state': 'needs_flow', 'message': 'Set up the poll question and buttons.'} and result['check'] != page['check'], result['ready']
+    start(title, 'poll')
+    back = call('campaign_drafts.change', name=title, template_name=name, language='en', poll=0)
+    assert back['changed']['flow'] == 'usual' and back['flow']['flow'] == used and not back['poll'], back['changed']
+    call('campaign_drafts.change', 'needs a template with a quick reply button', name=title, template_name=silent, language='en', poll=1)
+    text, _ = made(channel, None, message={'kind': 'text', 'body': 'Hi'})
+    call('campaign_drafts.change', 'needs a template with a quick reply button', name=text, poll=1)
+    assert call('campaign_drafts.change', name=text, template_name=name, language='en', poll=1)['poll'] is not None
+    call('campaign_drafts.change', name=title, template_name=name, language='en', poll=1)
+    renamed = call('campaign_drafts.change', name=title, title=title + ' poll')
+    assert renamed['poll']['buttons'] == ['Ask me', 'Stop'], 'Another name keeps the poll'
+    call('campaign_polls.configure', name=title, poll={'question': 'Which size?', 'options': ['Small', 'Large'], 'opt_in': 'Ask me', 'opt_out': 'Stop'})
+    start(title)
+    delivered(only=people)
+    tap(people[0], 'Ask me')
+    choose(people[0], 'Large')
+    choose(people[0], 'Confirm')
+    results = read('bulk_campaigns.read', name=title)['poll']['results']
+    assert [(row['label'], row['confirmed']) for row in results] == [('Small', 0), ('Large', 1)], results
+    print('PASS a saved draft becomes a poll and back, and the poll is sent and answered')
 
 
 def at_whatsapp(channel):
@@ -533,7 +573,7 @@ if __name__ == '__main__':
             user(OUTSIDER)
             frappe.db.commit()
             serve()
-            for check in (flow_and_template, languages, drafts, at_whatsapp, attention, send_again, the_list, closed_doors, old_campaigns, by_mcp):
+            for check in (flow_and_template, languages, drafts, to_a_poll, at_whatsapp, attention, send_again, the_list, closed_doors, old_campaigns, by_mcp):
                 if len(sys.argv) < 2 or check.__name__ in sys.argv[1:]:
                     check(number)
             print('ALL PASS')
