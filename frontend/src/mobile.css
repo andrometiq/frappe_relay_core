@@ -43,7 +43,7 @@
   .v1-shell.relay-shell .relay-header-icon.relay-button[aria-pressed=true]{background:var(--relay-accent-soft);color:var(--relay-accent-text)}
 
   /* Detail pages own the whole screen: no app bar, no tab bar */
-  .v1-shell.relay-shell:has(.connected-inbox.has-conversation,.ticket-detail,.frappe-form-view,.team-workspace.has-selection,.workflow-viewer.has-selection) :is(.v1-header,.mobile-tabbar){display:none}
+  .v1-shell.relay-shell:has(.connected-inbox.has-conversation,.frappe-form-view,.team-workspace.has-selection,.workflow-viewer.has-selection) :is(.v1-header,.mobile-tabbar){display:none}
   .channel-section:has(.frappe-form-view)>:is(.channel-section-header,.v1-tabs){display:none}
 
   /* Bottom tab bar */
@@ -139,12 +139,6 @@
   .v1-shell.relay-shell .v1-detail-grid>.contact-details{flex:1;min-height:0;overflow:auto;padding:calc(8px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));border:0;border-radius:0;box-shadow:none}
 
   /* Tickets: the list and the open ticket are separate pages */
-  .v1-screen:has(.ticket-detail) :is(.workspace-heading,.automation-filter-bar){display:none}
-  .v1-detail-grid:has(>.ticket-detail)>:first-child{display:none}
-  .v1-detail-grid:has(>.ticket-detail){display:flex;flex:1;min-height:0;margin:0}
-  .v1-content:has(.ticket-detail){padding:0}
-  .v1-shell.relay-shell .ticket-detail{flex:1;min-height:0;overflow:auto;padding:calc(8px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));border:0;border-radius:0;box-shadow:none}
-  .ticket-detail>.automation-card-heading{justify-content:flex-start;gap:6px}
   .v1-shell.relay-shell .automation-filter-bar{flex-wrap:wrap;gap:8px;max-width:100%;padding:8px;overflow:visible}
   .v1-shell.relay-shell .automation-filter-bar .automation-chips{flex:1 1 100%;min-width:0;overflow-x:auto;scrollbar-width:none}
   .v1-shell.relay-shell .automation-filter-bar>:is(.relay-field,.relay-button){flex:1 1 calc(50% - 4px);min-width:0}
@@ -175,7 +169,7 @@
 
 /* Ticket and campaign details push in; their lists slide back */
 @media (max-width:768px){
-  .ticket-detail,.campaign-workspace>.frappe-form-view,.channel-section .frappe-form-view,.team-workspace.has-selection .team-records{animation:relay-push-in 260ms var(--relay-ease)}
+  .campaign-workspace>.frappe-form-view,.channel-section .frappe-form-view,.team-workspace.has-selection .team-records{animation:relay-push-in 260ms var(--relay-ease)}
   .v1-detail-grid--browse>:first-child,.campaign-workspace>.frappe-list-view{animation:relay-pop-under 240ms var(--relay-ease)}
 }
 
@@ -191,6 +185,6 @@
 
 @media (prefers-reduced-motion:reduce){
   .relay-page-enter-active,.relay-page-leave-active,.relay-sheet-enter-active,.relay-sheet-leave-active,.relay-fade-enter-active,.relay-fade-leave-active{transition:none}
-  .contact-directory,.ticket-detail,.frappe-form-view,.team-records,.relay-dialog,.v1-detail-grid--browse>:first-child,.frappe-list-view{animation:none!important}
+  .contact-directory,.frappe-form-view,.team-records,.relay-dialog,.v1-detail-grid--browse>:first-child,.frappe-list-view{animation:none!important}
   .directory-contact:active,.mobile-tab:active,.contact-info-action:active{transform:none!important}
 }

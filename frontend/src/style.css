@@ -647,10 +647,6 @@
 .automation-filter-bar .automation-chips { flex:1 1 430px; align-self:center; }
 .automation-filter-bar > .relay-field { flex:1 1 140px; min-width:130px; }
 .automation-card-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; width:100%; }
-.ticket-card { gap:14px; }
-.ticket-business-badge { min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere; text-align:left; }
-.ticket-business-name { overflow-wrap:anywhere; }
-.ticket-card time { white-space:nowrap; font-size:12px; color:var(--ink-gray-6); }
 .automation-section { border-top:1px solid var(--outline-gray-2); padding-top:20px; display:grid; gap:12px; min-width:0; }
 .automation-section legend { font-weight:600; padding:0 0 8px; }
 .automation-preview { padding:16px; border-radius:12px; border:1px solid var(--outline-gray-2); background:var(--surface-gray-2); overflow-wrap:anywhere; }
@@ -672,9 +668,6 @@
 .v1-list-card strong { font-size:14px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .automation-card-heading { flex-wrap:nowrap; gap:8px; }
 .automation-card-heading > .relay-badge { flex:none; }
-.ticket-card { gap:4px; }
-.ticket-card > div:nth-child(2) { flex-wrap:nowrap; overflow:hidden; font-size:12px; color:var(--ink-gray-6); }
-.ticket-card > div:nth-child(2) > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .workspace-person-row { padding:8px 12px; gap:8px; }
 .workspace-person-row small { margin-top:2px; }
 .v1-detail-grid { gap:12px; margin-top:10px; }
@@ -1155,7 +1148,6 @@ strong,b,h1,h2,h3,h4,th{font-weight:600}
 .section-item{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:6px;color:var(--relay-ink-3);font-size:13.5px;font-weight:500;text-align:left;transition:background-color var(--relay-fast) ease,color var(--relay-fast) ease}
 .section-item:hover{background:var(--relay-hover);color:var(--relay-ink)}
 .section-item.active{background:var(--relay-accent-soft);color:var(--relay-accent-text)}
-.ticket-assignee{display:inline-flex;align-items:center;gap:8px}
 .section-item:focus-visible,.rail-item:focus-visible,.rail-account:focus-visible{outline:2px solid var(--relay-accent);outline-offset:2px}
 .section-sidebar.is-overlay{position:fixed;top:0;bottom:0;left:0;z-index:71;width:min(300px,85vw);padding-top:env(safe-area-inset-top);border:0;background:var(--surface-modal);box-shadow:var(--relay-shadow)}
 .section-sidebar.is-overlay .section-item{height:44px;font-size:15px}
