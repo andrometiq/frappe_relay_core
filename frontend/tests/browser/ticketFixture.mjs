@@ -7,11 +7,15 @@ const ME = 'asha@example.invalid'
 const PEOPLE = { [ME]: 'Asha Verma', 'bala@example.invalid': 'Bala Kumaran', 'chitra@example.invalid': 'Chitra Devi Ramanathan Subramaniam',
   'dev@example.invalid': 'Dev Anand', Administrator: 'Administrator' }
 const SETTINGS = {
-  can_manage: true, status_types: ['Open', 'Closed'], reopen_days: 3, agents_take: true,
+  can_manage: true, status_types: ['Open', 'Closed'], reopen_days: 3, agents_take: true, can_create_tags: true,
   statuses: [['Open', 'Open', 'blue'], ['Waiting for customer', 'Open', 'gray'], ['In progress', 'Open', 'green'], ['Closed', 'Closed', 'gray']]
     .map(([label, state, colour], index) => ({ name: label, label, state, colour, sort_order: index, tickets: 3 })),
-  types: [['Delivery', 'blue'], ['Payment', 'green'], ['Return', 'red'], ['Order change', 'gray']].map(([label, colour], index) => ({ name: label, label, colour, sort_order: index, tickets: 2 })),
+  types: [['Delivery', 'blue'], ['Payment', 'green'], ['Return', 'red'], ['Order change', 'gray']].map(([label, colour], index) => ({ name: label, label, colour, sort_order: index, tickets: 2, description: index ? '' : 'Parcels, cartons and lorries', fallback: index === 3 ? 1 : 0 })),
+  tags: [['Big customer', 'green'], ['North', 'blue'], ['Old stock', 'gray', 0], ['Transport', 'gray'], ['Urgent', 'red']].map(([label, colour, enabled = 1]) => ({ name: label, label, colour, enabled, tickets: 1 })),
 }
+// What the AI wrote on a ticket, by its place in the list: need, facts and tags.
+const PROBLEMS = { 0: ['Find the 2 missing cartons and tell Meena before Saturday.', [['6 of 8 cartons arrived, the driver signed for 6'], ['The transporter says all 8 were loaded'], ['Bala Kumaran is asking the godown', true]], ['Transport', 'Urgent', 'Big customer', 'North']],
+  1: ['பார்சல் எங்கே இருக்கிறது என்று பார்த்து இன்று பதில் சொல்லுங்கள்.', [['போன வாரம் ஆர்டர் செய்தார்']], ['Transport']] }
 // [subject, customer, person, type, status, owner, minutes old, business type, state, brief, messages [in|out, text, minutes ago]]
 const SEEDS = [
   ['Two cartons missing from invoice 1182', 'Lotus Trade House', 'Meena Prabhu', 'Delivery', 'Open', ME, 42, 'Customer', 'Tamil Nadu',
@@ -37,13 +41,19 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
   let serial = 0, failure = null
   const message = ([direction, content, age]) => ({ message: 'RELAY-MSG-' + String(++serial).padStart(10, '0'), channel: 'RELAY-CH-0000000001',
     content, direction: direction === 'in' ? 'Incoming' : 'Outgoing', creation: minutesAgo(now, age) })
+  const settings = structuredClone({ ...SETTINGS, can_manage: canManage })
+  const tagOf = label => { const { name, colour } = settings.tags.find(tag => tag.label === label); return { name, label, colour } }
+  const files = new Map()
   const tickets = (empty ? [] : SEEDS).map(([subject, customer, person, ticket_type, ticket_status, assigned_to, age, business_doctype, state, brief, messages], index) => {
     const contact = messages.length ? 'RELAY-CON-' + String(index + 1).padStart(10, '0') : null
     return { name: 'TKT-' + String(1042 - index).padStart(5, '0'), subject, brief, ticket_type, ticket_status, assigned_to, owner: 'Administrator', creation: minutesAgo(now, age),
       modified: minutesAgo(now, Math.min(age, 12)), history: [], business_doctype, business_name: customer, business_title: customer, contact_title: person, contact, state,
-      messages: messages.map(row => ({ ...message(row), contact })), ai_disabled: index !== 1, conversation_key: contact ? 'key-' + index : null, company: contact ? 'Example Company' : null }
+      messages: messages.map(row => ({ ...message(row), contact })), need: PROBLEMS[index]?.[0] || '', facts: (PROBLEMS[index]?.[1] || []).map(([text, note = false]) => ({ text, note })), tags: (PROBLEMS[index]?.[2] || []).map(tagOf), came_from: null, ai_disabled: index !== 1, conversation_key: contact ? 'key-' + index : null, company: contact ? 'Example Company' : null }
   })
   if (tickets.length) {
+    // The last message of the first ticket is a photo with a text, and a chat with two open tickets has one message that fits neither.
+    Object.assign(tickets[0].messages.at(-1), { message_type: 'photo' }); files.set(tickets[0].messages.at(-1).message, 'LR-copy.jpg')
+    Object.assign(tickets[6].messages[0], { unmatched: true })
     comments.set(tickets[0].name, [{ name: 'C1', body: 'Responded via text\nGood morning Meena. I am checking with the transporter now.', author: ME, author_name: PEOPLE[ME], creation: minutesAgo(now, 29.9) },
       { name: 'C2', body: '@Bala Kumaran please ask the godown if two cartons stayed back. The same lorry was late for TKT-01035. Not ours: TKT-99999.', author: ME, author_name: PEOPLE[ME], creation: minutesAgo(now, 20) }])
   }
@@ -63,7 +73,7 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
   const closed = row => row.ticket_status === 'Closed'
   const find = name => tickets.find(row => row.name === name)
   const counted = (rows, field) => [...rows.reduce((map, row) => map.set(row[field] || '', (map.get(row[field] || '') || 0) + 1), new Map())].map(([value, count]) => ({ [field]: value, tickets: count }))
-  const listRow = ({ messages, history, ...row }) => ({ ...row, group_values: { state: row.state }, reply: reply({ ...row, messages }), waiting_since: waitingSince({ ...row, messages }) })
+  const listRow = ({ messages, history, ...row }) => ({ ...row, can_take: canEdit && !row.assigned_to && (canManage || settings.agents_take), group_values: { state: row.state }, reply: reply({ ...row, messages }), waiting_since: waitingSince({ ...row, messages }) })
   const change = (row, field, value) => row.history.push({ field, old: row[field] || '', new: value, by: ME, by_name: PEOPLE[ME], reason: '', creation: minutesAgo(Date.now(), 0) })
   function directory(query) {
     const words = (query.query || '').toLowerCase().split(/\s+/).filter(Boolean)
@@ -71,6 +81,7 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
       && (!query.ticket_status || row.ticket_status === query.ticket_status)
       && (!query.state || query.ticket_status || closed(row) === (query.state === 'Closed'))
       && (!query.contact || row.contact === query.contact) && (!query.reply || reply(row) === query.reply) && (!Number(query.mine) || row.assigned_to === ME) && (query.assigned_to === undefined || row.assigned_to === query.assigned_to)
+      && (!query.ticket_type || (query.ticket_type.startsWith('[') ? JSON.parse(query.ticket_type) : [query.ticket_type]).includes(row.ticket_type)) && (!query.tags || JSON.parse(query.tags).every(label => row.tags.some(tag => tag.label === label)))
       && (!query.business_type || row.business_doctype === query.business_type) && (!Number(query.mentioned) || row.name === tickets[3]?.name))
       .sort((a, b) => query.reply === 'needed' ? waitingSince(a).localeCompare(waitingSince(b)) : b.creation.localeCompare(a.creation))
     return { items: rows.map(listRow), next: null, group_fields: query.business_type === 'Customer' ? [{ fieldname: 'state', label: 'State' }] : [] }
@@ -97,19 +108,19 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     const { history, ...ticket } = row
     return { ...ticket, can_take: canEdit && !row.assigned_to && settings.agents_take, linked_drafts: row === tickets[0] ? [{ doctype: 'Delivery Note', name: 'DN-DRAFT-0007', docstatus: 0 }] : [], contact_person: row.contact ? 'Person ' + row.name : null, can_edit: canEdit, can_assign: canAssign,
       ownership_actor: row.ai_disabled ? row.ownership_actor || null : null, ownership_at: row.ownership_at || null, generation: 1,
-      can_resume: Boolean(row.conversation_key && row.ai_disabled && !closed(row)), can_take_over: Boolean(row.conversation_key), mentions: row === tickets[3] ? [ME] : [] }
+      can_resume: Boolean(row.conversation_key && row.ai_disabled && !closed(row)), can_take_over: Boolean(row.conversation_key), mentions: row === tickets[3] ? [ME] : row === tickets[0] ? ['bala@example.invalid'] : [] }
   }
   const write = (name, values) => { Object.assign(find(name), values, { modified: minutesAgo(Date.now(), 0) }); return { name } }
   const colleagues = ({ query = '' }) => Object.entries(PEOPLE).filter(([user, label]) => user !== 'Administrator' && label.toLowerCase().includes(query.toLowerCase())).map(([value, label]) => ({ value, label }))
   const addComment = (name, body) => comments.set(name, [...(comments.get(name) || []), { name: 'C' + ++serial, body, author: ME, author_name: PEOPLE[ME], creation: minutesAgo(Date.now(), 0) }])
-  const settings = { ...SETTINGS, can_manage: canManage }
   const api = {
-    'api.capabilities': () => ({ manage: canManage, configure: false, billing: false, ai, skills: false, flows: canManage, enabled_channels: ['WhatsApp'], channels: { WhatsApp: {} }, whatsapp_numbers: [], inbox_channels: [], onboarding: { required: false }, max_file_bytes: 1e7 }),
+    'api.capabilities': () => ({  manage: canManage, configure: false, billing: false, ai, skills: false, flows: canManage, enabled_channels: ['WhatsApp'], channels: { WhatsApp: { media: { photo: ['image/jpeg', 'image/png'], document: ['application/pdf'] }, max_media_bytes: { photo: 5e6, document: 1e7 } }, Email: { media: { document: ['*/*'] }, email_threading: true } }, whatsapp_numbers: [], inbox_channels: [], onboarding: { required: false }, max_file_bytes: 1e7 }),
     'ticket_settings.read': () => settings,
     'ticket_settings.save_reopen_days': ({ days }) => Object.assign(settings, { reopen_days: Number(days) }),
     'ticket_settings.save_agents_take': ({ allowed }) => Object.assign(settings, { agents_take: allowed === '1' }),
-    'ticket_chat.read': ({ name }) => ({ messages: find(name).messages.map(row => ({ ...row, status: row.direction === 'Outgoing' ? 'Delivered' : 'Received', message_type: 'text',
-      author: row.direction === 'Outgoing' ? ME : null, author_name: row.direction === 'Outgoing' ? PEOPLE[ME] : '' })), more: name === tickets[2]?.name, history: find(name).history, waiting_since: waitingSince(find(name)) }),
+    'ticket_chat.read': ({ name }) => ({ messages: find(name).messages.map(row => ({ ...row, status: row.direction === 'Outgoing' ? 'Delivered' : 'Received', message_type: row.message_type || 'text',
+      author: row.direction === 'Outgoing' ? ME : null, author_name: row.direction === 'Outgoing' ? PEOPLE[ME] : '' })), more: name === tickets[2]?.name, history: find(name).history, waiting_since: waitingSince(find(name)),
+      other_tickets: name === tickets[6]?.name ? [{ name: tickets[7].name, subject: tickets[7].subject, ticket_status: 'Open' }] : [] }),
     'ticket_refs.resolve': ({ names }) => ({ items: JSON.parse(names).map(find).filter(Boolean).map(({ name, subject, ticket_status }) => ({ name, subject, ticket_status })) }),
     'ticket_refs.search': ({ query = '', ticket }) => ({ items: tickets.filter(row => row.name !== ticket && (row.name + ' ' + row.subject).toLowerCase().includes(query.toLowerCase())).slice(0, 8)
       .map(({ name, subject, ticket_status }, index) => ({ name, subject, ticket_status, same_customer: index < 1 })) }),
@@ -118,6 +129,31 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
     'ticket_dashboard.metrics': metrics, 'ticket_dashboard.todo': todo,
     'tickets.update_status': ({ name, status }) => { change(find(name), 'ticket_status', status); return write(name, { ticket_status: status }) },
     'tickets.assign': ({ name, user }) => { change(find(name), 'assigned_to', PEOPLE[user] || ''); return write(name, { assigned_to: user }) },
+    'tickets.update_type': ({ name, ticket_type }) => write(name, { ticket_type }),
+    'ticket_problems.update_tags': ({ name, tags }) => {
+      const labels = JSON.parse(tags)
+      for (const label of labels) if (!settings.tags.some(tag => tag.label === label)) settings.tags.push({ name: label, label, colour: 'gray', enabled: 1, tickets: 0 })
+      return write(name, { tags: labels.map(tagOf) })
+    },
+    'ticket_problems.update_need': ({ name, need, facts }) => write(name, { need, facts: JSON.parse(facts) }),
+    'ticket_problems.add_messages': ({ name, messages }) => { for (const row of find(name).messages) if (JSON.parse(messages).includes(row.message)) row.unmatched = false; return { name } },
+    'ticket_problems.split': ({ name, messages, subject, ticket_type }) => {
+      const from = find(name), moved = from.messages.filter(row => JSON.parse(messages).includes(row.message))
+      tickets.unshift({ ...from, name: 'TKT-01101', subject, ticket_type: ticket_type || '', need: '', facts: [], tags: [], brief: '', assigned_to: '', came_from: name, history: [], messages: moved, creation: minutesAgo(Date.now(), 0) })
+      from.messages = from.messages.filter(row => !moved.includes(row))
+      addComment(name, 'Moved to TKT-01101'); return { name: 'TKT-01101', subject, ticket_status: 'Open' }
+    },
+    'ticket_settings.save': ({ kind, name, label, ...values }) => {
+      const rows = settings[{ status: 'statuses', type: 'types', tag: 'tags' }[kind]], row = rows.find(item => item.name === name)
+      row ? Object.assign(row, { label, ...values }) : rows.push({ name: label, label, colour: 'gray', enabled: 1, tickets: 0, ...values })
+      return settings
+    },
+    'attachments.upload': ({ filename }) => ({ name: 'FILE-1', filename, size: 10 }),
+    'messaging.send': ({ message: source, kind, data }) => {
+      const ticket = tickets.find(row => row.messages.some(item => item.message === source)), sent = { ...message(['out', data.caption || 'Photo', 0]), creation: minutesAgo(Date.now(), 0), message_type: kind, contact: ticket.contact }
+      files.set(sent.message, 'bill.png'); ticket.messages.push(sent)
+      return { status: 'Submitted', message: sent.message }
+    },
     'tickets.take': ({ name }) => {
       if (find(name).assigned_to) throw Error(PEOPLE[find(name).assigned_to] + ' already has this ticket. Only a manager can move it.')
       change(find(name), 'assigned_to', PEOPLE[ME])
@@ -156,7 +192,8 @@ export function ticketDesk({ now = Date.now(), empty = false, ai = true, windowO
   Object.assign(api, {
     'inbox.directory': () => ({ items: [{ ...named, unread: 0, latest_preview: 'Thank you. Here is the LR copy.', last_message_at: minutesAgo(now, 12) }] }),
     'api.messages': () => { const items = chatMessages(); return { items, first: items[0].name, last: items.at(-1).name, ingestion_cursor: items.at(-1).name, has_more: false } },
-    'api.message_snapshots': () => ({ items: chatMessages() }), 'api.contact_profile': () => named,
+    'api.message_snapshots': ({ contact, names }) => ({ items: contact === chatRow.contact && !names ? chatMessages() : tickets.flatMap(row => row.messages).filter(row => JSON.parse(names).includes(row.message)).map(row => ({ name: row.message, relay_contact: row.contact, content: row.content, direction: row.direction, status: 'Received', creation: row.creation, provider_context: { provider },
+      message_type: row.message_type || 'text', message_data: files.has(row.message) ? { kind: row.message_type, caption: row.content, media: { file_name: files.get(row.message) } } : { kind: 'text', text: row.content } })) }), 'api.contact_profile': () => named,
     'conversation_threads.threads': () => ({ items: [{ key: Object.values(chatRow).join('|'), relay_contact: chatRow.contact, contact_label: 'Meena Prabhu', frappe_contact: 'Meena Prabhu', channel: chatRow.channel, provider, channel_label: 'Sales desk', channel_address: '', endpoint: chatRow.endpoint, endpoint_label: '', handle: '',
       last_message: chatMessages().at(-1).name, last_at: minutesAgo(now, 12), last_direction: 'Incoming', preview: 'Thank you. Here is the LR copy.', unread: 0, first_unread: null }] }),
     'api.channel_options': () => ({ items: [{ name: chatRow.channel, channel: provider, enabled: 1, label: 'Sales desk', address: '', is_default: 1 }] }),
