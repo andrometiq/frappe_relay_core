@@ -18,6 +18,8 @@ const views = {
 const tabs = computed(() => [...whatsappSections(capabilities.value), { name: 'account', label: 'Account' }])
 const requested = ref(routeTab(location.hash, 'templates'))
 const tab = computed(() => (tabs.value.find(item => item.name === requested.value) || tabs.value[0]).name)
+// Templates and campaigns have a head of their own, with the way to the other sections.
+const framed = computed(() => !['templates', 'campaigns'].includes(tab.value))
 const account = ref(''), configured = ref(null), error = ref('')
 
 function open(name) { location.hash = whatsappRoute(name) }
@@ -34,12 +36,12 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', readRoute))
 </script>
 <template>
   <section class="v1-screen channel-section">
-    <header v-if="tab !== 'templates'" class="channel-section-header">
+    <header v-if="framed" class="channel-section-header">
       <FeatherIcon name="message-circle" class="h-4 w-4" />
       <h2>WhatsApp<template v-if="account"> · {{ account }}</template></h2>
       <Badge v-if="configured !== null" :label="configured ? 'Connected' : 'Needs setup'" :theme="configured ? 'green' : 'orange'" />
     </header>
-    <nav v-if="tab !== 'templates'" class="v1-tabs" aria-label="WhatsApp sections">
+    <nav v-if="framed" class="v1-tabs" aria-label="WhatsApp sections">
       <Button v-for="item in tabs" :key="item.name" :label="item.label" :variant="tab === item.name ? 'solid' : 'ghost'" :aria-current="tab === item.name ? 'page' : undefined" @click="open(item.name)" />
     </nav>
     <div v-if="tab === 'account'" class="v1-content channel-section-content space-y-5">

@@ -145,7 +145,7 @@
   .v1-shell.relay-shell .automation-filter-bar .relay-control{min-width:0}
 
   /* Lists, tables and forms fit the screen */
-  .v1-shell.relay-shell :is(.relay-table,.list-table,.campaign-rows){max-width:100%;overflow-x:auto}
+  .v1-shell.relay-shell :is(.relay-table,.list-table){max-width:100%;overflow-x:auto}
   .v1-shell.relay-shell button.frappe-list-row>span>span:not(.relay-badge){display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3}
   .v1-shell.relay-shell .frappe-page-head{flex-wrap:wrap;gap:8px;padding-top:calc(8px + env(safe-area-inset-top))}
   .v1-shell.relay-shell .frappe-page-actions{flex-wrap:wrap}
@@ -169,8 +169,8 @@
 
 /* Ticket and campaign details push in; their lists slide back */
 @media (max-width:768px){
-  .campaign-workspace>.frappe-form-view,.channel-section .frappe-form-view,.team-workspace.has-selection .team-records{animation:relay-push-in 260ms var(--relay-ease)}
-  .v1-detail-grid--browse>:first-child,.campaign-workspace>.frappe-list-view{animation:relay-pop-under 240ms var(--relay-ease)}
+  .channel-section .frappe-form-view,.team-workspace.has-selection .team-records{animation:relay-push-in 260ms var(--relay-ease)}
+  .v1-detail-grid--browse>:first-child{animation:relay-pop-under 240ms var(--relay-ease)}
 }
 
 .relay-sheet-enter-active,.relay-sheet-leave-active{transition:transform 260ms var(--relay-ease)}

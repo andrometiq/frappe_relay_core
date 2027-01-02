@@ -10,9 +10,9 @@ test('a ZIP still needs the header column that names each row file', () => {
   assert.deepEqual(missingMapping(fields, { phone: 'Mobile', fields: { header_media: 'Header image' }, header_attachment: attachment }), []);
 });
 
-test('the notice counts ZIP files and rejected files, or asks for links without a ZIP', () => {
-  assert.equal(headerFilesNotice(null, 'image'), 'No ZIP uploaded, so each row needs an https link to its image.');
-  assert.equal(headerFilesNotice({ files: [{}], rejected: [] }, 'video'), '1 video file in the ZIP. Each row names one of them or gives an https link.');
-  assert.equal(headerFilesNotice({ files: [{}, {}, {}], rejected: [{}] }, 'image'), '3 image files in the ZIP, 1 rejected. Each row names one of them or gives an https link.');
-  assert.match(headerFilesNotice({ files: [], rejected: [{}] }, 'document'), /0 document files in the ZIP, 1 rejected/);
+test('the notice counts the files that came with the sheet and the ones that cannot be used', () => {
+  assert.equal(headerFilesNotice(null, 'image'), 'The sheet came without pictures, so each row needs an https link to one.');
+  assert.equal(headerFilesNotice({ files: [{}], rejected: [] }, 'video'), '1 video came with the sheet.');
+  assert.equal(headerFilesNotice({ files: [{}, {}, {}], rejected: [{}] }, 'document'), '3 PDFs came with the sheet. 1 PDF cannot be used.');
+  assert.equal(headerFilesNotice({ files: [], rejected: [{}] }, 'document'), '1 PDF cannot be used.');
 });

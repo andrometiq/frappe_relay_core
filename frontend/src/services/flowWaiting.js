@@ -8,12 +8,13 @@ export const isCampaignFlow = nodes => nodes?.[0]?.kind === 'template'
 
 export function newTemplateStep() {
   return { id: 'answer', kind: 'template', text: '', variable: 'answer', error_text: DEFAULT_WRONG,
-    choices: [{ label: 'Yes', next: '' }, { label: 'No', next: '' }], timeout: { after: 1, unit: 'hours', outcome: 'No answer' } }
+    choices: [], timeout: { after: 1, unit: 'hours', outcome: 'No answer' } }
 }
 
 export function newReminder(step, campaign) {
   const last = step.reminders?.at(-1)
   const reminder = { after: last?.after || 30, unit: last?.unit || 'minutes' }
+  if (last?.template) return { ...reminder, template: { ...last.template, values: { ...last.template.values } } }
   // The person may not have written yet, so a reminder of the campaign message is a template.
   return step.kind === 'template' && campaign ? { ...reminder, template: { name: '', language: '', values: {} } } : { ...reminder, text: '' }
 }
@@ -55,7 +56,8 @@ export function cleanWaiting(step) {
 export function cleanSettings(settings) {
   const texts = ['quiet_from', 'quiet_to', 'late_text'].map(key => [key, String(settings?.[key] || '').trim()]).filter(([, value]) => value)
   const colors = Object.entries(settings?.colors || {}).filter(([, color]) => color && color !== 'gray')
-  return { ...Object.fromEntries(texts), ...(colors.length ? { colors: Object.fromEntries(colors) } : {}) }
+  const attention = Object.entries(settings?.attention || {}).filter(([, tick]) => typeof tick === 'boolean')
+  return { ...Object.fromEntries(texts), ...(colors.length ? { colors: Object.fromEntries(colors) } : {}), ...(attention.length ? { attention: Object.fromEntries(attention) } : {}) }
 }
 
 export const COLORS = [['gray', 'Grey'], ['green', 'Green'], ['orange', 'Orange'], ['red', 'Red'], ['blue', 'Blue']].map(([value, label]) => ({ value, label }))
@@ -84,54 +86,13 @@ export function duration(seconds) {
 const size = { minutes: 60, hours: 3600, days: 86400 }
 export const seconds = row => Number(row.after || 0) * size[row.unit]
 
-// What happens when nobody answers, in one sentence.
-export function silenceSummary(step, name = id => id) {
-  const reminders = step.reminders || [], parts = []
-  if (reminders.length) parts.push(`${reminders.length === 1 ? 'a reminder' : reminders.length + ' reminders'} (after ${reminders.map(row => duration(seconds(row))).join(', then ')})`)
-  if (step.timeout) parts.push(`after ${reminders.length ? 'another ' : ''}${duration(seconds(step.timeout))} ` + (step.timeout.next ? `go to ${name(step.timeout.next)}` : `end as “${step.timeout.outcome || '…'}”`))
-  return parts.length ? 'No answer: ' + parts.join('; ') : ''
-}
-
-const KINDS = { template: 'Answer to the campaign message', condition: 'Branch', action: 'Business action', wait: 'Wait', ai_skill: 'AI skill', assign: 'Assign', handoff: 'Hand over', end: 'End', ticket: 'Ticket', topic: 'Topic' }
-// A step by what it says, so nobody has to remember step names.
-export function stepTitle(step, index) {
-  const text = String(step.outcome || step.text || step.title || step.template?.name || '').replace(/\s+/g, ' ').trim()
-  const short = text.length > 42 ? text.slice(0, 41) + '…' : text
-  return `${index + 1}. ${step.kind === 'end' && short ? 'End: ' : ''}${short || KINDS[step.kind] || step.id}`
-}
-
-const quoted = name => `“${name}”`
-const count = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`
-
-// Time from the start of the step to a reminder, or to the limit after the last one.
-export function sinceStart(step, index) {
-  const rows = (step.reminders || []).slice(0, index + 1)
-  return duration([...rows, ...(index >= (step.reminders || []).length && step.timeout ? [step.timeout] : [])].reduce((total, row) => total + seconds(row), 0))
-}
-
-// One collapsed step in a few words: where its buttons lead, and what silence does.
-export function stepSummary(step, name = id => id, next = '') {
-  const parts = []
-  if (step.kind === 'template') parts.push((step.choices || []).map(row => `${row.label || '…'} → ${name(row.next)}`).join('   '))
-  else if (['choice', 'multi_choice'].includes(step.input_type) && step.kind === 'input') parts.push(count((step.choices || []).length, 'choice'))
-  if (step.kind === 'condition') parts.push(`Yes → ${name(step.then)}   No → ${name(step.otherwise)}`)
-  if (isWaiting(step)) {
-    const reminders = (step.reminders || []).length
-    const limit = step.timeout && (step.timeout.next === undefined ? quoted(step.timeout.outcome || '…') : name(step.timeout.next))
-    if (reminders || limit) parts.push([reminders ? count(reminders, 'reminder') : '', limit ? `${reminders ? 'then' : 'No answer:'} ${limit}` : ''].filter(Boolean).join(', '))
-  }
-  if (['end', 'handoff'].includes(step.kind)) parts.push(step.text?.trim() ? (step.outcome ? step.text.replace(/\s+/g, ' ').trim() : 'Sends this message') : 'Sends no message')
-  else if (next && !['template', 'condition'].includes(step.kind)) parts.push(next)
-  return parts.filter(Boolean).join(' · ')
-}
-
 const empty = value => !String(value ?? '').trim()
 // What a step still needs before the server can take it; '' when nothing is missing.
 export function stepGap(step) {
   if (step.kind === 'template') {
-    if (!step.choices?.length || step.choices.some(row => empty(row.label))) return 'Write the text of each button.'
+    if (!step.choices?.length || step.choices.some(row => empty(row.label))) return 'Choose the message first.'
     const open = step.choices.find(row => !row.next)
-    if (open) return `Choose where ${open.label} leads.`
+    if (open) return `Choose what happens after ${open.label}.`
   }
   if (step.kind === 'input' && empty(step.text)) return 'Write the question.'
   if (step.kind === 'input' && ['choice', 'multi_choice'].includes(step.input_type) && !step.choices?.length) return 'Add the choices.'
@@ -148,15 +109,6 @@ export function stepGap(step) {
   }
   return ''
 }
-
-// The step a message of the server names, as its place in the list; -1 for none.
-export function stepNamed(text, nodes) {
-  const id = String(text || '').match(/\bstep ([a-z][a-z0-9_]{0,39})\b/i)?.[1]
-  return id ? nodes.findIndex(step => step.id === id) : -1
-}
-// The same message with the number the screen shows instead of the internal name.
-export const withNumber = (text, nodes) => String(text || '').replace(/\b(step) ([a-z][a-z0-9_]{0,39})\b/gi,
-  (whole, word, id) => { const index = nodes.findIndex(step => step.id === id); return index < 0 ? whole : `${word} ${index + 1}` })
 
 // Texts of approved templates for the trial, by template name and language.
 export const templateTexts = templates => Object.fromEntries(templates.map(row => {

@@ -33,21 +33,6 @@ export async function approvedTemplates(listPage) {
   return rows.filter((row) => row.status === "APPROVED");
 }
 
-export function campaignActions(status) {
-  return {
-    Draft: ["start", "cancel"], Scheduled: ["start", "unschedule", "cancel"], Running: ["pause", "cancel"], Paused: ["resume", "cancel"],
-  }[status] || [];
-}
-
-// A campaign is Completed when every message went out; its flow may still wait for answers and remind people.
-export function shownStatus(status, flowState) {
-  return status === "Completed" && ["Open", "Paused"].includes(flowState) ? "Waiting for answers" : status;
-}
-
-export function statusTheme(status) {
-  return { Scheduled: "blue", Running: "blue", "Waiting for answers": "blue", Completed: "green", Paused: "orange", Cancelled: "gray", Cancelling: "gray", Importing: "blue" }[status] || "gray";
-}
-
 export function missingMapping(fields, mapping) {
   if (!mapping?.phone) return ["Phone number"];
   return fields.filter((field) => !mapping.fields?.[field.key] && !String(mapping.fixed?.[field.key] || "").trim())
@@ -57,16 +42,16 @@ export function missingMapping(fields, mapping) {
 // What the header column can name: the files of the uploaded ZIP, or only https links for a plain sheet.
 export function headerFilesNotice(attachment, media) {
   const files = attachment?.files?.length || 0, rejected = attachment?.rejected?.length || 0;
-  if (!files && !rejected) return `No ZIP uploaded, so each row needs an https link to its ${media}.`;
-  const found = `${files.toLocaleString()} ${media} ${files === 1 ? "file" : "files"} in the ZIP`;
-  return `${found}${rejected ? `, ${rejected.toLocaleString()} rejected` : ""}. Each row names one of them or gives an https link.`;
+  const [one, many] = { document: ["PDF", "PDFs"], image: ["picture", "pictures"], video: ["video", "videos"] }[media] || ["file", "files"];
+  const count = (number) => `${number.toLocaleString("en-IN")} ${number === 1 ? one : many}`;
+  if (!files && !rejected) return `The sheet came without ${many}, so each row needs an https link to one.`;
+  return [files && `${count(files)} came with the sheet.`, rejected && `${count(rejected)} cannot be used.`].filter(Boolean).join(" ");
 }
 
-// Message types a campaign can send: a template, text, or a media kind the WhatsApp channel registry offers.
-// Message flow needs a channel whose campaigns can go on with a flow, and the Flows switch.
-export function messageTypes(mediaKinds, flows = false) {
+// Message types a campaign can send: a template, a poll, text, or a media kind the WhatsApp channel registry offers.
+export function messageTypes(mediaKinds) {
   const media = ["photo", "video", "document"].filter((kind) => mediaKinds.includes(kind));
-  return [{ value: "template", label: "Template" }, { value: "poll", label: "Poll" }, ...(flows ? [{ value: "flow", label: "Message flow" }] : []), { value: "text", label: "Text" },
+  return [{ value: "template", label: "Template" }, { value: "poll", label: "Poll" }, { value: "text", label: "Text" },
     ...media.map((kind) => ({ value: kind, label: kind[0].toUpperCase() + kind.slice(1) }))];
 }
 
@@ -90,12 +75,6 @@ export function placeholders(text) {
   return [...new Set([...String(text || "").matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)].map((match) => match[1]))];
 }
 
-export function messageLabel(campaign) {
-  if (campaign?.template_name) return campaign.template_name;
-  const kind = campaign?.message?.kind;
-  return kind ? kind[0].toUpperCase() + kind.slice(1) : { "messages.send": "Text", "messages.media": "Media" }[campaign?.operation] || "—";
-}
-
 // Text and media reach only numbers that wrote in the last 24 hours; this is normal, not an error.
 export function windowNotice(window) {
   if (!window) return "";
@@ -111,12 +90,4 @@ export function windowNotice(window) {
 export function shownCounters(status, counts) {
   if (status !== "Draft") return COUNTERS;
   return COUNTERS.filter(([key]) => key === "total" || (key === "skipped" && counts?.skipped));
-}
-
-// Issues summarize all validated rows, unlike the paged recipient list or old import metadata.
-export function invalidNumberLabel(campaign) {
-  if (!Array.isArray(campaign?.issues)) return 'Invalid number count unavailable';
-  const count = campaign.issues.filter(row => String(row.reason).startsWith('Invalid phone number')).reduce((total, row) => total + Number(row.count), 0);
-  if (!Number.isFinite(count)) return 'Invalid number count unavailable';
-  return `${count.toLocaleString()} invalid ${count === 1 ? 'number' : 'numbers'}`;
 }

@@ -1,27 +1,16 @@
 <script setup>
-// What happens next: another step, or the end of the flow with an outcome for the report.
+// What happens when a time or a number of wrong answers is over: finish with a word for the report, or go on with a step.
 import { computed } from 'vue'
 import { FormControl } from '@relay/ui'
+import { addEnd, stepChoices } from '../../services/flowLines.js'
 
-const target = defineModel({ type: Object, required: true })
-const props = defineProps({ label: String, steps: Array, disabled: Boolean })
-const END = '_end'
-const chosen = computed(() => target.value.next === undefined ? END : target.value.next)
-const options = computed(() => [{ value: END, label: 'End the flow' }, ...props.steps])
+const props = defineProps({ target: { type: Object, required: true }, nodes: { type: Array, required: true }, step: { type: Object, required: true }, disabled: Boolean })
+const options = computed(() => [{ value: '', label: 'Finish, without a message' }, { value: 'new', label: 'Send a last message' }, ...stepChoices(props.nodes).filter(row => row.value !== props.step.id).map(row => ({ ...row, label: 'Go on with: ' + row.label }))])
 function choose(value) {
-  const { next, outcome, ...rest } = target.value
-  target.value = value === END ? { ...rest, outcome: outcome || '' } : { ...rest, next: value }
+  if (value === 'new') addEnd(props.nodes, props.target, props.target.outcome || 'No answer')
+  else if (value) { props.target.next = value; delete props.target.outcome }
+  else { delete props.target.next; props.target.outcome = 'No answer' }
 }
 </script>
 
-<template>
-  <div class="flow-target">
-    <FormControl type="select" :model-value="chosen" :label="label" :options="options" :disabled="disabled" @update:model-value="choose" />
-    <FormControl v-if="chosen === END" :model-value="target.outcome" label="End as (shown in the report)" placeholder="No answer" maxlength="80"
-      :disabled="disabled" @update:model-value="target = { ...target, outcome: $event }" />
-  </div>
-</template>
-
-<style scoped>
-.flow-target { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; align-items: end; flex: 1 1 260px; min-width: 0; }
-</style>
+<template><FormControl type="select" class="work-field" :model-value="target.next || ''" label="When it is over" :options="options" :disabled="disabled" @update:model-value="choose" /></template>

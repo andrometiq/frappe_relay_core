@@ -1,8 +1,7 @@
 // Flow steps as the server stores them (relay_core/flows/contracts.py) and the plain fields the step editor shows.
-import { cleanSettings, cleanWaiting, links, outcomes } from './flowWaiting.js'
+import { cleanSettings, cleanWaiting, isCampaignFlow, links, outcomes } from './flowWaiting.js'
 
 export const STEP_KINDS = [
-  { value: 'template', label: 'Wait for the answer to the campaign message', group: 'Campaign' },
   { value: 'input', label: 'Ask a question' },
   { value: 'reply', label: 'Send a message' },
   { value: 'condition', label: 'Branch on an answer' },
@@ -31,10 +30,6 @@ const TERMINAL = ['end', 'handoff']
 
 export function newFlow() {
   return { title: '', command: '', keywords: '', template_button: '', channel: '', execution_user: '', business_doctype: '', enabled: 0, nodes: [newStep('input', [])] }
-}
-
-export function stepLabel(kind) {
-  return STEP_KINDS.find(row => row.value === kind)?.label || kind
 }
 
 export function newStep(kind, steps) {
@@ -71,12 +66,6 @@ export function moveStep(steps, index, delta) {
   ;[steps[index], steps[target]] = [steps[target], steps[index]]
 }
 
-// Removing a step also clears links that pointed at it, so the server reports a missing branch instead of a stale one.
-export function removeStep(steps, index) {
-  const [removed] = steps.splice(index, 1)
-  for (const step of steps) for (const [holder, key] of links(step)) if (holder[key] === removed.id) holder[key] = ''
-}
-
 export function renameStep(steps, step, id) {
   const previous = step.id
   step.id = id
@@ -101,16 +90,19 @@ export function cleanStep(step) {
   return result
 }
 
-// A colour stays only while a step still has its result.
+// A colour stays only while a step still has its result. So does a tick, except for the results Relay sets itself.
+const OWN_RESULTS = ['Answered late', 'Not delivered', 'Reminder not sent', 'Handed over', 'Stopped', 'Opted out']
 function usedSettings(draft) {
-  const known = outcomes(draft.nodes), { colors, ...settings } = draft.settings
-  return cleanSettings({ ...settings, colors: Object.fromEntries(Object.entries(colors || {}).filter(([name]) => known.includes(name))) })
+  const known = outcomes(draft.nodes), { colors, attention, ...settings } = draft.settings
+  const kept = (values, names) => Object.fromEntries(Object.entries(values || {}).filter(([name]) => names.includes(name)))
+  return cleanSettings({ ...settings, colors: kept(colors, known), attention: kept(attention, [...known, ...OWN_RESULTS]) })
 }
 
 export function flowValues(draft) {
   return {
     title: draft.title, command: draft.command || '', keywords: draft.keywords || '', template_button: draft.template_button || '',
     channel: draft.channel, execution_user: draft.execution_user, business_doctype: draft.business_doctype,
+    ...(isCampaignFlow(draft.nodes) ? { template_name: draft.template_name || null, language: draft.language || null } : {}),
     nodes: draft.nodes.map(cleanStep), ...(draft.settings === undefined ? {} : { settings: usedSettings(draft) }),
   }
 }
@@ -119,29 +111,4 @@ export function triggerSummary(row) {
   const words = String(row.keywords || '').split('\n').map(word => word.trim()).filter(Boolean)
   const parts = [row.command, ...words.map(word => '“' + word + '”'), row.template_button ? 'Template button' : ''].filter(Boolean)
   return parts.join(' · ') || 'No trigger'
-}
-
-const canonical = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-  ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
-
-// The editor holds steps as objects with editor-only fields; the server sends JSON text.
-export function hasUnpublished(flow) {
-  if (!flow.published_nodes) return true
-  const nodes = typeof flow.nodes === 'string' ? JSON.parse(flow.nodes) : flow.nodes.map(cleanStep)
-  if (canonical(nodes) !== canonical(JSON.parse(flow.published_nodes))) return true
-  const settings = flow.published_settings
-  const own = value => canonical(cleanSettings(typeof value === 'string' ? JSON.parse(value || '{}') : value))
-  if (settings && own(flow.settings) !== own(settings.settings)) return true
-  return Boolean(settings && ['channel', 'execution_user', 'business_doctype', 'command', 'keywords', 'template_button']
-    .some(key => (flow[key] || '') !== (settings[key] || '')))
-}
-
-// What the next step after this one is, in words, for the step card.
-export function nextLabel(steps, index) {
-  const step = steps[index]
-  if (TERMINAL.includes(step.kind) || step.kind === 'ai_skill' && step.on_reply === 'Stop') return 'Flow ends'
-  if (step.kind === 'condition') return 'Branches'
-  if (step.kind === 'template') return 'Goes on by button'
-  if (step.next) return 'Then ' + step.next
-  return index + 1 < steps.length ? 'Then ' + steps[index + 1].id : 'Flow ends'
 }

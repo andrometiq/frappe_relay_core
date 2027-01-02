@@ -56,47 +56,20 @@ test('knowledge and events pages stay while AI is off; skills still require AI',
   assert.doesNotMatch(editor, /label="Memory and rules"/)
 })
 
-test('flow picker and existing AI step controls follow live capabilities without dropping nodes', async () => {
-  const Vue = await import('vue')
-  const { compile } = await import('@vue/compiler-dom')
-  const { renderToString } = await import('vue/server-renderer')
-  const editor = await import('../src/services/flowEditor.js')
-  const source = await read('components/FlowsWorkspace.vue')
-  const template = source.match(/<ol class="flow-steps">[\s\S]*?<\/ol>/)[0]
-    + source.match(/<div class="flow-add">[^\n]+/)[0]
-  const render = new Function('Vue', compile(template, { prefixIdentifiers: true }).code)(Vue)
-  const capabilities = Vue.ref({ flows: true, manage: true, ai: true })
-  const draft = Vue.ref({ nodes: [{ ...editor.newStep('ai_skill', []), ai_skill: 'Local support' }] })
-  const stepKind = Vue.ref('ai_skill'), campaign = Vue.ref(false), opened = Vue.ref(0)
-  const availableStepKinds = new Function('computed', 'STEP_KINDS', 'capabilities', 'campaign',
-    source.match(/const availableStepKinds = [^\n]+/)[0] + '; return availableStepKinds')(
-      Vue.computed, editor.STEP_KINDS, capabilities, campaign)
-  const addStep = new Function('availableStepKinds', 'draft', 'stepKind', 'newStep', 'campaign', 'opened',
-    source.match(/function addStep\(\) \{[\s\S]*?\n\}/)[0] + '; return addStep')(
-      availableStepKinds, draft, stepKind, editor.newStep, campaign, opened)
-  const { isWaiting, stepSummary, stepTitle } = await import('../src/services/flowWaiting.js')
-  const view = { ...editor, campaign, isWaiting, opened, stepSummary, stepTitle, stepName: id => id, problemsOf: () => [], nextText: index => editor.nextLabel(draft.value.nodes, index), otherSteps: () => [], templates: [], capabilities, draft, stepKind, availableStepKinds, addStep,
-    stepGroup: 'Standard', canEdit: true, busy: false, stepOptions: [], stepReference: () => ({ label: 'AI skill' }) }
-  const FormControl = { props: ['label', 'options'], setup: props => () => Vue.h('label', [props.label,
-    ...(props.options || []).map(option => Vue.h('option', option.label || option))]) }
-  const app = Vue.createSSRApp({ render, setup: () => view, components: {
-    FormControl, RemoteLinkField: { setup: () => () => Vue.h('input', { 'aria-label': 'AI skill' }) },
-    Button: { props: ['label'], setup: props => () => Vue.h('button', props.label) },
-  } })
-  assert.match(await renderToString(app), /Run AI skill/)
-  assert.match(await renderToString(app), /After the skill completes/)
+test('an AI step is offered only with AI, and one that is there already stays', async () => {
+  const { computed, reactive } = await import('vue')
+  const { STEP_KINDS, newStep } = await import('../src/services/flowEditor.js')
+  const editor = await read('components/flows/FlowEditor.vue'), step = await read('components/flows/FlowStep.vue')
+  const props = reactive({ ai: true, flow: { campaign: false, nodes: [{ ...newStep('ai_skill', []), ai_skill: 'Local support' }] } })
+  const kinds = new Function('computed', 'STEP_KINDS', 'props', editor.match(/const kinds = [^\n]+/)[0] + '; return kinds')(computed, STEP_KINDS, props)
+  const offered = () => kinds.value.map(row => row.value)
+  assert.ok(offered().includes('ai_skill'))
   for (const ai of [false, undefined]) {
-    capabilities.value.ai = ai
-    const html = await renderToString(app)
-    assert.doesNotMatch(html, /Run AI skill|After the skill completes|aria-label="AI skill"|Repeat limit/)
-    assert.match(html, /Ask a question/)
-    assert.match(html, /AI features are turned off/)
-    addStep() // A stale selection cannot add AI after the switch is turned off.
-    assert.equal(draft.value.nodes.length, 1)
-    assert.equal(draft.value.nodes[0].ai_skill, 'Local support')
+    props.ai = ai
+    assert.ok(!offered().includes('ai_skill') && offered().includes('input'))
+    assert.equal(props.flow.nodes[0].ai_skill, 'Local support')
   }
-  capabilities.value.ai = true
-  addStep()
-  assert.equal(draft.value.nodes.length, 2)
-  assert.match(await renderToString(app), /After the skill completes/)
+  Object.assign(props, { ai: true, flow: { campaign: true } })
+  assert.ok(!offered().includes('ai_skill'), 'A campaign never answers with AI')
+  assert.match(step, /AI features are turned off/)
 })

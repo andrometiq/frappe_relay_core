@@ -6,8 +6,6 @@ import { readFile } from 'node:fs/promises'
 import { computed, effectScope, nextTick, ref, watch } from 'vue'
 import { closeRoute, openRoute } from '../src/useViewRoute.js'
 import { browser } from './browserHistory.js'
-import { hasManyNumbers, numberName, whatsappNumbers } from '../src/services/whatsappNumbers.js'
-import { inputTime, siteTime } from '../src/services/campaignAudience.js'
 import { defaultDashboardRange, emptySettings, emptyTicketFilters, readTicketRoute, statusLook, ticketFilterRoute, ticketRoute } from '../src/services/ticketSettings.js'
 import { businessTypeOptions } from '../src/services/ticketForm.js'
 import { upcomingTicket } from '../src/services/ticketPanel.js'
@@ -214,69 +212,37 @@ test('failed saves remain in the open ticket dialog across list refreshes and cl
   assert.equal(state.saveError.value, '')
 })
 
-function campaigns(t, capabilities = {}, calls = []) {
-  const campaign = ref(null), error = ref('')
-  const workspace = {
-    busy: ref(false), error, items: ref([]), campaign, sheet: ref(null), templates: ref([]), filter: ref(''), replyWindow: ref(null),
-    refresh() {}, loadTemplates(channel) { calls.push(['templates', channel]) },
-    async create(values) { calls.push(['create', values]); campaign.value = { name: 'C-NEW', counts: {} }; return campaign.value },
-    async open(name) { if (name === 'C-MISSING') error.value = 'Campaign not found'; else campaign.value = { name, counts: {} } },
-  }
-  const values = { inject: () => ref(capabilities), useCampaigns: () => workspace, channelFeature: () => false, messageTypes: () => [],
-    placeholders: () => [], missingMapping: () => [], hasManyNumbers, numberName, whatsappNumbers, campaignMessage: () => ({}),
-    inputTime, siteTime }
-  return component(t, 'CampaignsWorkspace.vue', values, ['campaign', 'creating', 'openCampaign', 'startCreate', 'back', 'ready', 'title',
-    'template', 'number', 'chooseNumber', 'create'])
+// The list and the address of a campaign; the campaign itself is its own page.
+function campaigns(t) {
+  return component(t, 'CampaignsWorkspace.vue', { inject: () => ref({ channels: {} }), nextTick, whatsappSections: () => [], whatsappRoute: name => name, campaignError: error => error.message,
+    listDetail: () => '', listNow: () => ({}), listTime: () => ({}), coreApi: async () => ({ items: [], next: null }) }, ['name', 'open', 'created', 'missing', 'close', 'page', 'error'])
 }
-
-test('a campaign on a site with two numbers names its number and lists that number\'s templates', async t => {
-  browser(t, '#/whatsapp?tab=campaigns')
-  const calls = []
-  const state = await campaigns(t, { whatsapp_numbers: [{ name: 'WA-1', label: 'Sales line' }, { name: 'WA-2', label: 'Support line' }] }, calls)
-  state.startCreate()
-  assert.deepEqual(calls, [])
-  state.title.value = 'Winter launch'; state.template.value = 'offer|en'
-  assert.equal(Boolean(state.ready.value), false)
-  state.chooseNumber('WA-2')
-  assert.equal(state.template.value, '')
-  state.template.value = 'offer|en'
-  assert.equal(Boolean(state.ready.value), true)
-  await state.create()
-  assert.deepEqual(calls, [['templates', 'WA-2'], ['create', { title: 'Winter launch', template_name: 'offer', language: 'en', channel: 'WA-2' }]])
-})
-
-test('a one-number site creates a campaign as before', async t => {
-  browser(t, '#/whatsapp?tab=campaigns')
-  const calls = []
-  const state = await campaigns(t, { whatsapp_numbers: [{ name: 'WA-1', label: 'Sales line' }] }, calls)
-  state.startCreate()
-  state.title.value = 'Winter launch'; state.template.value = 'offer|en'
-  assert.equal(Boolean(state.ready.value), true)
-  await state.create()
-  assert.deepEqual(calls, [['templates', undefined], ['create', { title: 'Winter launch', template_name: 'offer', language: 'en' }]])
-})
 
 test('a campaign opened from the list adds one entry and Back shows the list', async t => {
   const page = browser(t, '#/whatsapp?tab=campaigns')
   const state = await campaigns(t)
-  state.openCampaign('C-1')
-  await settle()
+  state.open('C-1')
   assert.equal(page.location.hash, '#/whatsapp?tab=campaigns&campaign=C-1')
   page.history.back()
-  assert.equal(state.campaign.value, null)
-  state.startCreate()
-  state.back()
-  assert.deepEqual(page.entries(), ['#/whatsapp?tab=campaigns'])
-  assert.equal(state.creating.value, false)
+  assert.equal(state.name.value, '')
+  state.open('new')
+  state.created('C-NEW')
+  assert.deepEqual(page.entries(), ['#/whatsapp?tab=campaigns', '#/whatsapp?tab=campaigns&campaign=C-NEW'])
+  state.close()
+  assert.equal(page.location.hash, '#/whatsapp?tab=campaigns')
 })
 
-test('a campaign link opens it and a missing campaign falls back to the list', async t => {
-  browser(t, '#/whatsapp?tab=campaigns&campaign=C-2')
-  assert.equal((await campaigns(t)).campaign.value.name, 'C-2')
-  const page = browser(t, '#/whatsapp?tab=campaigns&campaign=C-MISSING')
+test('Back stays on a campaign with changes that are not saved, and a missing one falls back to the list', async t => {
+  const page = browser(t, '#/whatsapp?tab=campaigns')
   const state = await campaigns(t)
-  assert.equal(state.campaign.value, null)
-  assert.equal(page.location.hash, '#/whatsapp?tab=campaigns')
+  let asked = 0
+  state.open('C-1')
+  state.page.value = { isDirty: () => true, close: () => { asked++ } }
+  page.history.back()
+  assert.deepEqual([state.name.value, asked, page.location.hash], ['C-1', 1, '#/whatsapp?tab=campaigns&campaign=C-1'])
+  state.missing('Campaign not found')
+  await settle()
+  assert.deepEqual([state.name.value, page.location.hash], ['', '#/whatsapp?tab=campaigns'])
 })
 
 function teams(t) {

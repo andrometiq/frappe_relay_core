@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyProgress, approvedTemplates, campaignActions, shownCounters, campaignMessage, mergeCampaign, messageLabel, messageTypes, missingMapping, percent, placeholders, pollOptions, quickReplies, shownStatus, statusTheme, windowNotice } from "../src/services/campaignProgress.js";
+import { applyProgress, approvedTemplates, shownCounters, campaignMessage, mergeCampaign, messageTypes, missingMapping, percent, placeholders, pollOptions, quickReplies, windowNotice } from "../src/services/campaignProgress.js";
 
 test("progress events merge counters only for the open campaign", () => {
   const campaign = { name: "Winter launch Oct 2026", status: "Running", counts: { total: 5000, sent: 10 } };
@@ -12,20 +12,11 @@ test("progress events merge counters only for the open campaign", () => {
   assert.equal(percent(1, 0), 0);
 });
 
-test("actions follow campaign status and mapping reports missing values", () => {
-  assert.deepEqual(campaignActions("Draft"), ["start", "cancel"]);
-  assert.deepEqual(campaignActions("Completed"), []);
+test("mapping reports missing values", () => {
   const fields = [{ key: "header_media", label: "Header image URL" }, { key: "body:name", label: "Body value name" }];
   assert.deepEqual(missingMapping(fields, {}), ["Phone number"]);
   assert.deepEqual(missingMapping(fields, { phone: "Mobile", fields: { "body:name": "Name" }, fixed: { header_media: " " } }), ["Header image URL"]);
   assert.deepEqual(missingMapping(fields, { phone: "Mobile", fields: { "body:name": "Name" }, fixed: { header_media: "https://cdn.example/a.jpg" } }), []);
-});
-
-test("a sent campaign whose flow still runs says that it waits for answers", () => {
-  for (const state of ["Open", "Paused"]) assert.equal(shownStatus("Completed", state), "Waiting for answers");
-  for (const state of ["Finished", "Closed", "", undefined]) assert.equal(shownStatus("Completed", state), "Completed");
-  for (const status of ["Draft", "Scheduled", "Running", "Paused", "Cancelled"]) assert.equal(shownStatus(status, "Open"), status);
-  assert.equal(statusTheme("Waiting for answers"), "blue");
 });
 
 test("a progress re-read refreshes errors and issues but keeps rows paged past the first page", () => {
@@ -58,9 +49,6 @@ test("text and media campaigns follow the registry kinds and fill sheet columns"
   assert.deepEqual(campaignMessage("photo", ""), { kind: "photo", caption: "" });
   assert.deepEqual(placeholders("Hi {{Name}}, order {{ Order No }} for {{Name}}"), ["Name", "Order No"]);
   assert.deepEqual(placeholders(""), []);
-  assert.equal(messageLabel({ template_name: "notice" }), "notice");
-  assert.equal(messageLabel({ message: { kind: "video" } }), "Video");
-  assert.equal(messageLabel({ operation: "messages.send" }), "Text");
 });
 
 test("a poll campaign maps quick reply buttons and takes one option per line", () => {
@@ -82,14 +70,4 @@ test("a draft shows only the people count and any skipped rows; a started campai
   assert.deepEqual(shownCounters("Draft", { total: 4, skipped: 0 }).map(([key]) => key), ["total"]);
   assert.deepEqual(shownCounters("Draft", { total: 4, skipped: 6 }).map(([key]) => key), ["total", "skipped"]);
   assert.equal(shownCounters("Running", { total: 4 }).length, 8);
-});
-
-
-test('invalid-number summary uses all validation issues and agrees with the issue breakdown', async () => {
-  const { invalidNumberLabel } = await import('../src/services/campaignProgress.js');
-  assert.equal(invalidNumberLabel({contact_counts: {invalid: 0}, issues: [{reason:'Invalid phone number',count:5}], recipients:[{}]}), '5 invalid numbers');
-  assert.equal(invalidNumberLabel({contact_counts: {invalid: 5}, issues: [{reason:'Invalid phone number',count:1}]}), '1 invalid number');
-  assert.equal(invalidNumberLabel({issues: [{reason:'Duplicate number',count:5}]}), '0 invalid numbers');
-  assert.equal(invalidNumberLabel({issues: [{reason:'Invalid phone number',count:2}, {reason:'Invalid phone number: Excel saved it in scientific form and lost digits. Format the column as text',count:3}]}), '5 invalid numbers');
-  assert.equal(invalidNumberLabel({contact_counts:{invalid:0}}), 'Invalid number count unavailable');
 });

@@ -79,11 +79,11 @@ const section = computed(() => {
 const currentGroup = computed(() => activeRailGroup(rail.value, view.value, section.value))
 const sidebarGroup = computed(() => currentGroup.value?.pages.length > 1 && !currentGroup.value.ownSidebar ? currentGroup.value : null)
 // Pages that draw their own heading and section sidebar; the shell title stays for phones and screen readers.
-const ownTitle = computed(() => ['Tickets', 'Settings', 'Teams'].includes(view.value) || (view.value === 'WhatsApp' && section.value === 'templates'))
+const ownTitle = computed(() => ['Tickets', 'Flows', 'Settings', 'Teams'].includes(view.value) || (view.value === 'WhatsApp' && ['templates', 'campaigns'].includes(section.value)))
 // Desktop pages that head themselves (the inbox, Tickets, Templates, Settings) get no shell header; phones always keep it.
 const shellHeader = computed(() => isMobile.value || !(view.value === 'Messages' || ownTitle.value))
 const live = computed(() => realtimeStatus.value === 'Live')
-const pageTitle = computed(() => view.value === 'WhatsApp' && section.value === 'templates' ? 'Templates' : current.value?.label)
+const pageTitle = computed(() => view.value === 'WhatsApp' && ['templates', 'campaigns'].includes(section.value) ? { templates: 'Templates', campaigns: 'Bulk campaigns' }[section.value] : current.value?.label)
 function openSection(name) { location.hash = whatsappRoute(name) }
 function openGroup(group) {
   if (group.section) openSection(group.section)
