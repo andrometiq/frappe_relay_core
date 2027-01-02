@@ -11,6 +11,7 @@ from relay_core.flows.campaign_runs import (OPEN, RECIPIENT, RUN, STOP, as_objec
                                             reference, run_name, slug, with_buttons)
 from relay_core.flows.contracts import REFERENCE, definition, references
 from relay_core.flows.waiting import template_key
+from relay_core.message_types import preview
 
 QUESTION_TYPES = {'', None, 'text', 'image', 'photo', 'video', 'audio', 'voice', 'document', 'sticker', 'location', 'contact', 'contacts'}
 CONTROL = {'pause': (('Open', 'Finished'), 'Paused'), 'resume': (('Paused',), 'Open'), 'close': (('Open', 'Paused', 'Finished'), 'Closed')}
@@ -523,6 +524,21 @@ def open_run(message) -> _dict | None:
 
 def claims(message) -> bool:
     return claim(message) is not None
+
+
+def is_answer(contact: str, channel: str, endpoint: str, context: dict, row: dict, event) -> bool:
+    """Whether an incoming message that is not stored yet belongs to a campaign flow, or opts out of an open run.
+    A typed message can wait for its business for long; one from before the campaign answers nothing."""
+    from relay_core import opt_out
+    from relay_core.timeline import provider_time
+    data = row.get('message_data') or {}
+    message = _dict(direction='Incoming', relay_contact=contact, channel=channel, sender_endpoint=endpoint,
+                    message_type=data.get('kind'), message_data=data, content=preview(data), provider_context=context)
+    found = open_run(message) if opt_out.choice(message) else claim(message)
+    if not found or reference(message):
+        return bool(found)
+    started = frappe.db.get_value('Relay Campaign', frappe.db.get_value(RUN, found.run, 'campaign'), 'started_at')
+    return (provider_time({}, row) or frappe.utils.get_datetime(event.creation)) >= started
 
 
 def on_message(doc, method=None) -> None:

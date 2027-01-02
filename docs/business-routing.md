@@ -4,6 +4,8 @@ Relay stores business names as historical Data references. Relay history must no
 
 `business_routing.resolve` selects the business for an incoming message. Authenticated reply context is scoped to the contact, channel, endpoint, and conversation. A single current contact link can resolve the business. Otherwise Core uses a validated sender choice or saved conversation selection. Manager enrollment uses the same resolver. The model cannot choose the company or business record.
 
+An answer to a [message flow campaign](bulk-campaigns.md#message-flow-campaigns) does not wait for a business: when no single link, selection or primary gives one, Core stores the message without a business under the rule `campaign_flow` and its campaign run takes it. A triage ticket that an earlier attempt opened stays open.
+
 Each projected message records its routing rule in provider context. Unresolved Hub events retain routing decisions for each message. A sender choice is validated before single-link fallback. Removing a choice cannot silently route its reply to a different business.
 
 Relay Business Routing stores selection and prompt state. A lock on a Relay endpoint serializes routing. It does not lock the business record. Core checks the selection against current contact links and reads committed routing state after it acquires the lock. A selection can route later messages in the same batch without changing earlier messages on replay.

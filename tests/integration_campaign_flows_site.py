@@ -1,8 +1,10 @@
 """The owner's balance confirmation as a message flow campaign, on a real database with a simulated Hub.
 
 RELAY_FLOW_TEST_SITE=<throwaway site> PYTHONPATH=<worktree>:<worktree>/tests python -B tests/integration_campaign_flows_site.py"""
+import json
 import sys
 import threading
+import time
 from unittest.mock import patch
 
 from redis.exceptions import LockError
@@ -832,13 +834,169 @@ def chat_flows(whatsapp_channel):
     print('PASS chat flows on WhatsApp, Telegram and Email with a reminder and a limit, and an old flow beside them that waits as before')
 
 
+def shared(channel, count=1):
+    """Numbers whose Contact belongs to two business records, without a primary."""
+    people = numbers(count)
+    for number in people:
+        contact, _ = customer('WhatsApp', channel, number)
+        person = frappe.get_doc('Contact', frappe.db.get_value('Relay Contact', contact, 'contact'))
+        person.append('links', {'link_doctype': SHOP, 'link_name': frappe.get_doc({'doctype': SHOP, 'title': 'Second ' + number}).insert().name})
+        person.save()
+    frappe.db.commit()
+    return people
+
+
+def routed(number):
+    """(rule, business) of each stored message of the person, and the questions which business it is about."""
+    rows = frappe.get_all('Relay Message', filters={'sender_endpoint': number, 'direction': 'Incoming'},
+                          fields=['provider_context', 'business_name'], order_by='name asc')
+    asked = frappe.db.count('Relay Message Action', {'operation': 'business_prompt', 'start_contact': frappe.db.get_value(
+        'Relay Contact Endpoint', {'endpoint': number}, 'relay_contact')})
+    return [(json.loads(row.provider_context).get('business_rule'), row.business_name) for row in rows], asked
+
+
+def with_details():
+    """No, then a reason, then a text or a file."""
+    nodes = plain()
+    nodes.insert(3, {'id': 'details', 'kind': 'input', 'text': 'Please send the details.', 'variable': 'details', 'input_type': 'content',
+                     'timeout': {'after': 1, 'unit': 'hours', 'outcome': 'Not confirmed'}})
+    return nodes
+
+
+DOCUMENT = {'type': 'document', 'document': {'id': '77', 'mime_type': 'application/pdf', 'filename': 'bill.pdf'}}
+
+
+def shared_contact(channel):
+    """A Contact of two customers: every answer counts, no customer is guessed, and nobody is asked which one it is."""
+    from relay_core.automation import projection
+    yes, text, file, reminded, early, stops = people = shared(channel, 6)
+    normal, = numbers(1)
+    customer('WhatsApp', channel, normal)
+    title = campaign(channel, flow(channel, with_details()), [*people, normal])
+    delivered()
+    tap(yes, 'Yes')
+    assert outcome(title, yes) == ('Completed', 'Confirmed') and HUB.texts(yes) == ['Thank you for confirming your balance.'], outcome(title, yes)
+    tap(yes, 'No')  # After the end: recorded as late.
+    assert run_of(title, yes).late_answer == 'No' and len(HUB.texts(yes)) == 1
+    for number in (text, file):
+        tap(number, 'No')
+        choose(number, 'Amount is wrong')
+        assert outcome(title, number) == ('Waiting', '') and HUB.texts(number)[-1].startswith('Please send the details.'), HUB.texts(number)
+    write(text, 'Bill 12 is missing')
+    webhook(file, DOCUMENT)
+    for number in (text, file):
+        assert outcome(title, number) == ('Completed', 'Not confirmed') and len(HUB.texts(number)) == 3, (outcome(title, number), HUB.texts(number))
+    found = {row['destination']: row['answers'] for row in reports.report(title)['items']}
+    assert found[text]['reason']['text'] == 'Amount is wrong' and found[text]['details']['text'] == 'Bill 12 is missing', found[text]
+    pass_time(31)
+    assert HUB.templates(reminded)[-1] == HUB.templates(early)[-1] == 'text_reminder'
+    tap(early, 'Yes')  # Hub has not reported the reminder yet: the recovery job takes the answer, as for every linked contact.
+    assert outcome(title, early) == ('Waiting', '')
+    delivered()
+    tap(reminded, 'Yes')  # On the reminder's own button.
+    projection.recover()
+    settle()
+    for number in (reminded, early):
+        assert outcome(title, number) == ('Completed', 'Confirmed') and len(HUB.texts(number)) == 1, (outcome(title, number), HUB.texts(number))
+    write(stops, 'STOP')
+    assert outcome(title, stops) == ('Completed', 'Opted out') and not HUB.texts(stops)
+    for number in people:
+        rows, asked = routed(number)
+        assert rows and {row[0] for row in rows} <= {'campaign_flow'} and not any(row[1] for row in rows) and not asked, (rows, asked)
+        name = frappe.db.get_value('Relay Message', {'sender_endpoint': number, 'direction': 'Incoming'}, 'name')
+        assert frappe.get_doc('Relay Message', name).has_permission('read', user='flow-runner@example.invalid')
+    tap(normal, 'Yes')
+    rows, asked = routed(normal)
+    assert outcome(title, normal) == ('Completed', 'Confirmed') and rows[0][0] == 'single_link' and rows[0][1] and not asked, rows
+    print('PASS a contact of two customers: Yes, No with reason and details or file, a reminder button, STOP, a late answer; one customer as before')
+
+
+def shared_campaigns(channel):
+    """Two customers of one number, one campaign each: the tapped message says which one is answered."""
+    number, = shared(channel)
+    first = campaign(channel, flow(channel, plain()), [number])
+    statement = [row['id'] for row in HUB.sent.values() if row['to'] == number][-1]
+    second = campaign(channel, flow(channel, plain()), [number])
+    delivered()
+    tap(number, 'No', quoted=statement)
+    assert outcome(first, number) == outcome(second, number) == ('Waiting', '') and run_of(first, number).step == 2 and not run_of(second, number).step
+    tap(number, 'Yes')
+    assert outcome(second, number) == ('Completed', 'Confirmed') and outcome(first, number) == ('Waiting', '')
+    choose(number, 'Bill not received')
+    assert outcome(first, number) == ('Completed', 'Not confirmed') and outcome(second, number) == ('Completed', 'Confirmed')
+    assert {row[0] for row in routed(number)[0]} == {'campaign_flow'}
+    print('PASS two campaigns for two customers to one number, with different answers')
+
+
+def waiting_answers(channel):
+    """Answers that the older version left Uncategorized are counted once by the recovery job."""
+    from relay_core import business_routing
+    from relay_core.automation import projection
+    yes, twice, no, late_yes, late_no = people = shared(channel, 5)
+    title = campaign(channel, flow(channel, plain()), people)
+    delivered()
+
+    def button(number, label, **more):
+        quoted = [row['id'] for row in HUB.sent.values() if row['to'] == number][-1]
+        return webhook(number, {'type': 'button', 'button': {'payload': label, 'text': label}, 'context': {'id': quoted}, **more})
+    old = str(int(time.time()) - 25 * 3600)
+    with patch.object(business_routing, 'is_answer', return_value=False):  # As before the fix.
+        waiting = [button(yes, 'Yes'), button(twice, 'Yes'), button(twice, 'Yes'), button(no, 'No'),
+                   button(late_yes, 'Yes', timestamp=old), button(late_no, 'No', timestamp=old)]
+    events = frappe.get_all('Relay Hub Event', filters={'account': ACCOUNT, 'projection_status': 'Uncategorized'}, fields=['name', 'routing_decisions'])
+    events = [row.name for row in events if set(json.loads(row.routing_decisions or '{}')) & set(waiting)]
+    assert len(events) == 6 and not any(HUB.texts(number) for number in people)
+    assert all(outcome(title, number) == ('Waiting', '') and routed(number)[0] == [] for number in people)
+    for _ in range(2):
+        projection.recover()
+        settle()
+        assert {frappe.db.get_value('Relay Hub Event', name, 'projection_status') for name in events} == {'Projected'}
+        for number in (yes, twice):
+            assert outcome(title, number) == ('Completed', 'Confirmed') and HUB.texts(number) == ['Thank you for confirming your balance.'], HUB.texts(number)
+        assert outcome(title, no) == ('Waiting', '') and run_of(title, no).step == 2 and len(HUB.texts(no)) == 1, HUB.texts(no)
+        assert outcome(title, late_yes) == ('Completed', 'Confirmed') and run_of(title, late_no).step == 2, 'An old answer counts'
+        assert not HUB.texts(late_yes) and not HUB.texts(late_no), 'WhatsApp takes no text after 24 hours'
+    pass_time(31)
+    pass_time(61)
+    assert outcome(title, late_no) == ('Completed', 'Reminder not sent') and not HUB.texts(late_no), outcome(title, late_no)
+    print('PASS waiting answers count once after the update; after 24 hours they count without a reply')
+
+
+def shared_other(channel):
+    """A message of a shared contact that no campaign waits for still asks which business it is about."""
+    from relay_core.automation import projection
+    never, ended, before = shared(channel, 3)
+    old = webhook(before, {'type': 'text', 'text': {'body': 'Where is my order?'}, 'timestamp': str(int(time.time()) - 3600)})
+    title = campaign(channel, flow(channel, with_details()), [ended, before])
+    delivered()
+    tap(ended, 'Yes')
+    tap(before, 'No')
+    choose(before, 'Amount is wrong')
+    projection.recover()
+    settle()
+    assert run_of(title, before).step == 3 and len(HUB.texts(before)) == 2, 'A text from before the campaign is no answer'
+    assert not frappe.db.exists('Relay Message', {'provider_id': old})
+    sent, stored = len(HUB.direct), len(routed(ended)[0])
+    for number in (never, ended):
+        identifier = write(number, 'When does my order come?')
+        projection.recover()
+        settle()
+        rows, asked = routed(number)
+        decisions = frappe.get_last_doc('Relay Hub Event', filters={'account': ACCOUNT, 'payload': ['like', f'%{identifier}%']})
+        assert decisions.projection_status == 'Uncategorized' and json.loads(decisions.routing_decisions) == {identifier: 'triage_prompt_pending'}
+        assert asked == 1 and len(rows) == (stored if number == ended else 0), (rows, asked)
+    assert len(HUB.direct) == sent and outcome(title, ended) == ('Completed', 'Confirmed')
+    print('PASS other messages of a shared contact wait for the business as before')
+
+
 if __name__ == '__main__':
     with patches():
         try:
             number = fixtures()
             for check in (whole_example, own_document, repeated_and_crossing, choice_to_opt_out, limits, pause_and_close, failures,
                           changed_flow, by_mcp, chat_history, own_account, clocks, one_bad_batch, real_silence, channel_off, quiet_and_pause,
-                          person_needed, staff_writes, poll_rush, sheet_names, chat_flows, races):
+                          person_needed, staff_writes, poll_rush, sheet_names, chat_flows, shared_contact, shared_campaigns,
+                          waiting_answers, shared_other, races):
                 if len(sys.argv) < 2 or check.__name__ in sys.argv[1:]:
                     check(number)
             print('ALL PASS')

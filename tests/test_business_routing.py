@@ -29,6 +29,7 @@ class RoutingFixtures:
             self.enterContext(patch.object(module, 'candidates', side_effect=lambda contact: list(self.links)))
         for module in (routing, prompts):
             self.enterContext(patch.object(module, 'internal_save', side_effect=self.save))
+        self.is_answer = self.enterContext(patch.object(routing, 'is_answer', return_value=False))
         self.enterContext(patch.object(prompts, 'require_access'))
         self.enterContext(patch.object(prompts, 'connection_value', return_value='account'))
 
@@ -102,6 +103,30 @@ class RoutingTests(RoutingFixtures, unittest.TestCase):
                 self.links = links
                 self.assertEqual(self.resolve(context={'reply_to_message_id': 'outgoing'}), expected)
         self.db.sql.assert_not_called()
+
+    def test_campaign_answer_of_a_shared_contact_goes_to_its_run_without_a_business(self):
+        self.assertEqual(self.resolve('before'), (None, 'triage_prompt_pending'))
+        self.is_answer.return_value = True
+        self.assertEqual(self.resolve('before'), (None, 'campaign_flow'), 'A message that waits for the prompt is taken')
+        self.states.clear()
+        self.assertEqual(self.resolve('first'), (None, 'campaign_flow'))
+        self.assertEqual(len(self.actions), 1, 'It asks for no business')
+        self.assertFalse(self.state().get('business_name'))
+        self.is_answer.return_value = False
+        self.assertEqual(self.resolve('other'), (None, 'triage_prompt_pending'), 'Other messages still ask')
+
+    def test_a_known_business_wins_over_the_campaign(self):
+        self.is_answer.return_value = True
+        self.marked = self.links[1]
+        self.assertEqual(self.resolve('primary'), (self.links[1], 'primary_link'))
+        self.assertEqual(self.resolve('manager', override=self.links[0]), (self.links[0], 'manager'))
+        self.links = self.links[:1]
+        self.states.clear()
+        self.assertEqual(self.resolve('single'), (self.links[0], 'single_link'))
+        self.links = []
+        self.marked = None
+        self.assertEqual(self.resolve('none'), (None, 'triage_no_business'))
+        self.is_answer.assert_not_called()
 
     def test_unknown_reply_reference_still_waits_for_triage(self):
         self.links = self.links[:1]
@@ -339,6 +364,38 @@ class RoutingBoundaryTests(unittest.TestCase):
         self.assertEqual(json.loads(created[1].provider_context)['business_rule'], 'conversation')
         self.assertTrue(any(call.args[2:] == ('routing_decisions', '{"following": "conversation", "incoming": "sender_choice"}')
                             for call in db.set_value.call_args_list))
+
+    def test_a_waiting_campaign_answer_is_stored_without_a_business_or_its_triage_ticket(self):
+        from relay_core import whatsapp_templates
+        from relay_core.automation import projection
+        payload = {'entry': [{'changes': [{'value': {'messages': [{'id': 'tap', 'from': '15550000001', 'type': 'button',
+            'button': {'payload': 'Yes', 'text': 'Yes'}, 'context': {'id': 'wamid.campaign'}}]}}]}]}
+        event = _dict(name='event', account='account', projection_status='Uncategorized', payload=json.dumps(payload),
+                      routing_decisions='{"tap": "triage_prompt_pending"}')
+        created = []
+
+        def get_doc(dt, name=None):
+            if isinstance(dt, str):
+                return event
+            created.append(_dict(dt, insert=Mock()))
+            return created[-1]
+        db = Mock()
+        db.exists.return_value = False
+        db.get_value.side_effect = lambda dt, *args, **kwargs: 'triage-ticket' if dt == 'Relay Ticket' else 'contact'
+        fake = SimpleNamespace(db=db, get_doc=get_doc, get_all=Mock(return_value=['channel']))
+        with patch.object(projection, 'frappe', fake), patch('relay_core.hub_channels.frappe', fake), \
+                patch.object(projection, 'apply_updates', return_value='Ignored'), patch('relay_core.bulk_updates.link_reply'), \
+                patch('relay_core.ai_features.is_enabled', return_value=True), patch('relay_core.polls.record_vote'), \
+                patch('relay_core.tickets.source_episode', return_value=('provider-key', 'source-action')), \
+                patch('relay_core.tickets.ensure_episode') as episode, patch.object(whatsapp_templates, 'project', return_value=False), \
+                patch.object(routing, 'resolve', return_value=(None, 'campaign_flow')), \
+                patch('relay_core.call_records.ingest', return_value=False), patch('relay_core.realtime.changed'):
+            projection.project('event')
+        message, = created
+        message.insert.assert_called_once()
+        episode.assert_not_called()
+        self.assertEqual((message.business_doctype, message.business_name, message.ticket), (None, None, None))
+        self.assertIn(('Relay Hub Event', 'event', 'projection_status', 'Projected'), [call.args for call in db.set_value.call_args_list])
 
     def test_prompt_receipt_is_journaled_without_guessing_a_message_business(self):
         from relay_core import messaging
