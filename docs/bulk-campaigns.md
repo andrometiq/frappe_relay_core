@@ -21,13 +21,13 @@ Campaigns that were set up before this model, with one file for every row or wit
 
 ## 2. Validate
 
-Select **Validate** after choosing the value mapping. This queues the existing import job; it sends no messages and uploads nothing to Hub. Every row is checked for a valid mobile number, duplicates, required values, the header file it names (in the ZIP, type, content and size) or its header link, opted-out or revoked endpoints, and (for text/media messages) an open 24-hour reply window. The enabled sending channel is checked before validation and again before sending. Invalid ZIP header files, and ZIP files that no row names, appear as file issues.
+The sheet is checked as soon as its columns explain themselves; otherwise choose the columns and select **Check the customers**. This queues the existing import job; it sends no messages and uploads nothing to Hub. Every row is checked for a valid mobile number, duplicates, required values, the header file it names (in the ZIP, type, content and size) or its header link, opted-out or revoked endpoints, and (for text/media messages) an open 24-hour reply window. The enabled sending channel is checked before validation and again before sending. Invalid ZIP header files, and ZIP files that no row names, appear as file issues.
 
-The result shows **N ready / N with errors**, the first 50 error rows and a downloadable Excel report containing all skipped/failed rows, their original row numbers, mobile numbers and friendly reasons. Unknown exceptions/provider responses are not displayed. Rows with errors are stored as Skipped; valid rows are Pending. Sending requires at least one valid row. A replacement upload invalidates earlier validation. Revalidating replaces unsent imported rows through the existing import flow.
+The result shows how many customers are ready and how many rows are left out. **See it** opens the first 50 of those rows and a downloadable Excel report containing all skipped/failed rows, their original row numbers, mobile numbers and friendly reasons. Unknown exceptions/provider responses are not displayed. Rows with errors are stored as Skipped; valid rows are Pending. Sending requires at least one valid row. A replacement upload invalidates earlier validation. Revalidating replaces unsent imported rows through the existing import flow.
 
 ## 3. Send
 
-Select **Start sending** or schedule a start. Only validated Pending rows are admitted to Hub. Opt-outs, revoked endpoints, media availability and reply-window eligibility are checked again when sending. Skipped rows never enter the Hub batch. Progress uses the existing `relay_campaign_progress` Socket.IO event and a coalesced event-triggered read, with no polling.
+Select **Send to N customers** and confirm the number, or select **Send later**. Only validated Pending rows are admitted to Hub. Opt-outs, revoked endpoints, media availability and reply-window eligibility are checked again when sending. Skipped rows never enter the Hub batch. Progress uses the existing `relay_campaign_progress` Socket.IO event and a coalesced event-triggered read, with no polling.
 
 Sending keeps the existing 45-second slices on the `long` queue. Each send job receives `max(600, 5 × current Pending/Queued messages)` seconds; imports keep their 1800-second timeout. Media preparation checks the deadline between files, and cancellation also checks it between chunks. A slice may finish its current bounded Hub operation and bulk admission after its deadline; Hub requests have 30-second network timeouts. The minimum 600 seconds gives room for those calls, lock acquisition and persistence. Remaining work moves to the next deduplicated slice; it does not require one worker to run the whole campaign. Hub backpressure, retry keys and scheduler recovery are unchanged.
 
@@ -35,9 +35,9 @@ Recipient records retain validation outcome/reason/time/user in their existing `
 
 ## Poll campaigns
 
-A poll campaign sends an approved template that has at least one quick reply button, for example a utility template with the button `Vote Now`. Choose **Poll** as the message type when you create the campaign. The template list then shows only templates with a quick reply button. `relay_core/campaign_polls.py` owns the poll logic.
+A poll campaign sends an approved template that has at least one quick reply button, for example a utility template with the button `Vote Now`. Choose **A poll** under **What we send** when you create the campaign. The template list then shows only templates with a quick reply button. `relay_core/campaign_polls.py` owns the poll logic.
 
-Before sending, set up the poll in the **Poll** section of the Draft campaign. The campaign cannot start until you save the poll.
+Before sending, set up the poll in part 2, **After the answer**, of the Draft campaign. The campaign cannot start until you save the poll.
 
 | Setting | Rule |
 | --- | --- |
@@ -78,17 +78,17 @@ Each recipient row keeps its poll state in `arguments.poll`: the state (`Asked`,
 
 ## Message flow campaigns
 
-A message flow campaign sends an approved template with quick reply buttons. A tap on a button leads into a published [flow](whatsapp-flows.md#start-a-flow-from-a-campaign). Choose **Message flow** as the message type. `relay_core/campaign_flows.py` owns the set-up and the claims, `relay_core/flows/campaign_runs.py` the runs, `relay_core/campaign_flow_report.py` the report.
+A message flow campaign sends an approved template with quick reply buttons. A tap on a button leads into a published [flow](whatsapp-flows.md#start-a-flow-from-a-campaign). Part 2 of the campaign, **After the answer**, shows what follows each button, no answer and other text, and changes it there. `relay_core/campaign_flows.py` owns the set-up and the claims, `relay_core/flows/campaign_runs.py` the runs, `relay_core/campaign_flow_report.py` the report.
 
 The flow must belong to the template of the campaign: a flow of another template is refused when you choose it and again before sending. `campaign_flows.for_template` lists the flows of a template, the usual one first. A new campaign takes the usual flow with `usual=1`.
 
-Before sending, choose the flow in the section **Message flow** of the Draft campaign, and for each button the step it leads to, or **Opt the number out**. Relay then checks the flow with this template and sheet: the steps, the values, the reply window, and that each template of the flow is approved and has only buttons the campaign knows. The campaign keeps the version of the flow that is published at this moment. Save the flow again to take a newer version.
+Before sending, say for each button what happens, or **No more campaigns to this number**. A change is saved in the flow of this message, so the next campaign with the message starts with it. **Details** chooses another flow or only sending. Relay then checks the flow with this template and sheet: the steps, the values, the reply window, and that each template of the flow is approved and has only buttons the campaign knows. The campaign keeps the version of the flow that is published at this moment. Save the flow again to take a newer version.
 
 - A run opens for each person when the provider reports the template as sent. The first waiting time starts then, and once more when the message is delivered.
 - Reminder templates take their values and header file from the person's own row, unless the flow gives its own.
 - Only the campaign answers a person with an open run: no other flow, AI or automation. STOP words and the opt-out button always win and end the run as **Opted out**.
 - A tap counts for the campaign whose message it quotes. A typed answer counts for the newest open campaign of the number. A run that staff took over does not catch typed answers.
-- **Pause reminders** stops reminders and time limits; answers still count. **End the flow** ends every open run as **Stopped** and cannot be undone. Cancelling the campaign ends its flow too. Disabling the flow stops the open runs of all its campaigns.
+- **Pause the reminders** stops reminders and time limits; answers still count. **End the flow** ends every open run as **Stopped** and cannot be undone. Cancelling the campaign ends its flow too. Disabling the flow stops the open runs of all its campaigns.
 - Resuming the campaign also resumes its flow, unless somebody paused the flow itself.
 - While the channel is off, the runs wait, for 3 days at most. When it is on again, they wait 10 more minutes, so that answers held by Hub come first.
 - When Hub cannot be reached, every reminder is tried again with the same key. A reminder that fails for another reason is tried 8 times in about 2 hours, without holding the others; then its run ends as **Stopped** with the reason.
@@ -98,7 +98,7 @@ Before sending, choose the flow in the section **Message flow** of the Draft cam
 
 `relay_core/campaign_again.py` sends the message again to one person, or to everybody whose message failed. A person who got the message or answered never gets it again. A message that was sent but not delivered can still arrive, so it goes again to one person at a time and only with `sure=1`.
 
-The section **Answers** shows the count for each result and answer and the list of people, with filters and an Excel file. `Waiting`, `Not delivered`, `Reminder not sent`, `Stopped`, `Opted out` and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. The page updates with the existing campaign progress event, without polling.
+The page of a sent campaign shows first who needs somebody, then the count for each result and the list of people, with filters and an Excel file. `Waiting`, `Not delivered`, `Reminder not sent`, `Stopped`, `Opted out` and `Not sent` (the row was skipped) are set by Relay; all other results are the words of the flow, in the colours its author chose. **Answered late** counts the people who answered after the end, differently from their result; it is also a filter and a column of the Excel file. Each person has a link to the chat and to the file that was sent. The page updates with the existing campaign progress event, without polling.
 
 Silence counts only when the question reached the person:
 
@@ -114,7 +114,7 @@ The report names a person as in the contacts. A number without a name there gets
 
 A number without a chat gets one with its first answer or its first reminder. Relay then adds the campaign message with its file to that chat, at the time it was sent. Nothing is sent again, and a person who gets no reminder and never answers gets no chat. A campaign from a sheet creates the contacts at the upload, as before. A contact made in either way gets the name from the sheet; a contact that exists keeps its name.
 
-A campaign is `Completed` when every message went out. While its flow is Open or Paused the app shows it as `Waiting for answers`.
+A campaign is `Completed` when every message went out. While its flow is Open or Paused the page says how many can still answer.
 
 `reply_window_hours` only counts replies. With a flow it grows to the longest time the flow can wait.
 
@@ -122,10 +122,10 @@ Measured on a laptop with a simulated Hub and 3,000 people: runs opened in 2.6 s
 
 ## Local verification
 
-`tests/test_flow_waiting.py` and `tests/test_campaign_flows.py` cover the rules of message flow campaigns. `tests/integration_campaign_flows_site.py` runs them on a throwaway site with a simulated Hub (set `RELAY_FLOW_TEST_SITE`). `frontend/tests/browser/messageFlows.mjs` checks the screens at desktop and phone width.
+`tests/test_flow_waiting.py` and `tests/test_campaign_flows.py` cover the rules of message flow campaigns. `tests/integration_campaign_flows_site.py` runs them on a throwaway site with a simulated Hub (set `RELAY_FLOW_TEST_SITE`).
 
 `tests/test_campaign_polls.py` covers the poll set-up, button and choice claims, the confirm and change steps, opt-out, counts and the admission order. `tests/test_campaign_zip_validation.py` covers archive limits and unsafe paths, validation evidence, blocked sending, timeout calculation, permissions and Excel safety. Existing campaign tests exercise missing/wrong media, duplicates, opt-outs, send batching, retries and delivery outcomes.
 
 `FRAPPE_STREAM_LOGGING=1 ../../env/bin/python -B tests/integration_campaign_sheet_site.py` runs against the local `relay-flows-test.localhost` fixture site. It uses representative rows, private file adapters rooted in this repository, a mocked Hub, and disabled external sending; no migration or web server is started. Clearly named local test campaigns/contacts remain for inspection. It exercises ZIP → validation → error download → send → sent/failed delivery projection and phase history, plus concurrent contact enrollment.
 
-After the normal frontend build, `node frontend/tests/browser/campaignValidation.mjs` checks the built UI at desktop/phone sizes in light/dark themes using intercepted HTTP. It verifies validation gating, replacement uploads, error-report download and Socket.IO sent/failed/pending updates without polling without starting a server or sending messages. The script uses the repository-local Playwright harness under `.runtime/browser` and system Chrome; it complements the real local database/API/job integration test.
+`frontend/tests/browser/campaignScreens.mjs <build folder> <playwright module>` clicks through the built campaign and flow screens at four widths, light and dark, against made-up customers (`campaignFixture.mjs`). It starts no server and sends nothing.

@@ -85,7 +85,7 @@ The example is not installed or enabled by itself. It names the template `balanc
 
 ## Versions
 
-**Save draft** validates and keeps the steps. **Publish** freezes them as a Relay Flow Version. A run keeps the version it started on; publishing a later version does not cancel it. Disabling the flow still stops active runs. The editor compares channel, execution user, business type and trigger settings as well as nodes when showing unpublished changes. Trigger routing remains on the saved flow record; execution settings and nodes use the published version. **Enable** needs a published version and registered business actions.
+**Save** checks the steps, freezes them as a Relay Flow Version and turns the flow on. **Save without using it yet** in **Details** only keeps them; **Turn off** is there too. A run keeps the version it started on; publishing a later version does not cancel it. Disabling the flow still stops active runs. The editor compares channel, execution user, business type and trigger settings as well as nodes when showing unpublished changes. Trigger routing remains on the saved flow record; execution settings and nodes use the published version. Turning a flow on needs registered business actions.
 
 Publication validates channel compatibility: template-button triggers require WhatsApp, Email content questions must accept text, selected AI skills must match the channel/business type, and action registrations may restrict `channels` (WhatsApp, Telegram, Email).
 
