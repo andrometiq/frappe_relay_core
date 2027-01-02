@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { campaignError } from '../services/campaignErrors.js'
 import { applyProgress, mergeCampaign } from '../services/campaignProgress.js'
+import { keepZone } from '../services/campaignPage.js'
 import { coreApi } from '../services/coreApi.js'
 import { onRealtime, subscribeRoom } from '../services/realtime'
 import { realtimeRefreshQueue } from '../services/realtimeRefreshQueue.js'
@@ -27,6 +28,7 @@ export function useCampaign() {
   })
   async function load(name, status) {
     const before = changes, fresh = await coreApi('bulk_campaigns.read', { name, status: status || undefined })
+    keepZone(fresh.time_zone)
     if (before !== changes) { reread.schedule('change'); return }
     campaign.value = campaign.value?.name === name ? mergeCampaign(campaign.value, fresh) : fresh
   }

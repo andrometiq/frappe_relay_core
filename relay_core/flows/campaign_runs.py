@@ -1,5 +1,4 @@
 """Runs of a flow that starts from a campaign: one per recipient row, from the sent template to an outcome."""
-import datetime
 import json
 import re
 
@@ -24,8 +23,6 @@ ENDED = 'The flow was ended for everyone'  # Why a run stopped that somebody clo
 CHOICE = re.compile(r'cflow:([\w-]+):(\d+):(\d+):(\d+)')
 REMINDER = re.compile(r'(.+)-w(\d+)-\d+-\d+')
 CHUNK = 500
-# How long ago a row changed. Its time is the database's clock, which can be in another time zone than the site's.
-AGE = 'TIMESTAMPDIFF(MICROSECOND, r.modified, NOW(6)) AS age'
 
 
 class ChannelOff(ValueError):
@@ -71,11 +68,6 @@ def campaign_row(name: str):
                                                         'arguments', 'execution_user'], as_dict=True)
 
 
-def changed_at(row) -> datetime.datetime:
-    """When a row read with AGE changed, on the site's clock."""
-    return frappe.utils.now_datetime() - datetime.timedelta(microseconds=max(0, int(row.age or 0)))
-
-
 def open_runs(campaign, rows) -> None:
     """Insert the run of each recipient row. The name comes from the row, so a second insert changes nothing."""
     from relay_core.automation.contracts import canonical
@@ -91,7 +83,7 @@ def open_runs(campaign, rows) -> None:
     now, user, values = frappe.utils.now_datetime(), frappe.session.user, []
     start = version.nodes[0]
     for row in rows:
-        since, contact = changed_at(row), endpoints.get(row.destination)
+        since, contact = row.modified, endpoints.get(row.destination)
         state = {'row': row_values(fields, json.loads(row.arguments or '{}')), '_visits': {start['id']: 1}}
         values.append((run_name(row.name), now, now, user, user, 0, version.flow, version.name, digest('campaign', row.name),
                        campaign.name, row.name, row.destination, contact, generations.get(contact) or 0, 'Waiting', 0,
@@ -128,7 +120,7 @@ def sync(name: str) -> None:
 
 def open_missing(campaign) -> None:
     while True:
-        rows = frappe.db.sql(f'''SELECT r.name, r.destination, r.arguments, r.status, {AGE} FROM `tab{RECIPIENT}` r
+        rows = frappe.db.sql(f'''SELECT r.name, r.destination, r.arguments, r.status, r.modified FROM `tab{RECIPIENT}` r
             LEFT JOIN `tab{RUN}` f ON f.name=CONCAT(%s, r.name) WHERE r.campaign=%s AND r.status IN %s AND f.name IS NULL
             ORDER BY r.sheet_row LIMIT {CHUNK}''', (PREFIX, campaign.name, REACHED), as_dict=True)
         open_runs(campaign, rows)
@@ -138,7 +130,7 @@ def open_missing(campaign) -> None:
 
 
 def waiting_rows(campaign, where: str, values: tuple):
-    return frappe.db.sql(f'''SELECT f.name, f.values, {AGE}, r.status FROM `tab{RUN}` f JOIN `tab{RECIPIENT}` r
+    return frappe.db.sql(f'''SELECT f.name, f.values, r.modified, r.status FROM `tab{RUN}` f JOIN `tab{RECIPIENT}` r
         ON r.name=f.campaign_recipient WHERE f.campaign=%s AND {where} LIMIT {CHUNK}''', (campaign.name, *values), as_dict=True)
 
 
@@ -150,10 +142,9 @@ def restart_delivered(campaign) -> None:
         return
     version = version_of(campaign)
     for row in rows:
-        since = changed_at(row)
         frappe.db.sql(f'''UPDATE `tab{RUN}` SET clock='Delivered', waiting_since=%s, due_at=%s
             WHERE name=%s AND status='Waiting' AND step=0 AND reminders=0''',
-            (since, waiting.next_due(version.nodes[0], version.settings, since, 0), row.name))
+            (row.modified, waiting.next_due(version.nodes[0], version.settings, row.modified, 0), row.name))
     frappe.db.commit()
 
 
@@ -165,7 +156,7 @@ def restart_retried(campaign) -> None:
     version = version_of(campaign)
     start = version.nodes[0]
     for row in rows:
-        since, values = changed_at(row), json.loads(row['values'] or '{}')
+        since, values = row.modified, json.loads(row['values'] or '{}')
         visits = values.setdefault('_visits', {})
         visits[start['id']] = visits.get(start['id'], 0) + 1
         frappe.db.set_value(RUN, row.name, {'status': 'Waiting', 'outcome': '', 'ended_at': None, 'step': 0, 'reminders': 0, 'tries': 0, 'reason': '',

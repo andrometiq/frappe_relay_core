@@ -802,8 +802,8 @@ def retry_failed(name):
             return read(name)
         attempt = next_attempt(doc)
         frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Pending', reason='', error_code=0, delivery_id='',
-            provider_id=NULL, attempted=0, request_key=CONCAT(recipient_key, %s), modified=NOW(6)
-            WHERE campaign=%s AND status='Failed' ''', (f'-retry{attempt}', name))
+            provider_id=NULL, attempted=0, request_key=CONCAT(recipient_key, %s), modified=%s
+            WHERE campaign=%s AND status='Failed' ''', (f'-retry{attempt}', frappe.utils.now_datetime(), name))
         from relay_core.bulk_updates import open_reply_window
         open_reply_window(doc.reply_window_hours)
         doc.update(media)
@@ -1066,8 +1066,8 @@ def without_opted_out(doc, rows):
     for numbers, reason in ((opted_out, OPTED_OUT), (blocked - opted_out, 'Endpoint verification revoked')):
         skipped = tuple(row.name for row in rows if row.destination in numbers)
         if skipped:
-            frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Skipped', reason=%s, modified=NOW(6)
-                WHERE name IN %s AND status='Pending' ''', (reason, skipped))
+            frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Skipped', reason=%s, modified=%s
+                WHERE name IN %s AND status='Pending' ''', (reason, frappe.utils.now_datetime(), skipped))
     if opted_out or blocked:
         frappe.db.commit()
         from relay_core.bulk_updates import changed
@@ -1080,8 +1080,8 @@ def within_window(doc, rows):
     reachable = service_window.open_numbers(doc.channel, [row.destination for row in rows])
     closed = tuple(row.name for row in rows if row.destination not in reachable)
     if closed:
-        frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Failed', reason=%s, modified=NOW(6)
-            WHERE name IN %s AND status='Pending' ''', (OUTSIDE_WINDOW, closed))
+        frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Failed', reason=%s, modified=%s
+            WHERE name IN %s AND status='Pending' ''', (OUTSIDE_WINDOW, frappe.utils.now_datetime(), closed))
         frappe.db.commit()
         from relay_core.bulk_updates import changed
         changed(doc.name)
@@ -1107,8 +1107,8 @@ def admit(rows, deliveries):
         if status in ('Queued', 'Uncertain'):
             held.add(row.request_key)
         frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status=%s, delivery_id=%s, reason=%s, attempted=1,
-            modified=NOW(6) WHERE name=%s AND status='Pending' ''',
-            (status, str((delivery or {}).get('id') or ''), reason, row.name))
+            modified=%s WHERE name=%s AND status='Pending' ''',
+            (status, str((delivery or {}).get('id') or ''), reason, frappe.utils.now_datetime(), row.name))
     return held
 
 
@@ -1116,7 +1116,7 @@ def cancel_remaining(doc, deadline):
     """Cancel every row Hub still holds, paging past rows Hub already sends. True when time ran out.
     A Hub refusal keeps the campaign Cancelling with the reason; the refused row is tried again."""
     if not in_chunks(doc.name, 'Pending', lambda names: frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Cancelled',
-        modified=NOW(6) WHERE name IN %s AND status='Pending' ''', (names,)), deadline=deadline):
+        modified=%s WHERE name IN %s AND status='Pending' ''', (frappe.utils.now_datetime(), names)), deadline=deadline):
         return True
     hub = whatsapp.client()
     has_attachments = bool(json.loads(doc.column_map or '{}').get('header_attachment'))

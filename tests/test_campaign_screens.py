@@ -1,5 +1,6 @@
 """The campaign screens without a site: what belongs together, what needs a person, who may get a message again, and what was checked."""
 import copy
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -165,6 +166,16 @@ class AgainTests(unittest.TestCase):
         self.assertEqual({status: campaign_again.state(status)[0] for status in ('Failed', 'Sent', 'Uncertain', 'Delivered', 'Read', 'Pending', 'Queued', 'Skipped')},
                          {'Failed': 'yes', 'Sent': 'ask', 'Uncertain': 'ask', 'Delivered': 'no', 'Read': 'no', 'Pending': 'no', 'Queued': 'no', 'Skipped': 'no'})
         self.assertEqual([campaign_again.state('Failed', answered=True)[0], campaign_again.state('Failed', closed=True)[0]], ['no', 'no'])
+
+
+class ClockTests(unittest.TestCase):
+    def test_no_stored_time_comes_from_the_clock_of_the_database(self):
+        """The database of a server can be in another time zone than its site."""
+        folder = Path(campaign_again.__file__).parent
+        files = [*folder.glob('campaign*.py'), *folder.glob('bulk*.py'), *(folder / 'flows').glob('*.py')]
+        self.assertGreater(len(files), 30)
+        found = [file.name for file in files if re.search(r'\b(NOW|SYSDATE|CURDATE|CURTIME)\(|CURRENT_TIMESTAMP', file.read_text())]
+        self.assertEqual(found, [])
 
 
 class ListTests(unittest.TestCase):

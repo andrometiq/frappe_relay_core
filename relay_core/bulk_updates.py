@@ -63,8 +63,8 @@ def apply_rows(rows):
         table, values = derived(('request_key', 'message_id', 'delivery_id', 'code', 'reason'), groups[status])
         frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` r JOIN ({table}) u ON r.request_key=u.request_key
             SET r.status=%s, r.provider_id=IF(u.message_id='', r.provider_id, u.message_id),
-            r.delivery_id=u.delivery_id{failure}, r.modified=NOW(6) WHERE r.status IN %s''',
-            (*values, status, lower(status)))
+            r.delivery_id=u.delivery_id{failure}, r.modified=%s WHERE r.status IN %s''',
+            (*values, status, frappe.utils.now_datetime(), lower(status)))
     names = frappe.get_all(RECIPIENT, filters={'request_key': ['in', [row['key'] for row in rows]]},
                            pluck='campaign', distinct=True, limit_page_length=0)
     from relay_core.bulk_timeline import apply
@@ -77,7 +77,8 @@ def reconcile_stale(doc):
     """Read by request key the rows Hub has held for STALE_HOURS and apply what Hub reports. A lookup never
     sends again. A row without a final outcome becomes Uncertain, so the campaign can complete."""
     rows = frappe.db.sql(f'''SELECT request_key, delivery_id FROM `tab{RECIPIENT}` WHERE campaign=%s AND status='Queued'
-        AND modified < NOW() - INTERVAL {STALE_HOURS} HOUR ORDER BY modified LIMIT {STALE_BATCH}''', doc.name, as_dict=True)
+        AND modified < %s ORDER BY modified LIMIT {STALE_BATCH}''', (doc.name, frappe.utils.add_to_date(None, hours=-STALE_HOURS, as_datetime=True)),
+        as_dict=True)
     if not rows:
         return
     from relay_core import whatsapp

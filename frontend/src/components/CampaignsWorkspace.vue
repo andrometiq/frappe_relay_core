@@ -8,7 +8,7 @@ import { useDebouncedSearch } from '../composables/useDebouncedSearch'
 import { useLoadMore } from '../composables/useLoadMore'
 import { useRealtimeRefresh } from '../composables/useRealtimeRefresh'
 import { campaignError } from '../services/campaignErrors.js'
-import { listDetail, listNow, listTime } from '../services/campaignPage.js'
+import { keepZone, listDetail, listNow, listTime } from '../services/campaignPage.js'
 import { coreApi } from '../services/coreApi'
 import { whatsappRoute, whatsappSections } from '../services/navigation'
 import { closeRoute, openRoute } from '../useViewRoute'
@@ -26,6 +26,7 @@ async function load(append = false) {
   busy.value = true; error.value = ''
   try {
     const found = await coreApi('campaigns.directory', { sort: 'newest', query: query.value.trim() || undefined, after: append ? next.value : undefined, limit: append ? undefined : Math.min(100, Math.max(30, rows.value.length)) })
+    keepZone(found.time_zone)
     if (current === request) { rows.value = append ? [...rows.value, ...found.items] : found.items; next.value = found.next }
   } catch (e) { if (current === request) error.value = campaignError(e) } finally { if (current === request) busy.value = false }
 }

@@ -274,7 +274,7 @@ class PushTests(unittest.TestCase):
         values = {'text:Name': 'Asha', 'text:Order No': 'SO-7'}
         self.run_push(TEXT, [self.row(0, values), self.row(1, values)], ['919876543201'])
         failed = [c for c in self.db.sql.call_args_list if "SET status='Failed'" in c.args[0]]
-        self.assertEqual(failed[0].args[1], (bulk_campaigns.OUTSIDE_WINDOW, ('r0',)))
+        self.assertEqual(failed[0].args[1], (bulk_campaigns.OUTSIDE_WINDOW, '2026-10-26 10:00:00', ('r0',)))
         self.assertEqual([m['key'] for m in self.hub.call_tool.call_args.args[1]['messages']], ['bulk-k-1'])
         self.assertEqual([row.request_key for row in self.timeline.call_args.args[2]], ['bulk-k-1'])
         self.changed.assert_any_call('Offer')

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { customersLine, listDetail, listNow, listTime, messageLine, personLine, preview, sentLine, steadyGroups, suggestedTitle, templateOptions } from '../src/services/campaignPage.js'
+import { answerTime, customersLine, keepZone, listDetail, listNow, listTime, messageLine, personLine, preview, sentence, sentLine, siteNow, steadyGroups, suggestedTitle, templateOptions } from '../src/services/campaignPage.js'
 import { campaignError } from '../src/services/campaignErrors.js'
 
 const now = new Date('2027-01-02T18:00:00')
@@ -12,6 +12,15 @@ test('the list says when and what', () => {
   assert.deepEqual([word('attention', 4), word('attention', 1).text, word('replied', 41).text, word('done').text, word('draft').text], [{ text: '4 need attention', urgent: true }, '1 needs attention', '41 replied', 'All done', 'Draft'])
   assert.equal(listDetail({ total_count: 8, template_name: 'balance_statement' }), '8 customers · Balance statement')
   assert.equal(listDetail({ total_count: 0, operation: 'messages.send' }), 'No customers yet · A text')
+})
+test('today is the day of the site, not of the browser', () => {
+  const late = Date.parse('2027-01-02T20:30:00Z')  // 02:00 of 3 January in Kolkata, still 2 January in Europe and America.
+  keepZone('Asia/Kolkata')
+  assert.deepEqual([siteNow(late).getDate(), siteNow(late).getHours()], [3, 2])
+  assert.equal(sentence('2027-01-03 01:10:00', siteNow(late)), 'today at 01:10'); assert.equal(sentence('2027-01-02 23:10:00', siteNow(late)), 'yesterday at 23:10')
+  assert.equal(answerTime('2027-01-03 01:10:00', siteNow(late)), '01:10')
+  keepZone(undefined); assert.equal(siteNow(late).getDate(), 3)
+  keepZone('America/New_York'); assert.deepEqual([siteNow(late).getDate(), siteNow(late).getHours()], [2, 15])
 })
 test('the message, the customers and the sending in one sentence each', () => {
   const template = { name: 'balance_statement', header: 'DOCUMENT', buttons: ['Yes', 'No'], text: 'Dear {{1}}, is {{2}} right?', fields: [{ key: 'body:1' }, { key: 'body:2' }] }

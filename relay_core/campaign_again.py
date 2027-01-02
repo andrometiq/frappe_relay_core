@@ -103,4 +103,4 @@ def again(names, suffix: str) -> None:
         frappe.db.sql(f'''UPDATE `tab{RUN}` SET status='Cancelled', outcome=%s, due_at=NULL, ended_at=%s, modified=%s
             WHERE campaign_recipient IN %s AND (status='Waiting' AND step=0 OR outcome=%s)''', (NOT_DELIVERED, now, now, part, NOT_DELIVERED))
         frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Pending', reason='', error_code=0, delivery_id='', provider_id=NULL, attempted=0,
-            done_at=NULL, done_by=NULL, request_key=CONCAT(recipient_key, %s), modified=NOW(6) WHERE name IN %s''', (suffix, part))
+            done_at=NULL, done_by=NULL, request_key=CONCAT(recipient_key, %s), modified=%s WHERE name IN %s''', (suffix, now, part))

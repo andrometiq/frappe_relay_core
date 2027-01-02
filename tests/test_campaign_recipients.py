@@ -244,11 +244,11 @@ class CampaignSkipTests(unittest.TestCase):
     def test_a_number_that_opts_out_after_the_import_is_skipped_at_send_time(self):
         db = Mock()
         rows = [_dict(name='REC-1', destination='911'), _dict(name='REC-2', destination='912')]
-        with patch.object(bulk_campaigns, 'frappe', SimpleNamespace(db=db)), patch('relay_core.bulk_updates.changed') as changed, \
+        with patch.object(bulk_campaigns, 'frappe', SimpleNamespace(db=db, utils=SimpleNamespace(now_datetime=lambda: 'now'))), patch('relay_core.bulk_updates.changed') as changed, \
                 patch.object(bulk_campaigns, 'endpoint_facts', return_value=({}, {'911'})):
             kept = bulk_campaigns.without_opted_out(_dict(name='Winter launch', channel='WA'), rows)
         self.assertEqual(kept, [rows[1]])
-        self.assertEqual(db.sql.call_args.args[1], ('Opted out', ('REC-1',)))
+        self.assertEqual(db.sql.call_args.args[1], ('Opted out', 'now', ('REC-1',)))
         self.assertIn("status='Skipped'", db.sql.call_args.args[0])
         changed.assert_called_once_with('Winter launch')
 
@@ -260,7 +260,8 @@ class CampaignSkipTests(unittest.TestCase):
         hub = Mock()
         doc = _dict(name='Winter launch', channel='WA', template_name='notice', language='en', last_error='',
                     arguments=json.dumps({'template': {}, 'fields': []}))
-        fake = SimpleNamespace(db=db, cache=Mock(get_value=Mock(return_value=None)), utils=SimpleNamespace(flt=lambda value: float(value or 0)))
+        fake = SimpleNamespace(db=db, cache=Mock(get_value=Mock(return_value=None)),
+                               utils=SimpleNamespace(flt=lambda value: float(value or 0), now_datetime=lambda: 'now'))
         with patch.object(bulk_campaigns, 'frappe', fake), \
                 patch.object(bulk_campaigns.whatsapp, 'client', return_value=hub), patch('relay_core.bulk_updates.changed'), \
                 patch.object(bulk_campaigns, 'endpoint_facts', return_value=({}, {'911'})):

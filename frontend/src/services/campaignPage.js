@@ -5,6 +5,10 @@ import { templateBody } from './templateList.js'
 
 export const people = count => `${Number(count || 0).toLocaleString('en-IN')} ${count === 1 ? 'customer' : 'customers'}`
 const number = count => Number(count || 0).toLocaleString('en-IN')
+// The server's times are the site's clock, so "today" is the site's day too, wherever the browser is.
+let zone
+export const keepZone = name => { zone = name || zone }
+export const siteNow = (at = Date.now()) => zone ? new Date(new Date(at).toLocaleString('sv-SE', { timeZone: zone }).replace(' ', 'T')) : new Date(at)
 const dated = value => { const date = new Date(String(value || '').replace(' ', 'T')); return Number.isNaN(date.getTime()) ? null : date }
 const clock = date => date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 const daysAgo = (date, now) => Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86400000)
@@ -14,14 +18,14 @@ function day(date, now) {
     : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', ...(date.getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' }) })
 }
 // "today at 11:00"; an older day goes without the time in the list.
-export function sentence(value, now = Date.now()) { const date = dated(value); return date ? `${/^\d/.test(day(date, now)) ? 'on ' : ''}${day(date, now)} at ${clock(date)}` : '' }
+export function sentence(value, now = siteNow()) { const date = dated(value); return date ? `${/^\d/.test(day(date, now)) ? 'on ' : ''}${day(date, now)} at ${clock(date)}` : '' }
 // The clock time of today, else the day with it.
-export function answerTime(value, now = Date.now()) {
+export function answerTime(value, now = siteNow()) {
   const date = dated(value)
   if (!date) return ''
   return daysAgo(date, now) === 0 ? clock(date) : `${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${clock(date)}`
 }
-export function listTime(row, now = Date.now()) {
+export function listTime(row, now = siteNow()) {
   const date = dated(row.sent_at || row.scheduled_at)
   if (!date) return { text: 'Not sent', quiet: true }
   const words = day(date, now), text = words[0].toUpperCase() + words.slice(1)
@@ -83,7 +87,7 @@ export function templateOptions(rows) {
   return rows.map(row => ({ value: `${row.name}|${row.language}`, label: plainTitle(row.name) + (twice(row.name) ? ` (${row.language})` : '') })).sort((one, two) => one.label.localeCompare(two.label))
 }
 // A name for a new campaign until the person writes their own.
-export const suggestedTitle = (name, now = new Date()) => `${plainTitle(name).slice(0, 70)}, ${now.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`
+export const suggestedTitle = (name, now = siteNow()) => `${plainTitle(name).slice(0, 70)}, ${now.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`
 
 // Part 3, once the sheet was checked: who is ready and who is left out.
 const LEFT_OUT = [[/^Duplicate (number|row)/, 'the number is there twice'], [/^Opted out/, 'they want no campaigns'], [/^Outside the 24-hour/, 'they did not write in the last 24 hours']]

@@ -19,7 +19,8 @@ def newest(after, query: str, filters: dict, limit: int, with_total=0) -> dict:
         at, name = place(after)
         search = search.where((table.listed_at < at) | ((table.listed_at == at) & (table.name < name)))
     rows = search.orderby(table.listed_at, order=frappe.qb.desc).orderby(table.name, order=frappe.qb.desc).limit(limit + 1).run(as_dict=True)
-    return {'items': [item(row) for row in rows[:limit]], 'next': f'{rows[limit - 1].listed_at}|{rows[limit - 1].name}' if len(rows) > limit else None, **page}
+    return {'items': [item(row) for row in rows[:limit]], 'time_zone': frappe.utils.get_system_timezone(),
+            'next': f'{rows[limit - 1].listed_at}|{rows[limit - 1].name}' if len(rows) > limit else None, **page}
 
 
 def place(after) -> tuple:
