@@ -212,7 +212,8 @@ def project(name, business_overrides=None):
                                  (business_overrides or {}).get(row['id']), position=position)
         decisions[row['id']] = rule
         context['business_rule'] = rule
-        if not business and not (private_chat and rule == 'triage_no_business'):
+        campaign_answer = rule == 'campaign_flow'
+        if not business and not campaign_answer and not (private_chat and rule == 'triage_no_business'):
             if triage_tickets:
                 ensure_episode(event=event, channel=channel, row=row)
             unresolved = True
@@ -231,8 +232,9 @@ def project(name, business_overrides=None):
             context['original_message_type']=kind;kind='text'
         from relay_core.timeline import provider_time
         _, source_action = source_episode(channel, row)
-        ticket = frappe.db.get_value('Relay Ticket', {'source_action_key': source_action}, 'name')
-        if triage_tickets and was_triage and not ticket and not recover_unlinked:
+        # An earlier triage ticket stays as it is: an episode needs a business, and the run answers without one.
+        ticket = None if campaign_answer else frappe.db.get_value('Relay Ticket', {'source_action_key': source_action}, 'name')
+        if triage_tickets and was_triage and not ticket and not recover_unlinked and not campaign_answer:
             intent = ensure_episode(event=event, channel=channel, row=row)
             if not intent:
                 decisions[row['id']] = 'triage_owner_unavailable'

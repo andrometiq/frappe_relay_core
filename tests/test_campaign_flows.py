@@ -3,6 +3,7 @@ import copy
 import json
 import sys
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -94,6 +95,42 @@ class ChannelTests(unittest.TestCase):
             source = Path(f'relay_core/flows/{name}.py').read_text()
             for word in ("'WhatsApp'", "'Telegram'", "'Email'"):
                 self.assertNotIn(word, source, name)
+
+
+class AnswerTests(unittest.TestCase):
+    """Messages that are not stored yet: routing asks before it knows the business."""
+    TAP = {'kind': 'text', 'text': 'Yes', 'selection_id': 'Yes', 'selection_type': 'template_button'}
+    STARTED = datetime(2027, 1, 2, 12)
+
+    def ask(self, data, keyword=None, run=None, claimed=None, tapped=None, minutes=1):
+        db = Mock(get_value=Mock(side_effect=lambda doctype, *_: 'campaign' if doctype == 'Relay Flow Run' else self.STARTED))
+        with patch.object(campaign_flows, 'claim', return_value=claimed) as claim, patch.object(campaign_flows, 'reference', return_value=tapped), \
+                patch.object(campaign_flows, 'open_run', return_value=run), patch('relay_core.opt_out.choice', return_value=keyword), \
+                patch.object(campaign_flows.frappe, 'db', db), \
+                patch('relay_core.timeline.provider_time', return_value=self.STARTED + timedelta(minutes=minutes)):
+            found = campaign_flows.is_answer('contact', 'channel', '15550000001', {'reply_to_message_id': 'quoted'},
+                                             {'message_data': data}, _dict(creation=self.STARTED))
+        return found, claim
+
+    def test_a_message_the_campaign_claims_is_an_answer(self):
+        found, claim = self.ask(self.TAP, claimed=_dict(run='run'), tapped=('row', 0, 'Yes'))
+        message = claim.call_args.args[0]
+        self.assertTrue(found)
+        self.assertEqual((message.content, message.message_type, message.message_data), ('Yes', 'text', self.TAP))
+        self.assertEqual((message.relay_contact, message.sender_endpoint), ('contact', '15550000001'))
+        self.assertFalse(self.ask(self.TAP)[0])
+
+    def test_a_text_from_before_the_campaign_is_no_answer_to_it(self):
+        text = {'kind': 'text', 'text': 'Where is my order?'}
+        self.assertTrue(self.ask(text, claimed=_dict(run='run'))[0])
+        self.assertFalse(self.ask(text, claimed=_dict(run='run'), minutes=-1)[0])
+        self.assertTrue(self.ask(self.TAP, claimed=_dict(run='run'), tapped=('row', 0, 'Yes'), minutes=-1)[0], 'A tap names its message')
+
+    def test_an_opt_out_word_belongs_to_the_campaign_only_while_a_run_is_open(self):
+        stop = {'kind': 'text', 'text': 'STOP'}
+        self.assertTrue(self.ask(stop, keyword=True, run=_dict(run='run'))[0])
+        self.assertFalse(self.ask(stop, keyword=True)[0])
+        self.assertFalse(self.ask({'kind': 'text', 'text': 'START'}, keyword=False, run=_dict(run='run'))[0])
 
 
 class RecoveryTests(unittest.TestCase):

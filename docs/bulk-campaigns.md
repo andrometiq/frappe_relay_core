@@ -87,6 +87,7 @@ Before sending, say for each button what happens, or **No more campaigns to this
 - A run opens for each person when the provider reports the template as sent. The first waiting time starts then, and once more when the message is delivered.
 - Reminder templates take their values and header file from the person's own row, unless the flow gives its own.
 - Only the campaign answers a person with an open run: no other flow, AI or automation. STOP words and the opt-out button always win and end the run as **Opted out**.
+- A contact that belongs to several business records answers like any other. When the business of the answer is not known, its message has no business, and everybody who can read the contact can read it. A typed answer counts only when it was written after the campaign started.
 - A tap counts for the campaign whose message it quotes. A typed answer counts for the newest open campaign of the number. A run that staff took over does not catch typed answers.
 - **Pause the reminders** stops reminders and time limits; answers still count. **End the flow** ends every open run as **Stopped** and cannot be undone. Cancelling the campaign ends its flow too. Disabling the flow stops the open runs of all its campaigns.
 - Resuming the campaign also resumes its flow, unless somebody paused the flow itself.
