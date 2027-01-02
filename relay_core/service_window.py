@@ -17,6 +17,11 @@ def expires_at(row):
     return frappe.utils.add_to_date(stamp,hours=HOURS)
 
 
+def is_old(message) -> bool:
+    """A message that waited past its reply window is kept, but nothing answers it by itself any more."""
+    return expires_at(message)<=frappe.utils.now_datetime()
+
+
 def status(contact, channel, endpoint=None):
     filters={'relay_contact':contact,'channel':channel,'direction':'Incoming'}
     if endpoint:filters['sender_endpoint']=endpoint
