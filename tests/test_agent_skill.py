@@ -21,7 +21,7 @@ class AgentSkillTests(unittest.TestCase):
 
     def test_every_tool_it_names_exists(self):
         text = (FOLDER / 'SKILL.md').read_text()
-        named = set(re.findall(r'`([a-z]+(?:_[a-z]+)+)`', text)) - {'request_key', 'after_message', 'reply_window'}
+        named = set(re.findall(r'`([a-z]+(?:_[a-z]+)+)`', text)) - {'request_key', 'after_message', 'reply_window', 'reply_to', 'channel_rules'}
         self.assertTrue({'reply_context', 'persona_read', 'chat_send_text', 'chat_send_template'} <= named)
         self.assertEqual(named - {entry.name for entry in registry.listed()}, set())
 

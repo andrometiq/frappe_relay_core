@@ -3,6 +3,7 @@ import html
 import frappe
 from relay_core.permissions import require_access
 from relay_core.api import validate_reference
+from relay_core.inbound import retry_callback
 
 MAX_MENTIONS = 10
 COMMENT_KEY_SECONDS = 86400
@@ -121,6 +122,7 @@ def comments(name):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def add_comment(name, body, mentions=None, request_key=None):
     """Mentioned users must read the ticket; they get a notification. A repeated request key adds nothing."""
     if not isinstance(body, str) or not 1 <= len(body.strip()) <= 4000:
@@ -143,7 +145,8 @@ def add_comment(name, body, mentions=None, request_key=None):
 
 def insert_comment(name, body, users):
     """Every reader comments; mentioning colleagues needs write, so mentioned people cannot mention others."""
-    doc = locked_ticket(name, 'write' if users else 'read')
+    # An AI that answers customers comments only in the chat it was called for, which the write check knows.
+    doc = locked_ticket(name, 'write' if users or 'Relay Scoped Agent' in frappe.get_roles() else 'read')
     watching = watch(doc, users)
     if any(not can_follow(doc, user) for user in users):
         frappe.throw('A mentioned colleague cannot access this conversation', frappe.PermissionError)

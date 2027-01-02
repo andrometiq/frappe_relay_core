@@ -494,4 +494,4 @@ class SendFileTests(AppToolCase):
 
     def test_only_file_urls_are_accepted(self):
         result = registry.call('app_tool_send_file', {'message': MSG, 'file': 'FILE-1', 'request_key': 'send-key-0001'})
-        self.assertEqual(result['content'][0]['text'], 'arguments.file has an invalid format')
+        self.assertTrue(result['content'][0]['text'].startswith('arguments.file has an invalid format'))

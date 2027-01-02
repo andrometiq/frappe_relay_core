@@ -17,4 +17,6 @@ class Email(Channel):
         'read_receipts': False, 'group_receipts': False,
         'templates': False, 'reply_window_hours': None, 'bulk_campaigns': False, 'forms': False, 'voice_calls': False,
         'groups': False, 'topics': False, 'email_threading': True, 'ai_automation': True, 'saved_replies': False, 'polls': False,
+        # Tappable answers, and message flows that start from a campaign.
+        'choice_buttons': False, 'campaign_flows': False,
     }

@@ -1,8 +1,24 @@
-// Campaign recipients picked from Relay contacts, and the campaign start time.
 import { missingMapping } from "./campaignProgress.js";
 
-export const OPTED_OUT = "Opted out";
+// One recipient in words, and the time a campaign starts.
+const OPTED_OUT = "Opted out";
 
+export function recipientLabel(row) {
+  if (row.replied_at) return "Answered";
+  if (row.status === "Skipped" && row.reason === OPTED_OUT) return "Left out: wants no messages";
+  return { Skipped: "Left out", Failed: "Not delivered", Pending: "Not sent yet" }[row.status] || row.status;
+}
+
+// Site time "YYYY-MM-DD HH:mm:ss" and the datetime-local input value "YYYY-MM-DDTHH:mm" hold the same wall time.
+export function inputTime(value) {
+  return value ? String(value).slice(0, 16).replace(" ", "T") : "";
+}
+
+export function siteTime(value) {
+  return value ? `${value.replace("T", " ")}:00` : "";
+}
+
+// Recipients picked from Relay contacts: a business group, filters, or people added by hand.
 export function emptyAudience() {
   return { tag: "", doctype: "", segments: {}, number: "", last_message_from: "", last_message_to: "", include: [], exclude: [] };
 }
@@ -36,11 +52,13 @@ export function hasAudienceChoice(audience, everyone) {
   return everyone || Object.keys(chosen).some((key) => key !== "exclude");
 }
 
+// How many people the choice finds, in words.
 export function audienceSummary(preview) {
   if (!preview) return "";
-  const count = preview.count.toLocaleString();
-  const text = `${count} ${preview.count === 1 ? "number matches" : "numbers match"}.`;
-  return preview.opted_out ? `${text} ${preview.opted_out.toLocaleString()} opted out and will be skipped.` : text;
+  const { count, opted_out: left } = preview;
+  if (!count) return "Nobody fits this choice.";
+  const text = `${count.toLocaleString("en-IN")} ${count === 1 ? "mobile number fits" : "mobile numbers fit"}.`;
+  return left ? `${text} ${left.toLocaleString("en-IN")} ${left === 1 ? "wants" : "want"} no messages and ${left === 1 ? "is" : "are"} left out.` : text;
 }
 
 export function missingValues(fields, mapping) {
@@ -49,26 +67,7 @@ export function missingValues(fields, mapping) {
 
 // Template values from contacts: a fixed value, or a contact or linked record field. Media takes a fixed link.
 export function valueOptions(field, sources) {
-  return [{ value: "", label: "Fixed value" }, ...(field.media ? [] : sources)];
-}
-
-export function recipientLabel(row) {
-  if (row.replied_at) return "Replied";
-  return row.status === "Skipped" && row.reason === OPTED_OUT ? "Skipped: opted out" : row.status;
-}
-
-// Site time "YYYY-MM-DD HH:mm:ss" and the datetime-local input value "YYYY-MM-DDTHH:mm" hold the same wall time.
-export function inputTime(value) {
-  return value ? String(value).slice(0, 16).replace(" ", "T") : "";
-}
-
-export function siteTime(value) {
-  return value ? `${value.replace("T", " ")}:00` : "";
-}
-
-export function scheduleNotice(campaign) {
-  if (campaign?.status !== "Scheduled" || !campaign.scheduled_at) return "";
-  return `Starts on ${inputTime(campaign.scheduled_at).replace("T", " at ")} (${campaign.time_zone || "site time"}).`;
+  return [{ value: "", label: "The same for everybody" }, ...(field.media ? [] : sources)];
 }
 
 // Parse targeted group parameters from #/campaigns?business_type=...&group_path=... or #/whatsapp?tab=campaigns&...

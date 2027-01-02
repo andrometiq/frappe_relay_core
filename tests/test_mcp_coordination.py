@@ -201,6 +201,7 @@ class CoordinationTests(unittest.TestCase):
         self.patches = [patch.object(coordination, 'frappe', fake), patch.object(locks, 'frappe', fake), patch.object(chats, 'frappe', fake),
                         patch('relay_core.permissions.readable_contact'), patch('relay_core.automation.service.takeover', self.takeover),
                         patch('relay_core.messaging.actions', return_value={'items': []}), patch('relay_core.messaging.send', self.send),
+                        patch('relay_core.mcp_tools.send.email_source', return_value=None),
                         patch.object(chats, 'show_typing')]
         for item in self.patches:
             item.start()
@@ -465,6 +466,12 @@ class CoordinationTests(unittest.TestCase):
         registry.call('chat_release', {'contact': CON})
         self.takeover.assert_not_called()
         self.assertEqual(self.site.committed_contacts[CON]['automation_paused'], 1)
+
+    def test_a_send_of_a_flow_or_the_relay_ai_is_automation_whoever_it_runs_as(self):
+        for payload, via in (({'flow_run': {'name': 'RELAY-FR-1'}}, 'automation'), ({'automation_run': 'RUN-1'}, 'automation'),
+                             ({'automation_run': None, 'flow_run': None}, 'staff')):
+            send = Row(name='RELAY-MA-1', owner='runner@x.test', payload=json.dumps(payload))
+            self.assertEqual(coordination.describe(send, {})['via'], via, payload)
 
     def test_cursor_returns_replies_of_other_actors(self):
         cursor = registry.call('changes_since', {})['structuredContent']['cursor']

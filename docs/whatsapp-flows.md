@@ -44,15 +44,48 @@ A flow starts when the customer sends one of these:
 | Assign | Assigns the conversation to a team and/or user through Relay Conversation Assignment; assignment alone does not take human ownership |
 | Run a business action (Advanced) | Calls an action that an app registers in the `relay_flow_actions` hook, with JSON arguments. `{"var": "name"}` passes an answer. The result can be saved under a name |
 | Wait (Advanced) | Continues after 1 second to 24 hours |
-| Raise a ticket, Save a topic | Updates the admission ticket’s subject/brief, or saves a conversation topic |
-| Hand over to a person | Sends its Message, holds the admission ticket for staff and stops the flow |
+| Raise a ticket, Save a topic | Updates the admission ticket’s subject/brief, or saves a conversation topic. A person without a business record, or a channel without a company, gets an ordinary ticket: one per run, owned by the team of the record, the AI hand-over owner of the site or the run-as user |
+| Hand over to a person | Makes the ticket as above, then sends its Message, holds the ticket for staff and stops the flow. When no ticket can be made, the person gets no Message, the run ends, and the hand-over owner and the run-as user get a notice |
 | End the flow | Sends an optional final message |
 
 Each step goes to the following step, or to the step named in **Then go to**. A loop is allowed only when it stops at a question. **Repeat limit** stops a step after a number of visits (default 20). Single choices use up to 3 WhatsApp reply buttons or a list of up to 10 options when the Hub advertises `messages.interactive` in its capability operations. The Hub lists it in `operations` of its `capabilities` reply; Core reads that reply once per prompt visit (cached for 60 seconds). Otherwise choices use numbered text; the customer can reply with a number, label or stable value. Long labels, optional choices and multiple-choice questions also use numbered text. Delivery format is pinned per prompt visit so retries cannot change its idempotency payload.
 
+## Waiting steps: reminders, time limits, results
+
+A step that waits for an answer has these settings. All are optional and off, so a flow without them works as before. They work on every channel.
+
+| Setting | What it does |
+|---|---|
+| Reminders, up to 5 | Each has a waiting time (1 minute to 30 days) counted from the message before it, and a text. In a campaign flow it can be an approved template |
+| Stop waiting | After the last reminder and one more waiting time, the flow goes to a step or ends with a result, such as `Accepted by silence` |
+| Reply to an answer that does not fit | The flow keeps waiting. Nothing else answers the person meanwhile. After a person of the team wrote in the chat, a typed text that does not fit gets no reply and is not counted as wrong; a tap or a fitting answer still counts and the reminders go on |
+| Limit wrong answers | After 1–20 wrong answers the flow goes to a step or ends with a result |
+| Result in the report | On **End the flow** and **Hand over to a person**: the word the report counts. You choose the words |
+| No reminders from / until | For the whole flow. A reminder inside these hours goes out at their end, and so does a time limit that leads to a step, also when its job runs late. A time limit that only ends the flow does not wait |
+| Reply to an answer after the flow has ended | For the whole flow. Empty: no reply, but the report shows the late answer |
+| Colour of a result | For the whole flow (`colors` in the settings: gray, green, orange, red, blue). A result without one is gray |
+
+On a channel with a reply window (`reply_window_hours`, WhatsApp 24 hours), a text can reach only a person who wrote inside it. Publishing names each step or reminder where this can go wrong, for a campaign flow and for a flow with reminders or limits. A text that a late job can no longer send is left out, and the flow goes on.
+
+The due time is kept on the Relay Flow Run. A scheduler job each minute takes the runs that are due; browsers do not poll. An answer that arrives at the same moment wins.
+
+**Try it** in the editor plays the flow with a made-up person and a clock that jumps. It uses the same rules (`relay_core.flows.trial`) and sends, saves and calls nothing.
+
+## Start a flow from a campaign
+
+Choose **New flow → From a campaign**, or the example **Balance confirmation**. The first step waits for a tap on a button of the campaign's template. Such a flow has no command or keyword, and every waiting step needs a time limit. AI steps are not available. `{{row.body_1}}` inserts value 1 of the template text from the person's row.
+
+The flow stores the template it starts from (`template_name`, `language`). Its first step has one line for each button of that template; `STOP` opts the number out. A flow also serves the other languages of its template when they have the same buttons. Upper and lower case count as the same. Another set of buttons needs its own flow. A flow without a template takes the template of the first campaign that uses it.
+
+`relay_core.flows.service.turn_on` saves, publishes and turns on a campaign flow in one call. When something does not fit, it returns each error with its step, keeps the draft, and the version in use stays in use. `relay_core.campaign_flows.turn_on` does the same from a campaign, but saves nothing when something does not fit, so no draft appears in the list of flows. The setting `attention` says which results need a person; without it these are the orange and red results, **Answered late**, **Not delivered**, **Reminder not sent**, **Stopped** and **Handed over**.
+
+The channel needs the feature `campaign_flows` in the channel registry; today only WhatsApp has it. See [message flow campaigns](bulk-campaigns.md#message-flow-campaigns).
+
+The example is not installed or enabled by itself. It names the template `balance_reminder`; choose your own approved reminder template in the editor.
+
 ## Versions
 
-**Save draft** validates and keeps the steps. **Publish** freezes them as a Relay Flow Version. A run keeps the version it started on; publishing a later version does not cancel it. Disabling the flow still stops active runs. The editor compares channel, execution user, business type and trigger settings as well as nodes when showing unpublished changes. Trigger routing remains on the saved flow record; execution settings and nodes use the published version. **Enable** needs a published version and registered business actions.
+**Save** checks the steps, freezes them as a Relay Flow Version and turns the flow on. **Save without using it yet** in **Details** only keeps them; **Turn off** is there too. A run keeps the version it started on; publishing a later version does not cancel it. Disabling the flow still stops active runs. The editor compares channel, execution user, business type and trigger settings as well as nodes when showing unpublished changes. Trigger routing remains on the saved flow record; execution settings and nodes use the published version. Turning a flow on needs registered business actions.
 
 Publication validates channel compatibility: template-button triggers require WhatsApp, Email content questions must accept text, selected AI skills must match the channel/business type, and action registrations may restrict `channels` (WhatsApp, Telegram, Email).
 

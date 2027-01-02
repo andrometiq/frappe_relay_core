@@ -66,11 +66,11 @@ The agent's `chat_send_text` passes `message` (the newest customer message), `af
 
 ## Staff instruction (Reply with AI)
 
-Staff can ask the agent to act in a chat with "Reply with AI" in the composer or in the ticket panel. Staff write a free-form instruction and attach files of any type. Relay saves the instruction as an internal note with `ai_instruction` set and keeps the files as private Files on that note. Relay then hands the chat to the agent once per note.
+Staff can ask the agent to act in a chat with "Reply with AI" in the composer of the chat. Staff write a free-form instruction and attach files of any type. Relay saves the instruction as an internal note with `ai_instruction` set and keeps the files as private Files on that note. Relay then hands the chat to the agent once per note.
 
 | Item | Behaviour |
 | --- | --- |
-| Shown when | AI features are on, the contact is allowed by Automation test contacts, the user can write, the chat's newest customer message has a Live conversation-agent skill, the chat is not a group, no person holds an MCP chat claim, and the channel is enabled. When the 24-hour window is closed, the text update template must also be set in Relay Settings. `messaging.reply_window` returns `ai_reply: true` then. `GET relay_core.ai_reply.availability(contact)` returns `{available, reason, window_open}`; the ticket panel shows `reason` on a disabled button. |
+| Shown when | AI features are on, the contact is allowed by Automation test contacts, the user can write, the chat's newest customer message has a Live conversation-agent skill, the chat is not a group, no person holds an MCP chat claim, and the channel is enabled. When the 24-hour window is closed, the text update template must also be set in Relay Settings. `messaging.reply_window` returns `ai_reply: true` then. `GET relay_core.ai_reply.availability(contact)` returns `{available, reason, window_open}`. |
 | Upload | `POST relay_core.ai_reply.upload(contact, filename, content_base64)` keeps one file (at most 10 MB) for the next request. Upload each file with its own call. A request takes any number of files; the dialog uploads 3 at a time. |
 | Request | `POST relay_core.ai_reply.request(contact, body, request_key, files, business_doctype?, business_name?, ticket?)` saves the note with its uploaded files and queues the hand-over. A repeated `request_key` returns the same note and does not hand it over again. With `ticket`, the user must be able to edit the ticket and its first message must be in this chat. The note then takes the ticket's business record when none is given, and the ticket gets one comment "Asked the AI to reply" with the instruction and the file names. |
 | Job | Job id `relay-ai-staff-instruction:<note>`, once per note. It does not check the staff takeover and it never changes the chat's pause. |
@@ -89,3 +89,17 @@ Each update template has exactly three body variables, in this order:
 | `{{3}}` | The update `text`. |
 
 Relay replaces line breaks, tabs and repeated spaces in the three values with one space, because WhatsApp refuses them in template variables. Example: the templates `ticket_update_v1` (text), `ticket_update_pdf_v1` (document), `ticket_update_image_v1` (image) and `ticket_update_video_v1` (video) read "Hello {{1}}, Here is the resolution we have taken for your ticket #{{2}}: {{3}} ...".
+
+## Draft for a ticket (Write it with AI)
+
+On a ticket the AI only writes a text. Relay puts it into the answer box, and a person reads it and sends it. A draft does not use the hand-over, because the playbook of the agent sends what it writes. Relay makes one plain AI call without tools, as it does for the chat summaries; a Genie account gets it at `POST <Base URL>/provider`. The run has no way to send, and it writes no Relay document.
+
+| Item | Behaviour |
+| --- | --- |
+| State | `GET relay_core.ticket_drafts.read(name)` returns `{available, reason, draft}`. `draft` is the user's own newest draft of the ticket, `{id, status, text, error, seconds}` with the status Writing, Ready or Failed, or null. |
+| Start | `POST relay_core.ticket_drafts.start(name, draft, hint?)` returns the draft. `draft` is a key of 16 to 96 characters that the caller makes. The same key never asks twice, and while one draft is written no second one starts. The user must be able to edit the ticket. |
+| Cancel | `POST relay_core.ticket_drafts.cancel(name, draft)` drops it. A text that comes later is thrown away. |
+| Live update | `relay_changed` with `{kind: "ticket_draft", ticket}` to the user who asked. The screen then reads the state once. |
+| Time | 90 seconds for the whole run, at most 60 for the AI. The draft stays 30 minutes in the cache. |
+| What the AI gets | Subject, what is needed, facts without the mark "note", the newest 20 messages of this problem, the hint, the persona and the knowledge. While the chat has other open tickets, only messages that this ticket links. No internal notes, comments, summary, or other tickets. Emails and phone numbers are masked. |
+| Needs | A Live conversation-agent skill for the chat, and an AI Model with input and output costs whose account answers single calls: the memory model of Relay Settings, or else the model of the skill. When it does not answer, the draft fails with a message and nothing is sent. |

@@ -8,6 +8,8 @@
   "field_order": [
     "title",
     "channel",
+    "template_name",
+    "language",
     "command",
     "keywords",
     "trigger_key",
@@ -18,7 +20,8 @@
     "published_version",
     "template_button",
     "button_key",
-    "legacy_key"
+    "legacy_key",
+    "settings"
   ],
   "fields": [
     {
@@ -33,6 +36,17 @@
       "fieldtype": "Link",
       "options": "Relay Channel",
       "reqd": 1
+    },
+    {
+      "fieldname": "template_name",
+      "fieldtype": "Data",
+      "label": "Template",
+      "description": "The approved template whose buttons start this flow in a campaign"
+    },
+    {
+      "fieldname": "language",
+      "fieldtype": "Data",
+      "label": "Template language"
     },
     {
       "fieldname": "command",
@@ -64,8 +78,7 @@
       "fieldname": "business_doctype",
       "label": "Business Doctype",
       "fieldtype": "Link",
-      "options": "DocType",
-      "reqd": 1
+      "options": "DocType"
     },
     {
       "fieldname": "enabled",
@@ -105,6 +118,12 @@
       "unique": 1,
       "read_only": 1,
       "description": "Set by relay-import-whatsapp-flows."
+    },
+    {
+      "fieldname": "settings",
+      "fieldtype": "Code",
+      "label": "Settings",
+      "options": "JSON"
     }
   ],
   "permissions": [
@@ -127,5 +146,6 @@
       "print": 1
     }
   ],
-  "track_changes": 1
+  "track_changes": 1,
+  "modified": "2027-01-02 15:00:00.000000"
 }

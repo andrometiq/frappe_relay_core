@@ -8,6 +8,9 @@ export function hubReason(text) {
   return detail.length > 200 ? `${detail.slice(0, 199).trimEnd()}…` : `${detail}.`;
 }
 
+// Sentences of our own server that name what is open in a campaign.
+const OWN = /^(This (campaign|flow|person|message) |\d+ buttons? (has|have) no next step|Save what happens|WhatsApp (paused|switched|rejected|still)|The (message|flow) |Choose (the customers|what (each|happens))|Say (what|the)|Send again |There is no chat|(Reminder \d+ of )?[Ss]tep [a-z]|Template [a-z0-9_]+ |\d+ (people|messages?) )/;
+
 // Campaigns never render exception messages or provider responses, even if a server
 // mistakenly puts one in _server_messages. Match known causes to our own copy.
 export function campaignError(error) {
@@ -22,6 +25,8 @@ export function campaignError(error) {
   if (notUploaded) return `${notUploaded[1]} could not be uploaded. Check that the file opens and is not damaged, then try again.`;
   const rejection = hubReason(text.match(HUB_REJECTION)?.[1]);
   if (rejection) return `WhatsApp did not accept this: ${rejection}`;
+  const own = OWN.test(text) && !/^The media file/.test(text) ? hubReason(text) : '';
+  if (own) return own;
   const reasons = [
     [/^Hub returned an invalid response or is unavailable|^Hub HTTP request rejected \(5\d\d\)|^Configure relay_hub_url|timed out|^(Invalid MCP response envelope|Missing MCP result|Unexpected Hub response|Expected stateless JSON MCP response)$/i, CONNECTION],
     [/^Hub connection is not authorized/, 'The Hub connection is not authorized. Update the saved Hub API credential in Relay Settings.'],

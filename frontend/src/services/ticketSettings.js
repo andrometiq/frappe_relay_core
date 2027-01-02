@@ -1,6 +1,6 @@
 export const COLOURS = ['gray', 'blue', 'green', 'amber', 'red']
 
-export const emptySettings = () => ({ can_manage: false, status_types: [], statuses: [], types: [] })
+export const emptySettings = () => ({ can_manage: false, status_types: [], statuses: [], types: [], tags: [], reopen_days: 0, agents_take: true })
 
 // Keep saved colour identifiers valid; amber is blue for active work and grey otherwise.
 export function ticketColour(row) {
@@ -60,8 +60,8 @@ export function assigneeChartRows(rows, label) {
 }
 
 const VIEWS = ['dashboard', 'tickets', 'settings']
-const ROUTE_FILTERS = ['query', 'ticket_status', 'mine', 'state', 'assigned', 'resolved_today', 'assigned_to',
-  'ticket_type', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned', 'group', 'group_path', 'created_after', 'created_before',
+const ROUTE_FILTERS = ['query', 'ticket_status', 'reply', 'mine', 'state', 'assigned', 'resolved_today', 'assigned_to',
+  'ticket_type', 'tags', 'exclude_assignees', 'business_type', 'unlinked', 'mentioned', 'group', 'group_path', 'created_after', 'created_before',
   'resolved_after', 'resolved_before']
 // An empty value of these is itself a filter: no owner, no type, no group value.
 const EMPTY_FILTERS = ['assigned_to', 'ticket_type', 'group']
@@ -115,53 +115,8 @@ export function ticketFiltersFromRoute(hash) {
   for (const field of ROUTE_FILTERS) {
     if (params.has(field)) filters[field] = params.get(field)
   }
+  // An older link names the groups without their fields, next to the widest one in `group`.
+  if (filters.group !== undefined) delete filters.group_path
   filters.mine = Number(filters.mine) ? 1 : 0
   return filters
-}
-
-export const BUSINESS_TYPE_DOTS = ['#3e63dd', '#30a46c', '#f76b15', '#8e4ec6', '#12a594', '#d6409f', '#ffc53d', '#8b8d98']
-
-// Sidebar views of the ticket list, counted from the dashboard numbers. A count is null while it is unknown.
-export function ticketViews(dashboard, settings, user, businessTypes = []) {
-  const totals = dashboard?.totals
-  const statuses = dashboard?.statuses || []
-  const closed = new Set(settings.statuses.filter(row => row.state === 'Closed').map(row => row.name))
-  const sum = rows => rows.reduce((total, row) => total + row.tickets, 0)
-  const known = value => totals ? value : null
-  const openOf = type => sum((dashboard?.business_types || []).filter(row => row.business_doctype === type))
-  return [
-    { key: 'views', items: [
-      { key: 'all', label: 'All tickets', icon: 'ticket', filters: {}, count: known(sum(statuses)) },
-      { key: 'open', label: 'Open', icon: 'inbox', filters: { state: 'Open' }, count: known(totals?.open), strong: true },
-      { key: 'mine', label: 'Assigned to me', icon: 'user', filters: { state: 'Open', mine: 1 },
-        count: known(dashboard?.assignees.find(row => row.assigned_to === user)?.tickets || 0) },
-      { key: 'mentions', label: 'Mentions me', icon: 'at-sign', filters: { state: 'Open', mentioned: 1 }, count: known(totals?.mentioned || 0) },
-      { key: 'unassigned', label: 'Unassigned', icon: 'user-x', filters: { state: 'Open', assigned_to: '' }, count: known(totals?.unassigned) },
-      { key: 'resolved', label: 'Resolved', icon: 'check', filters: { state: 'Closed' }, count: known(sum(statuses.filter(row => closed.has(row.ticket_status)))) },
-    ] },
-    { key: 'types', title: 'Business type', items: businessTypes.map((type, index) => ({
-      key: 'type:' + type.value, label: type.label, dot: BUSINESS_TYPE_DOTS[index % BUSINESS_TYPE_DOTS.length],
-      filters: { state: 'Open', business_type: type.value }, count: known(openOf(type.value)) })) },
-  ].filter(section => section.items.length)
-}
-
-// The list filters that pick a view: query and status stay as the person set them.
-function viewFilters(filters) {
-  return Object.fromEntries(Object.entries(filters).filter(([key, value]) => !['query', 'ticket_status'].includes(key)
-    && ((value && value !== '0') || (value === '' && EMPTY_FILTERS.includes(key)))).map(([key, value]) => [key, String(value)]))
-}
-
-// A picked status replaces the view's state on the server, so the view stays active without it.
-export function ticketViewKey(sections, filters) {
-  const key = values => {
-    const { state, ...rest } = viewFilters(values)
-    return JSON.stringify(Object.entries(filters.ticket_status ? rest : { ...rest, ...(state ? { state } : {}) }).sort())
-  }
-  const current = key(filters)
-  return sections.flatMap(section => section.items).find(item => key(item.filters) === current)?.key || ''
-}
-
-// Picking a view keeps the search text and replaces every other filter.
-export function ticketViewFilters(view, filters) {
-  return { ...emptyTicketFilters(), query: filters.query || '', ...view.filters }
 }

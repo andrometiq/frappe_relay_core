@@ -111,7 +111,7 @@ class DeliveryFenceTests(unittest.TestCase):
             arguments={'in_reply_to':'<incoming@example.invalid>'})
         action = _dict(name='action',operation='text',request_key='stable',source_message='source',
             owner='staff',payload=json.dumps(payload),result='{}',reload=Mock())
-        fake=SimpleNamespace(db=Mock(),session=SimpleNamespace(user='staff'),get_doc=lambda values:_dict(values,name='outgoing'))
+        fake=SimpleNamespace(db=Mock(),get_roles=Mock(return_value=[]),session=SimpleNamespace(user='staff'),get_doc=lambda values:_dict(values,name='outgoing'))
         fake.db.get_value.return_value=None
         with patch.object(messaging,'frappe',fake),patch.object(email,'frappe',fake), \
                 patch.object(messaging,'internal_save'),patch('relay_core.ticket_notifications.insert_message') as insert:
@@ -134,7 +134,7 @@ class DeliveryScopeTests(unittest.TestCase):
         from relay_core import tickets, business_routing_prompt as prompts
         state = _dict(prompt_action='prompt', relay_contact='contact', channel='email',
                       endpoint='peer@example.invalid', conversation_key='new-thread')
-        fake = SimpleNamespace(db=Mock(), qb=Mock(), _dict=_dict, get_doc=Mock(return_value=_dict(
+        fake = SimpleNamespace(db=Mock(), get_roles=Mock(return_value=[]), qb=Mock(), _dict=_dict, get_doc=Mock(return_value=_dict(
             enabled=1, channel='Email', account='local')))
         fake.db.get_value.return_value = 'contact'
         fake.qb.get_query.return_value.run.return_value = []
@@ -197,3 +197,78 @@ class DeliveryScopeTests(unittest.TestCase):
             fake.qb.get_query.return_value.run.side_effect=[list(range(101))]
             with self.assertRaises(messaging.DeliverySuppressed):
                 messaging.delivery_episodes(source,{'provider':'Email'})
+
+
+class HubAwayTests(unittest.TestCase):
+    """Hub gave no answer to a send, and its journal does not know the message afterwards."""
+
+    may_repeat, window = True, True
+
+    def reconcile(self, payload, status='Uncertain', lookup=None):
+        action = _dict(name='action', request_key='key', status=status, operation='text', owner='staff',
+                       payload=json.dumps({'tool': 'whatsapp.execute', 'arguments': {'to': 'peer'}, 'content': {}, **payload}))
+        action.check_permission = Mock()
+        channel, source = _dict(name='channel', channel='WhatsApp'), _dict(name='source')
+        self.hub = Mock()
+        self.hub.call_tool.side_effect = [lookup or messaging.HubError('rejected', detail='delivery unavailable'), {'messages': [{'id': 'wamid'}]}]
+        with patch.object(messaging, 'document_name'), patch.object(messaging.frappe, 'get_doc', return_value=action, create=True), \
+                patch.object(messaging.whatsapp, 'client', return_value=self.hub), \
+                patch.object(messaging, 'hub_arguments', side_effect=lambda channel, values: values), \
+                patch.object(messaging, 'action_target', return_value=(source, channel, {})), \
+                patch.object(messaging, 'admission_scope', return_value=(source, channel, {})), \
+                patch.object(messaging, 'require_reply_window'), patch('relay_core.service_window.status', return_value={'open': self.window}), patch.object(messaging, 'delivery_fence'), \
+                patch.object(messaging, 'internal_save'), patch.object(messaging.frappe, 'db', Mock()), patch('relay_core.campaign_polls.may_repeat', return_value=self.may_repeat), \
+                patch.object(messaging, 'finish', side_effect=lambda *args: args[-1]):
+            return messaging.reconcile('action')
+
+    def test_a_flow_message_hub_never_took_goes_again_with_its_key(self):
+        for status in ('Uncertain', 'Dispatching'):
+            with self.subTest(status=status):
+                self.assertEqual(self.reconcile({'flow_run': {'name': 'run'}}, status), {'messages': [{'id': 'wamid'}]})
+                self.hub.call_tool.assert_called_with('whatsapp.execute', {'to': 'peer', 'request_key': 'key'})
+
+    def test_a_poll_question_hub_never_took_goes_again_with_its_key(self):
+        for status in ('Uncertain', 'Dispatching'):
+            with self.subTest(status=status):
+                self.assertEqual(self.reconcile({'campaign_poll': 'MSG-1'}, status), {'messages': [{'id': 'wamid'}]})
+                self.hub.call_tool.assert_called_with('whatsapp.execute', {'to': 'peer', 'request_key': 'key'})
+
+    def test_a_poll_question_that_is_out_of_date_ends_unsent(self):
+        for may_repeat, window in ((False, True), (True, False)):
+            with self.subTest(may_repeat=may_repeat, window=window):
+                self.may_repeat, self.window = may_repeat, window
+                self.assertEqual(self.reconcile({'campaign_poll': 'MSG-1'})['status'], 'Rejected')
+                self.assertEqual(self.hub.call_tool.call_count, 1)  # Only the lookup.
+
+    def test_staff_and_ai_messages_are_never_sent_again(self):
+        for payload in ({}, {'automation_run': 'run'}):
+            with self.subTest(payload=payload), self.assertRaises(messaging.HubError):
+                self.reconcile(payload)
+            self.assertEqual(self.hub.call_tool.call_count, 1)
+
+    def test_a_hub_that_is_still_away_proves_nothing(self):
+        with self.assertRaises(messaging.HubError):
+            self.reconcile({'flow_run': {'name': 'run'}}, lookup=messaging.HubError('Hub is unreachable'))
+        self.assertEqual(self.hub.call_tool.call_count, 1)
+
+
+class RecoveryRoundTests(unittest.TestCase):
+    """The minute job after an outage in the middle of a poll campaign."""
+
+    def recover(self, waiting, clock):
+        rows = [_dict(name=f'poll-{number}', owner='staff') for number in range(waiting)]
+        fake = Mock(session=_dict(user='Administrator'))
+        fake.get_all.side_effect = lambda *args, filters, limit_page_length, **kwargs: [rows.pop(0) for _ in rows[:limit_page_length]]
+        with patch.object(messaging, 'frappe', fake), patch.object(messaging, 'recovery_candidates', return_value=[_dict(name='other', owner='staff')]), \
+                patch.object(messaging, 'reconcile') as reconcile, patch.object(messaging.time, 'monotonic', side_effect=clock):
+            messaging.recover()
+        for call in fake.get_all.call_args_list:
+            self.assertEqual(call.kwargs['filters']['payload'], ['like', '%"campaign_poll"%'])
+            self.assertEqual(call.kwargs['filters']['modified'], ['<', fake.utils.now_datetime()])  # Each once in a run.
+        return [call.args[0] for call in reconcile.call_args_list]
+
+    def test_all_waiting_poll_replies_go_in_one_run(self):
+        self.assertEqual(self.recover(70, lambda: 0), ['other', *(f'poll-{number}' for number in range(70))])
+
+    def test_a_slow_hub_ends_the_run_after_its_time(self):
+        self.assertEqual(len(self.recover(70, iter([0, 1, messaging.POLL_SECONDS + 1]).__next__)), 31)

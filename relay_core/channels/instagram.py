@@ -40,6 +40,8 @@ class Instagram(Channel):
         'read_receipts': True, 'group_receipts': False,
         'templates': False, 'reply_window_hours': 24, 'bulk_campaigns': False, 'forms': False, 'voice_calls': False,
         'groups': False, 'topics': False, 'email_threading': False, 'ai_automation': True, 'saved_replies': True, 'polls': False,
+        # Tappable answers, and message flows that start from a campaign.
+        'choice_buttons': False, 'campaign_flows': False,
     }
 
     def normalize_endpoint(self, value: str) -> str:

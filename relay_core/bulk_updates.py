@@ -1,6 +1,7 @@
 """Coalesced Hub outcomes, reply links and throttled progress for bulk campaigns."""
 import time
 import frappe
+from frappe.exceptions import QueueOverloaded
 from relay_core.settings import value as connection_value
 
 RECIPIENT = 'Relay Campaign Recipient'
@@ -62,8 +63,8 @@ def apply_rows(rows):
         table, values = derived(('request_key', 'message_id', 'delivery_id', 'code', 'reason'), groups[status])
         frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` r JOIN ({table}) u ON r.request_key=u.request_key
             SET r.status=%s, r.provider_id=IF(u.message_id='', r.provider_id, u.message_id),
-            r.delivery_id=u.delivery_id{failure}, r.modified=NOW(6) WHERE r.status IN %s''',
-            (*values, status, lower(status)))
+            r.delivery_id=u.delivery_id{failure}, r.modified=%s WHERE r.status IN %s''',
+            (*values, status, frappe.utils.now_datetime(), lower(status)))
     names = frappe.get_all(RECIPIENT, filters={'request_key': ['in', [row['key'] for row in rows]]},
                            pluck='campaign', distinct=True, limit_page_length=0)
     from relay_core.bulk_timeline import apply
@@ -76,7 +77,8 @@ def reconcile_stale(doc):
     """Read by request key the rows Hub has held for STALE_HOURS and apply what Hub reports. A lookup never
     sends again. A row without a final outcome becomes Uncertain, so the campaign can complete."""
     rows = frappe.db.sql(f'''SELECT request_key, delivery_id FROM `tab{RECIPIENT}` WHERE campaign=%s AND status='Queued'
-        AND modified < NOW() - INTERVAL {STALE_HOURS} HOUR ORDER BY modified LIMIT {STALE_BATCH}''', doc.name, as_dict=True)
+        AND modified < %s ORDER BY modified LIMIT {STALE_BATCH}''', (doc.name, frappe.utils.add_to_date(None, hours=-STALE_HOURS, as_datetime=True)),
+        as_dict=True)
     if not rows:
         return
     from relay_core import whatsapp
@@ -127,10 +129,11 @@ def open_reply_window(hours):
 def reply_window_open():
     until = frappe.cache.get_value(REPLY_GATE)
     if until is None:
-        latest = frappe.db.sql('''SELECT MAX(UNIX_TIMESTAMP(COALESCE(finished_at, NOW())) + reply_window_hours * 3600)
+        now = frappe.utils.now_datetime()  # The stored times have the site's clock; the database may have another zone.
+        left = frappe.db.sql('''SELECT MAX(TIMESTAMPDIFF(SECOND, %s, COALESCE(finished_at, %s)) + reply_window_hours * 3600)
             FROM `tabRelay Campaign` WHERE operation IN ('templates.send', 'messages.send', 'messages.media')
-            AND started_at IS NOT NULL''')[0][0]
-        until = float(latest or 0)
+            AND started_at IS NOT NULL''', (now, now))[0][0]
+        until = time.time() + float(left) if left is not None else 0.0
         frappe.cache.set_value(REPLY_GATE, until, expires_in_sec=600)
     return float(until) > time.time()
 
@@ -148,12 +151,12 @@ def link_reply(row):
     if not match:
         match = frappe.db.sql(f'''SELECT r.name, r.campaign FROM `tab{RECIPIENT}` r JOIN `tabRelay Campaign` c ON c.name=r.campaign
             WHERE r.destination=%s AND r.attempted=1 AND r.status IN {REACHABLE}
-            AND c.started_at >= NOW() - INTERVAL c.reply_window_hours HOUR ORDER BY r.creation DESC LIMIT 1''',
-            row['from'], as_dict=True)
+            AND c.started_at >= %s - INTERVAL c.reply_window_hours HOUR ORDER BY r.creation DESC LIMIT 1''',
+            (row['from'], frappe.utils.now_datetime()), as_dict=True)
     if not match:
         return None
-    frappe.db.sql(f'UPDATE `tab{RECIPIENT}` SET replied_at=NOW(6), reply_provider_id=%s WHERE name=%s AND replied_at IS NULL',
-                  (row['id'], match[0].name))
+    frappe.db.sql(f'UPDATE `tab{RECIPIENT}` SET replied_at=%s, reply_provider_id=%s WHERE name=%s AND replied_at IS NULL',
+                  (frappe.utils.now_datetime(), row['id'], match[0].name))
     changed(match[0].campaign)
     return match[0].name
 
@@ -165,7 +168,10 @@ def changed(name):
 
 def mark(name):
     if frappe.cache.execute_command('SADD', frappe.cache.make_key(DIRTY), name):
-        frappe.enqueue('relay_core.bulk_updates.refresh', name=name, queue=QUEUE, timeout=120)
+        try:
+            frappe.enqueue('relay_core.bulk_updates.refresh', name=name, queue=QUEUE, timeout=120)
+        except QueueOverloaded:
+            pass  # The work that changed the campaign is committed; recover() refreshes what is still marked.
 
 
 def refresh(name):
@@ -176,7 +182,16 @@ def refresh(name):
         time.sleep(delay)
     frappe.cache.srem(DIRTY, name)  # Before the snapshot: a later change marks again and gets its own refresh.
     frappe.db.commit()  # A fresh snapshot: count what committed during the wait.
-    publish(name, recount(name))
+    progress = recount(name)
+    from relay_core.flows.campaign_runs import sync
+    from relay_core.campaign_attention import store
+    try:
+        sync(name)
+        progress = {**progress, 'attention': store(name)}
+    except frappe.QueryDeadlockError:  # It met an answer being written: the next refresh does it again.
+        frappe.db.rollback()
+        mark(name)
+    publish(name, progress)
     frappe.cache.set_value(PUBLISHED + name, time.time(), expires_in_sec=60)
 
 
@@ -200,14 +215,19 @@ def tally(rows):
             'read': count('Read'), 'failed': count('Failed', 'Rejected'), 'replied': sum(row[2] for row in rows)}
 
 
-def recount(name):
-    from relay_core.bulk_campaigns import lock_campaign
-    status = lock_campaign(name)  # Before the count: the counts and the status written below are current.
+def live_counts(name) -> dict:
+    """The counters from the rows themselves; the campaign's own fields follow a moment later. total leaves out skipped rows."""
     # A reply counts once Hub reports the provider ID of a send that did not fail.
     rows = frappe.db.sql(f'''SELECT status, COUNT(*), CAST(SUM(replied_at IS NOT NULL AND IFNULL(provider_id, '')!=''
         AND status NOT IN ('Failed', 'Rejected')) AS SIGNED)
         FROM `tab{RECIPIENT}` WHERE campaign=%s GROUP BY status''', name)
-    counts = tally([(status, int(total), int(replied or 0)) for status, total, replied in rows])
+    return tally([(status, int(total), int(replied or 0)) for status, total, replied in rows])
+
+
+def recount(name):
+    from relay_core.bulk_campaigns import lock_campaign
+    status = lock_campaign(name)  # Before the count: the counts and the status written below are current.
+    counts = live_counts(name)
     values = {key + '_count': value for key, value in counts.items()}
     if status == 'Running' and counts['queued'] == 0:
         values.update(status='Completed', finished_at=frappe.utils.now_datetime())

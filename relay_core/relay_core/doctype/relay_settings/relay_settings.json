@@ -41,6 +41,9 @@
     "opt_out_section",
     "opt_out_keywords",
     "opt_in_keywords",
+    "ticket_section",
+    "ticket_reopen_days",
+    "ticket_owner_by_managers",
     "onboarding_section",
     "hub_origin",
     "enrolled_at",
@@ -288,6 +291,26 @@
       "fieldtype": "Small Text",
       "default": "START",
       "description": "One per line. An incoming message that is exactly one of these words opts the number back in."
+    },
+    {
+      "fieldname": "ticket_section",
+      "label": "Tickets",
+      "fieldtype": "Section Break",
+      "collapsible": 1
+    },
+    {
+      "fieldname": "ticket_reopen_days",
+      "label": "Open a closed ticket again within (days)",
+      "fieldtype": "Select",
+      "options": "\n0\n1\n3\n7\n14\n30",
+      "description": "A customer who writes again within these days opens the closed ticket. Empty or 0 never opens it."
+    },
+    {
+      "fieldname": "ticket_owner_by_managers",
+      "label": "Only managers give a ticket its owner",
+      "fieldtype": "Check",
+      "default": "0",
+      "description": "Off: everyone who works a ticket without an owner may take it. Moving a ticket that has an owner is always for managers."
     },
     {
       "fieldname": "onboarding_section",

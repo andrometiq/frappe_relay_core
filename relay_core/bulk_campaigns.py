@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import mimetypes
+import random
 import re
 import time
 import zipfile
@@ -12,7 +13,7 @@ import frappe
 from relay_core.business_access import document_name
 from frappe.exceptions import DoesNotExistError, PermissionError, ValidationError
 from redis.exceptions import LockError
-from relay_core import bulk_sheet, campaign_polls, service_window, whatsapp, locks
+from relay_core import bulk_sheet, campaign_drafts, campaign_flow_report, campaign_flows, campaign_polls, service_window, whatsapp, locks
 from relay_core.automation.contracts import canonical
 from relay_core.automation.service import internal_save
 from relay_core.hub_channels import hub_arguments
@@ -31,6 +32,7 @@ SLICE_SECONDS = 45
 JOB_TIMEOUT = 1800  # A 100,000-row import; a send slice ends long before.
 RETRY_SECONDS = 60
 LOCK_WAIT = 10  # A slice notices a pause or cancel within one Hub call or one second of waiting.
+TRIES = 8  # Of a new contact that meets another one in the database.
 WAIT = 'relay-bulk-wait:'
 RETRIES = 'relay-bulk-retries:'
 CANCEL_AFTER = 'relay-bulk-cancel-after:'
@@ -207,7 +209,8 @@ def approved_template(hub, name, language, channel=None):
         for row in page.get('data') or []:
             if row.get('name') == name and row.get('language') == language:
                 if row.get('status') != 'APPROVED':
-                    frappe.throw('Choose an approved template')
+                    from relay_core.flows.start_template import state_problem
+                    frappe.throw('Choose an approved template. ' + state_problem(name, language, str(row.get('status') or '').upper()))
                 return row
         paging = page.get('paging') or {}
         after = (paging.get('cursors') or {}).get('after')
@@ -222,40 +225,35 @@ def template_snapshot(template):
 
 
 @frappe.whitelist(methods=['POST'])
-def create(title, template_name=None, language=None, channel=None, reply_window_hours=72, message=None, poll=0):
+def create(title, template_name=None, language=None, channel=None, reply_window_hours=72, message=None, poll=0, flow=0, usual=0):
     """A Draft campaign that sends an approved template, or with message a text or media message. A poll campaign
-    sends a template with quick reply buttons and asks its poll when a person taps the opt-in button."""
+    sends a template with quick reply buttons and asks its poll when a person taps the opt-in button. A flow campaign
+    continues with the steps of a message flow. usual takes the flow this template had last, when there is one."""
     require_access('Relay Campaign', 'write')
-    title = (title or '').strip() if isinstance(title, str) else ''
-    if not 3 <= len(title) <= 100 or any(c in title for c in '/\\%#?<>'):
-        frappe.throw('Give the campaign a readable title of 3-100 characters')
-    hours = frappe.utils.cint(reply_window_hours)
-    if not 1 <= hours <= 720:
-        frappe.throw('Reply window must be 1-720 hours')
-    if frappe.db.exists('Relay Campaign', title):
-        frappe.throw('A campaign with this title already exists')
+    title, hours = campaign_drafts.checked_title(title), campaign_drafts.checked_hours(reply_window_hours)
     target = campaign_channel(channel)
-    try:
-        if message:
-            operation, snapshot = campaign_message(frappe.parse_json(message))
-            template_name = language = None
-        else:
-            hub, _ = whatsapp.checked_client()
-            operation, snapshot = 'templates.send', template_snapshot(approved_template(hub, template_name, language, target))
-    except whatsapp.HubError as exc:
-        frappe.throw(whatsapp.failure_message(exc))
-    except ValueError as exc:
-        frappe.throw(str(exc))
+    operation, snapshot = campaign_drafts.content(template_name, language, target, message)
+    if message:
+        template_name = language = None
     if frappe.utils.cint(poll):
         if message or not campaign_polls.template_buttons(snapshot):
             frappe.throw('A poll campaign needs a template with a quick reply button')
         snapshot['poll'] = {}
+    if frappe.utils.cint(flow):
+        from relay_core import features
+        features.require('flows')
+        if 'poll' in snapshot or message or not campaign_polls.template_buttons(snapshot):
+            frappe.throw('A message flow campaign needs a template with a quick reply button')
+        snapshot['flow'] = {}
+    name = campaign_drafts.free_name(title)
     doc = frappe.get_doc(dict(doctype='Relay Campaign', title=title, channel=target, operation=operation,
         template_name=template_name, language=language, arguments=canonical(snapshot),
         status='Draft', account=connection_value('relay_hub_account'), country=channel_region(target),
-        reply_window_hours=hours, request_key='bulk-' + hashlib.sha256(title.encode()).hexdigest()[:40]))
+        reply_window_hours=hours, request_key='bulk-' + hashlib.sha256(name.encode()).hexdigest()[:40]))
     phase(doc, 'Created', validated=False)
     internal_save(doc, new=True)
+    if frappe.utils.cint(usual):
+        campaign_drafts.take_usual(doc)
     return read(doc.name)
 
 
@@ -410,18 +408,25 @@ def parsed(value):
 
 @frappe.whitelist(methods=['POST'])
 def create_with_rows(title, rows, message=None, template_name=None, language=None, mapping=None, start=0,
-                     channel=None, reply_window_hours=72):
+                     channel=None, reply_window_hours=72, flow=None, buttons=None):
     """A campaign whose recipients are JSON objects of column -> value; start=1 starts sending at once.
-    Without a mapping, columns are matched by name as for a sheet."""
+    Without a mapping, columns are matched by name as for a sheet. flow makes it a message flow campaign; without buttons
+    they lead where the flow says."""
     require_access('Relay Campaign', 'write')
     numbered = given_rows(rows)
-    name = create(title, template_name, language, channel, reply_window_hours, message)['name']
-    doc = frappe.get_doc('Relay Campaign', name)
+    name = create(title, template_name, language, channel, reply_window_hours, message, flow=int(bool(flow)))['name']
+    if flow:
+        campaign_flows.configure(name, flow, parsed(buttons))
+    take_rows(frappe.get_doc('Relay Campaign', name), numbered, mapping)
+    return control(name, 'start') if frappe.utils.cint(start) else read(name)
+
+
+def take_rows(doc, numbered, mapping=None):
+    """Check and keep the first JSON rows of a campaign."""
     header = list(dict.fromkeys(column for _, row in numbered for column in row))
     fields = json.loads(doc.arguments)['fields']
-    mapping = parsed(mapping)
     try:
-        doc.column_map = canonical(bulk_sheet.check_mapping(mapping or bulk_sheet.suggest(header, fields), header, fields))
+        doc.column_map = canonical(bulk_sheet.check_mapping(parsed(mapping) or bulk_sheet.suggest(header, fields), header, fields))
     except ValueError as exc:
         frappe.throw(str(exc))
     fixed_file(doc)
@@ -430,8 +435,7 @@ def create_with_rows(title, rows, message=None, template_name=None, language=Non
     phase(doc, 'Validated', validated=True)
     internal_save(doc)
     from relay_core.bulk_updates import changed
-    changed(name)
-    return control(name, 'start') if frappe.utils.cint(start) else read(name)
+    changed(doc.name)
 
 
 @frappe.whitelist(methods=['POST'])
@@ -540,6 +544,9 @@ def add_rows(doc, rows, seen):
         destination, values, problem = bulk_sheet.prepare_row(row, mapping, fields, doc.country, header_file, zip_files)
         if destination and media_problem:
             problem = media_problem
+        person = bulk_sheet.person_name(row, mapping['phone'])
+        if values and person:
+            values['person'] = person
         if doc.source_file and not doc.recipient_filters:
             values = values or {'values': {}}
             if not destination:
@@ -548,7 +555,7 @@ def add_rows(doc, rows, seen):
                 values['contact_status'] = 'existing'
                 problem = problem or enrolled[destination]
             else:
-                contact_status, contact_problem = sheet_contact(doc.channel, destination)
+                contact_status, contact_problem = sheet_contact(doc.channel, destination, person)
                 enrolled[destination] = contact_problem
                 values['contact_status'] = contact_status
                 problem = problem or contact_problem
@@ -566,13 +573,15 @@ def add_rows(doc, rows, seen):
     insert_chunk(doc, chunk)
 
 
-def sheet_contact(channel, number):
-    """Use the existing enrollment path, holding its person lock through commit.
+def sheet_contact(channel, number, person=''):
+    """Use the existing enrollment path, holding its person lock through commit. `person` names only a contact made here;
+    a contact that exists keeps its name.
 
     The indexed lookup also preserves revoked bindings and opt-outs. A fresh transaction
     inside the lock sees another campaign's committed endpoint before creating anything.
     """
     from relay_core.contact_lifecycle import endpoint_key, sibling_contact, whatsapp_contact
+    from relay_core.contacts import sheet_name
     if not bulk_sheet.sheet_phone('+' + number, ''):
         return 'invalid', 'Invalid phone number'
     with locks.lock('relay-whatsapp-person:' + number, timeout=30):
@@ -581,12 +590,20 @@ def sheet_contact(channel, number):
                                        ['relay_contact', 'verified'], as_dict=True, for_update=True)
         if existing:
             return 'existing', None if existing.verified else 'Endpoint verification revoked'
-        try:
-            relay = sibling_contact(channel, number) or whatsapp_contact(channel, number, locked=True)
-            frappe.db.commit()  # Enrollment must be visible before the Redis lock is released.
-        except Exception:
-            frappe.db.rollback()
-            raise
+        name = sheet_name(person)
+        for attempt in range(TRIES):
+            try:
+                relay = sibling_contact(channel, number) or whatsapp_contact(channel, number, name, locked=True)
+                frappe.db.commit()  # Enrollment must be visible before the Redis lock is released.
+                break
+            except Exception as error:
+                frappe.db.rollback()
+                if isinstance(error, frappe.QueryDeadlockError) and attempt < TRIES - 1:
+                    time.sleep(random.uniform(.01, .05) * (attempt + 1))  # Another import made a contact at the same moment.
+                elif name:
+                    name = ''  # A name the contacts refuse must not stop the whole sheet: the number stands in for it.
+                else:
+                    raise
         return ('created', None) if relay else ('existing', 'Contact binding needs review')
 
 
@@ -707,7 +724,9 @@ def read(name, after=None, status=None):
             'validated': snapshot.get('validated', bool(doc.column_map) and not doc.last_error),
             'phases': snapshot.get('phases', []), 'file_issues': snapshot.get('file_issues', []),
             'poll': campaign_polls.summary(name, snapshot) if 'poll' in snapshot else None,
+            'flow': campaign_flow_report.summary(doc, snapshot) if campaign_flows.is_flow(snapshot) else None,
             'contact_counts': contact_counts(name) if doc.source_file else None,
+            **campaign_drafts.details(doc, snapshot),
             'recipients': rows[:50], 'next': rows[49].sheet_row if len(rows) > 50 else None}
 
 
@@ -728,9 +747,9 @@ def counts(doc):
 
 
 @frappe.whitelist(methods=['POST'])
-def control(name, action, scheduled_at=None):
+def control(name, action, scheduled_at=None, check=None, expected_recipients=None):
     """Start, schedule, pause, resume or cancel. A schedule runs the start checks now and starts at scheduled_at
-    in the site time zone."""
+    in the site time zone. check and expected_recipients are what the person saw: another state now is refused."""
     transitions = {'start': (('Draft', 'Scheduled'), 'Running'), 'schedule': (('Draft',), 'Scheduled'),
                    'unschedule': (('Scheduled',), 'Draft'), 'pause': (('Running',), 'Paused'),
                    'resume': (('Paused',), 'Running'), 'cancel': (('Draft', 'Scheduled', 'Running', 'Paused'), 'Cancelling')}
@@ -748,6 +767,8 @@ def control(name, action, scheduled_at=None):
         doc = bulk(name, allowed)
         if checked:
             check_validation(doc)
+            if action != 'resume':
+                campaign_drafts.check_seen(doc, check, expected_recipients)
             doc.execution_user = frappe.session.user
             doc.update(media)
         if target == 'Running':
@@ -757,6 +778,7 @@ def control(name, action, scheduled_at=None):
         if target in ('Scheduled', 'Draft'):
             doc.scheduled_at = scheduled_at if target == 'Scheduled' else None
         doc.status, doc.last_error = target, ''
+        campaign_flows.on_control(doc, action)
         phase(doc, target)
         internal_save(doc)
     if target in ('Running', 'Cancelling'):
@@ -778,10 +800,10 @@ def retry_failed(name):
         doc = bulk(name)
         if not retry_needed(doc):
             return read(name)
-        attempt = 1 + sum(entry['phase'] == 'Retrying failed' for entry in json.loads(doc.arguments).get('phases', []))
+        attempt = next_attempt(doc)
         frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Pending', reason='', error_code=0, delivery_id='',
-            provider_id=NULL, attempted=0, request_key=CONCAT(recipient_key, %s), modified=NOW(6)
-            WHERE campaign=%s AND status='Failed' ''', (f'-retry{attempt}', name))
+            provider_id=NULL, attempted=0, request_key=CONCAT(recipient_key, %s), modified=%s
+            WHERE campaign=%s AND status='Failed' ''', (f'-retry{attempt}', frappe.utils.now_datetime(), name))
         from relay_core.bulk_updates import open_reply_window
         open_reply_window(doc.reply_window_hours)
         doc.update(media)
@@ -795,6 +817,11 @@ def retry_failed(name):
     from relay_core.bulk_updates import changed
     changed(name)
     return read(name)
+
+
+def next_attempt(doc):
+    """The number in the keys of the messages that go out again; both ways of sending again count on together."""
+    return 1 + sum(entry['phase'] in ('Retrying failed', 'Sending again') for entry in json.loads(doc.arguments).get('phases', []))
 
 
 def retry_needed(doc):
@@ -811,7 +838,7 @@ def check_ready(doc):
         hub, _ = whatsapp.checked_client()
         if doc.operation == 'templates.send':
             step = 'template'
-            approved_template(hub, doc.template_name, doc.language, doc.channel)
+            campaign_flows.check_start(doc, approved_template(hub, doc.template_name, doc.language, doc.channel))
         step = 'media upload'
         return media_upload(hub, doc)
     except ValidationError as exc:
@@ -840,6 +867,8 @@ def check_validation(doc):
         frappe.throw('Validate recipients before sending')
     if not campaign_polls.is_ready(snapshot):
         frappe.throw('Set up the poll question and buttons before sending')
+    if problem := campaign_flows.not_ready(doc, snapshot):
+        frappe.throw(frappe.utils.escape_html(problem))
     if doc.status == 'Draft' and doc.last_error:
         frappe.throw('The last import failed. Fix the file and import the recipients again')
     if doc.status == 'Draft' and not frappe.db.exists(RECIPIENT, {'campaign': doc.name, 'status': 'Pending'}):
@@ -1037,8 +1066,8 @@ def without_opted_out(doc, rows):
     for numbers, reason in ((opted_out, OPTED_OUT), (blocked - opted_out, 'Endpoint verification revoked')):
         skipped = tuple(row.name for row in rows if row.destination in numbers)
         if skipped:
-            frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Skipped', reason=%s, modified=NOW(6)
-                WHERE name IN %s AND status='Pending' ''', (reason, skipped))
+            frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Skipped', reason=%s, modified=%s
+                WHERE name IN %s AND status='Pending' ''', (reason, frappe.utils.now_datetime(), skipped))
     if opted_out or blocked:
         frappe.db.commit()
         from relay_core.bulk_updates import changed
@@ -1051,8 +1080,8 @@ def within_window(doc, rows):
     reachable = service_window.open_numbers(doc.channel, [row.destination for row in rows])
     closed = tuple(row.name for row in rows if row.destination not in reachable)
     if closed:
-        frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Failed', reason=%s, modified=NOW(6)
-            WHERE name IN %s AND status='Pending' ''', (OUTSIDE_WINDOW, closed))
+        frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Failed', reason=%s, modified=%s
+            WHERE name IN %s AND status='Pending' ''', (OUTSIDE_WINDOW, frappe.utils.now_datetime(), closed))
         frappe.db.commit()
         from relay_core.bulk_updates import changed
         changed(doc.name)
@@ -1078,8 +1107,8 @@ def admit(rows, deliveries):
         if status in ('Queued', 'Uncertain'):
             held.add(row.request_key)
         frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status=%s, delivery_id=%s, reason=%s, attempted=1,
-            modified=NOW(6) WHERE name=%s AND status='Pending' ''',
-            (status, str((delivery or {}).get('id') or ''), reason, row.name))
+            modified=%s WHERE name=%s AND status='Pending' ''',
+            (status, str((delivery or {}).get('id') or ''), reason, frappe.utils.now_datetime(), row.name))
     return held
 
 
@@ -1087,7 +1116,7 @@ def cancel_remaining(doc, deadline):
     """Cancel every row Hub still holds, paging past rows Hub already sends. True when time ran out.
     A Hub refusal keeps the campaign Cancelling with the reason; the refused row is tried again."""
     if not in_chunks(doc.name, 'Pending', lambda names: frappe.db.sql(f'''UPDATE `tab{RECIPIENT}` SET status='Cancelled',
-        modified=NOW(6) WHERE name IN %s AND status='Pending' ''', (names,)), deadline=deadline):
+        modified=%s WHERE name IN %s AND status='Pending' ''', (frappe.utils.now_datetime(), names)), deadline=deadline):
         return True
     hub = whatsapp.client()
     has_attachments = bool(json.loads(doc.column_map or '{}').get('header_attachment'))

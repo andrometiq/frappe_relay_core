@@ -7,11 +7,14 @@ from uuid import uuid4
 
 import frappe
 from frappe import ValidationError
+from frappe.exceptions import QueueOverloaded
 from frappe.utils.background_jobs import (
     RQ_JOB_FAILURE_TTL, RQ_RESULTS_TTL, create_job_id, get_queue, truncate_failed_registry,
 )
 from redis.exceptions import WatchError
 from rq import Callback
+
+from relay_core.inbound import retry_callback
 
 
 QUEUE = 'default'
@@ -21,6 +24,7 @@ WAKE_TTL = 120
 HANDLERS = (
     # First, so a poll tap is recorded before any handler that skips it.
     'relay_core.campaign_polls.on_message',
+    'relay_core.campaign_flows.on_message',
     'relay_core.translations.on_message',
     'relay_core.voice_transcripts.on_message',
     'relay_core.automation.service.on_message',
@@ -40,7 +44,8 @@ def after_message_commit(handler):
             return
         if not doc.flags.get('relay_deferred_message_hooks'):
             doc.flags.relay_deferred_message_hooks = True
-            frappe.db.after_commit.add(wake)
+            # Ahead of the answers to a campaign that wait on this queue.
+            frappe.db.after_commit.add(lambda: wake(at_front=True))
     return on_message
 
 
@@ -68,7 +73,7 @@ class Drain:
             return 0
         """, 1, self.signal_key, token)
 
-    def wake(self):
+    def wake(self, at_front=False):
         """Publish the reservation and RQ job in one Redis transaction."""
         try:
             queue = get_queue(self.queue)
@@ -94,7 +99,7 @@ class Drain:
                             kwargs=dict(site=frappe.local.site, user=frappe.session.user,
                                 method=self.method, event=None, job_name=self.method, is_async=True,
                                 kwargs=dict(self.kwargs, token=token)),
-                            timeout=120, job_id=create_job_id(f'{self.job}:{token}'),
+                            timeout=120, job_id=create_job_id(f'{self.job}:{token}'), at_front=at_front,
                             failure_ttl=frappe.conf.get('rq_job_failure_ttl') or RQ_JOB_FAILURE_TTL,
                             result_ttl=frappe.conf.get('rq_results_ttl') or RQ_RESULTS_TTL,
                             on_failure=Callback(truncate_failed_registry), pipeline=pipe)
@@ -137,8 +142,8 @@ AUTOMATION = Drain(QUEUE, 'relay_core.automation.queue.drain', signal='relay-mes
                    job='relay-message-automation-drain', lock='relay-hooks')
 
 
-def wake():
-    return AUTOMATION.wake()
+def wake(at_front=False):
+    return AUTOMATION.wake(at_front)
 
 
 def recover():
@@ -148,6 +153,7 @@ def recover():
         wake()
 
 
+@retry_callback
 def _process(message):
     # The acknowledgement and all hook intents share this transaction. Death
     # before commit rolls both back; death afterwards cannot replay the hooks.
@@ -185,6 +191,11 @@ def drain(token=None):
                 for message in messages:
                     try:
                         _process(message)
+                    except QueueOverloaded:
+                        # Too many jobs wait, as after a campaign that thousands answer. The message stays Pending, in
+                        # its order; no wake, or the drain would spin until there is room. The scheduler goes on.
+                        frappe.db.rollback()
+                        return count
                     except (ValueError, ValidationError) as error:
                         # Configuration failures belong to this message, not the site.
                         # Roll back partial hook intents before recording triage.

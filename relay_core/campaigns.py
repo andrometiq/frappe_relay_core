@@ -41,8 +41,9 @@ def channels():
 
 
 @frappe.whitelist(methods=['GET'])
-def directory(after=None,query='',status=None,limit=30,with_total=0):
-    """Campaigns by name, `limit` per page; `with_total` adds `total`, the readable campaigns that match on every page."""
+def directory(after=None,query='',status=None,limit=30,with_total=0,sort=None):
+    """Campaigns by name, or with sort=newest by the time they were sent, before that made; `limit` per page. `with_total` adds
+    `total`, the readable campaigns that match on every page."""
     require_access('Relay Campaign')
     from relay_core.api import page_size
     limit=page_size(limit)
@@ -53,10 +54,14 @@ def directory(after=None,query='',status=None,limit=30,with_total=0):
     filters={'status':status} if status else {}
     pattern=f'%{query}%'
     or_filters=[['Relay Campaign','name','like',pattern],['Relay Campaign','title','like',pattern]] if query else None
+    if sort not in (None,'','name','newest'):frappe.throw('Invalid campaign order')
+    if sort=='newest':
+        from relay_core.campaign_list import newest
+        return newest(after,query,filters,limit,frappe.utils.cint(with_total))
     page={'total':readable_count(filters,or_filters)} if frappe.utils.cint(with_total) else {}
     if after:filters['name']=['>',after]
     rows=frappe.get_list('Relay Campaign',filters=filters,or_filters=or_filters,
-        fields=['name','title','status','creation','operation','template_name','total_count','sent_count','replied_count'],order_by='name asc',page_length=limit+1)
+        fields=['name','title','status','creation','operation','template_name','total_count','sent_count','replied_count','flow_state','flow','attention_count','started_at','scheduled_at'],order_by='name asc',page_length=limit+1)
     items=[]
     for row in rows[:limit]:
         try:campaign(row.name)
@@ -68,15 +73,19 @@ def directory(after=None,query='',status=None,limit=30,with_total=0):
 def readable_count(filters,or_filters=None):
     """The campaigns under these filters that `campaign` lets the user read, in one COUNT query: a readable channel and,
     when the campaign names a business record, a record the user reaches."""
+    from relay_core.queue_counts import count
+    return count(readable_query(filters,or_filters,['name']))
+
+
+def readable_query(filters,or_filters,fields):
     from pypika import Criterion
     from pypika.terms import LiteralValue
     from relay_core.business_access import allowed_types,record_query
-    from relay_core.queue_counts import count
     table=frappe.qb.DocType('Relay Campaign')
     records=[(table.business_doctype==doctype)&LiteralValue(f'`tabRelay Campaign`.business_name IN ({record_query(doctype)})')
              for doctype in sorted(allowed_types())]
-    search=frappe.qb.get_query('Relay Campaign',filters=filters,or_filters=or_filters,fields=['name'],order_by='',ignore_permissions=False)
-    return count(search.where(table.channel.isin(frappe.get_list('Relay Channel',pluck='name') or ['']))
+    search=frappe.qb.get_query('Relay Campaign',filters=filters,or_filters=or_filters,fields=fields,order_by='',ignore_permissions=False)
+    return (search.where(table.channel.isin(frappe.get_list('Relay Channel',pluck='name') or ['']))
                  .where(Criterion.any([table.business_doctype.isnull(),table.business_doctype=='',*records])))
 
 
@@ -157,7 +166,7 @@ def record_message(row):
     if provider=='Telegram':context['chat_id']=int(row.destination)
     if provider=='Email':
         context['subject']=args['subject'];data['email']={'subject':args['subject'],'to':[row.destination],'cc':[],'attachments':[]}
-    frappe.get_doc(dict(doctype='Relay Message',relay_contact=contact,channel=doc.channel,direction='Outgoing',
+    frappe.get_doc(dict(doctype='Relay Message',automatic=1,relay_contact=contact,channel=doc.channel,direction='Outgoing',
         status={'delivered':'Delivered','read':'Read'}.get(row.delivery_status,'Sent'),content=text,message_type='text',message_data=canonical(data),
         provider_id=row.provider_id,sender_endpoint=row.destination,provider_context=canonical(context),provider_message_key=key,
         source_key=row.request_key,conversation_key=conversation_key(doc.channel,row.destination,context))).insert(ignore_permissions=True)

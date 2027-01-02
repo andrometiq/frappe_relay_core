@@ -75,7 +75,7 @@ class Driver:
         from relay_core.automation import queue
         from relay_core.hub import HubClient
         hub = lambda client, name, arguments: self.hub(name, arguments)
-        with patch.object(frappe, 'enqueue', side_effect=self.collect), patch.object(queue.Drain, 'wake', lambda self: None), \
+        with patch.object(frappe, 'enqueue', side_effect=self.collect), patch.object(queue.Drain, 'wake', lambda self, at_front=False: None), \
                 patch.object(frappe, 'publish_realtime'), patch.object(HubClient, 'call_tool', hub):
             yield
             # After-commit hooks, such as the automation drain wake, must run while still patched.

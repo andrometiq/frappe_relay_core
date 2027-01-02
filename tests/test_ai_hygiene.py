@@ -26,7 +26,8 @@ class MissingConversationModuleTests(unittest.TestCase):
                 patch.object(hand_over.ai_features, 'is_enabled', return_value=True), \
                 patch.object(hand_over.features, 'is_automation_allowed', return_value=True), \
                 patch('relay_core.opt_out.keywords', return_value=set()), \
-                patch('relay_core.campaign_polls.claims', return_value=False):
+                patch('relay_core.campaign_polls.claims', return_value=False), \
+                patch('relay_core.campaign_flows.claims', return_value=False):
             self.assertIsNone(hand_over.live_agent_skill(doc))
             self.assertIs(hand_over._CONVERSATION_AVAILABLE, False)
             self.assertFalse(hand_over.handles(doc))

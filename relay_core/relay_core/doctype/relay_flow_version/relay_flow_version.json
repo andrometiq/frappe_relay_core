@@ -12,10 +12,13 @@
     "execution_user",
     "business_doctype",
     "channel",
+    "template_name",
+    "language",
     "template_button",
     "legacy_version",
     "command",
-    "keywords"
+    "keywords",
+    "settings"
   ],
   "fields": [
     {
@@ -49,8 +52,7 @@
       "fieldname": "business_doctype",
       "label": "Business Doctype",
       "fieldtype": "Link",
-      "options": "DocType",
-      "reqd": 1
+      "options": "DocType"
     },
     {
       "fieldname": "channel",
@@ -58,6 +60,17 @@
       "fieldtype": "Link",
       "options": "Relay Channel",
       "reqd": 1
+    },
+    {
+      "fieldname": "template_name",
+      "fieldtype": "Data",
+      "label": "Template",
+      "description": "The approved template whose buttons start this flow in a campaign"
+    },
+    {
+      "fieldname": "language",
+      "fieldtype": "Data",
+      "label": "Template language"
     },
     {
       "fieldname": "template_button",
@@ -80,6 +93,12 @@
       "fieldname": "keywords",
       "fieldtype": "Small Text",
       "label": "Keywords"
+    },
+    {
+      "fieldname": "settings",
+      "fieldtype": "Code",
+      "label": "Settings",
+      "options": "JSON"
     }
   ],
   "permissions": [
@@ -91,5 +110,6 @@
       "print": 1
     }
   ],
-  "track_changes": 1
+  "track_changes": 1,
+  "modified": "2027-01-02 15:00:00.000000"
 }

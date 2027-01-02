@@ -24,18 +24,20 @@ RULES: dict[str, tuple[str, ...]] = {
     'reply_context': ('chat',), 'messages_list': ('chat',), 'contacts_read': ('chat',), 'chat_mark_read': ('chat',),
     'chat_claim': ('chat',), 'chat_release': ('chat',), 'chat_typing': ('chat',), 'tickets_list': ('chat',), 'chat_comment_add': ('chat', 'messages'),
     'messages_read_one': ('message',), 'messages_media_read': ('message',), 'messages_document_read': ('message',),
-    'message_feedback_list': ('message',), 'message_feedback_add': ('message',), 'send_status': ('message',),
+    'message_feedback_list': ('message',), 'message_feedback_add': ('message',), 'send_status': ('sent',),
     'send_retry': ('message',), 'chat_send_text': ('message',), 'chat_send_choices': ('message',),
     'chat_send_other': ('message', 'sticker'), 'chat_send_file': ('file_target', 'message_channel'), 'chat_send_media': ('number',),
     'chat_send_template': ('number', 'business'), 'chat_send_email': ('message', 'message_channel', 'emails'), 'chat_start': ('person', 'business'),
     'app_tools_list': ('message',), 'app_tool_call': ('message',), 'app_tools_run_code': ('message',),
-    'app_tool_send_file': ('message',), 'chat_send_staff_file': ('message',), 'chat_send_update_template': ('message',), 'tickets_create': ('messages',), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
+    'app_tool_send_file': ('message',), 'chat_send_staff_file': ('message',), 'chat_send_update_template': ('message',), 'tickets_create': ('messages',), 'tickets_keep': ('messages', 'kept'),
+    'tickets_checked': ('message',), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
     'memory_read': ('memory',),
 }
 # check: what it requires, for docs/mcp.md.
 CHECKS = {
     'chat': '`contact` is the scope chat', 'person': '`contact` is the Frappe Contact of the scope chat',
-    'message': '`message` is a message of the scope chat', 'messages': 'every one of `messages` is a message of the scope chat',
+    'message': '`message` is a message of the scope chat',
+    'sent': '`message` is a message of the scope chat, or `action` is a send of the agent itself in that chat; no `batch`', 'messages': 'every one of `messages` is a message of the scope chat',
     'sticker': '`data.sticker_message`, when given, is a message of the scope chat',
     'number': '`number` on `channel` is a verified endpoint of the scope chat',
     'file_target': '`message` is a message of the scope chat, or `number` on `channel` is its verified endpoint',
@@ -43,6 +45,7 @@ CHECKS = {
     'emails': 'every `to` and `cc` address is a verified endpoint of the scope chat on `channel`',
     'business': '`business_doctype` and `business_name`, when given, are a scope record',
     'memory': '`contact`, when given, is the scope chat; else `record_doctype` and `record_name` are a scope record',
+    'kept': '`ticket`, when given, is a ticket of the scope chat',
     'ticket': '`name` is a ticket of the scope chat (its first message is from that chat)',
 }
 
@@ -73,6 +76,16 @@ class Scope:
 
     def has_message(self, arguments) -> bool:
         return self.is_chat_message(arguments.get('message'))
+
+    def has_sent(self, arguments) -> bool:
+        if arguments.get('batch'):
+            return False
+        return self.is_own_send(arguments['action']) if arguments.get('action') else self.has_message(arguments)
+
+    def is_own_send(self, action) -> bool:
+        row = frappe.db.get_value('Relay Message Action', action, ['owner', 'source_message', 'start_contact'], as_dict=True)
+        return bool(row) and row.owner == frappe.session.user and (
+            self.is_chat_message(row.source_message) if row.source_message else row.start_contact == self.chat)
 
     def has_chat(self, arguments) -> bool:
         return arguments.get('contact') == self.chat
@@ -121,6 +134,9 @@ class Scope:
     def has_ticket(self, arguments) -> bool:
         from relay_core.tickets import contact_tickets
         return arguments.get('name') in contact_tickets(self.chat)
+
+    def has_kept(self, arguments) -> bool:
+        return not arguments.get('ticket') or self.has_ticket({'name': arguments['ticket']})
 
 
 def is_scoped_agent() -> bool:

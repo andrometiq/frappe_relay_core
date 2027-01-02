@@ -22,6 +22,7 @@ SENT = 'relay-mcp-sent:'
 SENT_SECONDS = 86400
 SAVED = 'relay-mcp-saved:'
 LOCK_SECONDS = 120
+AUTOMATIC = ('automation_run', 'flow_run', 'handoff_notice', 'campaign_poll')
 SUBJECT = 'MCP '
 MAX_CLAIM_MINUTES = 30
 CONTACT_ID = re.compile(r'^RELAY-CON-[0-9]{10}$')
@@ -61,8 +62,22 @@ def run(entry, arguments):
         frappe.db.commit()  # Before the lock is released, so the next sender's guard sees this send.
         frappe.cache.set_value(sent_key, 1, expires_in_sec=SENT_SECONDS)
     if isinstance(value, dict):
-        value = dict(value, sent_by=frappe.session.user, via='mcp', client=client_name())
+        value = dict(value, sent_by=frappe.session.user, via='mcp', client=client_name(), **next_step(value.get('status')))
     return value
+
+
+# A send that the Core took but that is not with the customer: the status alone reads like a success.
+SEND_STEPS = {
+    'Rejected': 'NOT SENT. Tell the user. Read the chat again, then send with a new request_key or use send_retry.',
+    'Failed': 'NOT SENT. Tell the user. Read the chat again, then send with a new request_key or use send_retry.',
+    'Uncertain': 'It is not known if this was sent. Repeat the same call with the same request_key; it never sends twice.',
+    'Dispatching': 'Still being sent. Check later with send_status and this action.',
+    'Queued': 'Waiting to be sent. Check later with send_status and this action.',
+}
+
+
+def next_step(status) -> dict:
+    return {'next_step': SEND_STEPS[status]} if status in SEND_STEPS else {}
 
 
 def run_once(entry, arguments):
@@ -90,19 +105,29 @@ def chat_lock(contact):
 def chat_of(arguments, after=None):
     """The Relay Contact a send goes to, after the user's read check, or None when the tool names no chat."""
     from relay_core.permissions import readable_contact
-    contact = None
-    for message in (arguments.get('message'), after):
-        if message and not contact:
-            contact = frappe.db.get_value('Relay Message', message, 'relay_contact')
-    given = arguments.get('contact')
+    message, given = arguments.get('message'), arguments.get('contact')
+    contact = frappe.db.get_value('Relay Message', message, 'relay_contact') if message else None
     if not contact and isinstance(given, str):
         contact = given if CONTACT_ID.match(given) else frappe.db.get_value('Relay Contact', {'contact': given}, 'name')
-    if not contact and arguments.get('number'):
-        contact = frappe.db.get_value('Relay Contact Endpoint', {'endpoint': arguments['number'].lstrip('+'),
-                                                                 'channel': arguments.get('channel')}, 'relay_contact')
+    address = None if contact else address_of(arguments)
+    if address:
+        contact = frappe.db.get_value('Relay Contact Endpoint', {'endpoint': address, 'channel': arguments.get('channel')},
+                                      'relay_contact')
+    if not contact and after:  # The address has no chat on this channel yet; the agent read the person's other chat.
+        contact = frappe.db.get_value('Relay Message', after, 'relay_contact')
     if contact:
         readable_contact(contact)
     return contact
+
+
+def address_of(arguments):
+    """The endpoint a send names itself: a phone number as the send normalizes it, the first email address or a Telegram chat."""
+    if number := arguments.get('number'):
+        from relay_core.identity import phone_number
+        return phone_number(number) or number.lstrip('+')
+    if to := arguments.get('to'):
+        return to[0].lower()
+    return str(arguments['chat_id']) if arguments.get('chat_id') else None
 
 
 def require_unclaimed(contact):
@@ -355,7 +380,7 @@ def actors(messages):
     if not names:
         return {}
     sends = frappe.get_all('Relay Message Action', filters={'outbound_message': ['in', names]},
-                           fields=['name', 'outbound_message', 'owner'])
+                           fields=['name', 'outbound_message', 'owner', 'payload'])
     logged = {row.link_name: json.loads(row.content or '{}').get('client', '') for row in frappe.get_all(
         'Activity Log', filters={'link_doctype': 'Relay Message Action', 'link_name': ['in', [row.name for row in sends]]},
         fields=['link_name', 'content'])} if sends else {}
@@ -368,7 +393,13 @@ def describe(send, logged):
         return {'sent_by': None, 'via': 'system'}
     if send.name in logged:
         return {'sent_by': send.owner, 'via': 'mcp', 'client': logged[send.name]}
-    return {'sent_by': send.owner, 'via': 'automation' if send.owner in ('Administrator', 'Guest') else 'staff'}
+    return {'sent_by': send.owner, 'via': 'automation' if send.owner in ('Administrator', 'Guest') or is_automatic(send) else 'staff'}
+
+
+def is_automatic(send):
+    """The Relay AI and flows send as a user of their own; the payload of the send names their run."""
+    payload = json.loads(send.get('payload') or '{}')
+    return any(payload.get(mark) for mark in AUTOMATIC)
 
 
 def with_actors(rows):

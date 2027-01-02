@@ -12,6 +12,8 @@ relay_core.patches.v1_0.keep_enabled_flows_on
 relay_core.patches.v1_0.rename_tickets_to_short_names
 relay_core.patches.v1_0.add_read_only_role
 relay_core.patches.v1_0.remove_old_agent_delivery_log
+relay_core.patches.v1_0.add_automatic_to_messages
+relay_core.patches.v1_0.mark_messages_of_the_ai
 
 [post_model_sync]
 relay_core.patches.v1_0.use_open_and_closed_ticket_statuses
@@ -33,3 +35,6 @@ relay_core.patches.v1_0.add_template_manager_role
 relay_core.patches.v1_0.use_chat_summary_periods
 relay_core.patches.v1_0.install_v3_indexes
 relay_core.patches.v1_0.install_v3_core_indexes
+relay_core.patches.v1_0.add_ticket_types_with_descriptions
+relay_core.patches.v1_0.fill_campaign_list_and_flow_templates
+relay_core.patches.v1_0.mark_tickets_of_the_same_problem

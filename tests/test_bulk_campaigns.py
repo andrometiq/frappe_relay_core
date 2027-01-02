@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 import frappe
 from frappe import _dict
-from relay_core import bulk_campaigns, bulk_sheet, bulk_updates, inbound, locks
+from relay_core import bulk_campaigns, bulk_sheet, bulk_updates, campaign_drafts, inbound, locks
 from relay_core.hub import HubError
 
 
@@ -70,7 +70,8 @@ class SheetTests(unittest.TestCase):
             raise frappe.ValidationError(message)
         fake = SimpleNamespace(db=Mock(exists=Mock(return_value=False)), utils=frappe.utils, throw=throw)
         with patch.object(bulk_campaigns, 'require_access'), patch.object(bulk_campaigns, 'campaign_channel', return_value='WA'), \
-                patch.object(bulk_campaigns, 'frappe', fake), \
+                patch.object(bulk_campaigns, 'frappe', fake), patch.object(campaign_drafts, 'frappe', fake), \
+                patch.object(campaign_drafts, 'keep'), \
                 patch.object(bulk_campaigns.whatsapp, 'checked_client', return_value=(hub, {})), \
                 patch('relay_core.whatsapp_templates.overlay', side_effect=lambda page: page):
             with self.assertRaisesRegex(frappe.ValidationError, 'OTP buttons'):
@@ -205,6 +206,10 @@ class UpdateContractTests(unittest.TestCase):
             self.check([self.row], account='another-site')
 
 
+# The site's clock in these tests; the database's own is never used.
+CLOCK = SimpleNamespace(now_datetime=lambda: 'now', add_to_date=lambda date=None, **change: ('now', change))
+
+
 class ApplyTests(unittest.TestCase):
     def test_status_mapping_rank_guard_and_reason(self):
         self.assertEqual(bulk_updates.target({'state': 'submitted', 'status': ''}), 'Sent')
@@ -223,7 +228,7 @@ class ApplyTests(unittest.TestCase):
         self.assertNotIn('Uncertain', bulk_updates.lower('Queued'))
         self.assertIn('Uncertain', bulk_updates.lower('Sent'))  # A later receipt still moves it on.
         db = Mock()
-        fake = SimpleNamespace(db=db, get_all=Mock(return_value=['Poll']))
+        fake = SimpleNamespace(db=db, get_all=Mock(return_value=['Poll']), utils=CLOCK)
         rows = [dict(UpdateContractTests.row, key='a', state='uncertain', status='', message_id='', error={'code': 131000}),
                 dict(UpdateContractTests.row, id=2, key='b', state='uncertain', status='', message_id='')]
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'changed') as changed, \
@@ -232,7 +237,7 @@ class ApplyTests(unittest.TestCase):
         statement, values = db.sql.call_args.args
         self.assertIn('r.reason=u.reason', statement)
         self.assertEqual(values, ('a', '', '1', 131000, 'Meta error 131000', 'b', '', '2', 0, bulk_updates.UNCONFIRMED,
-                                  'Uncertain', ('Pending', 'Queued')))
+                                  'Uncertain', 'now', ('Pending', 'Queued')))
         changed.assert_called_once_with('Poll')
         self.assertEqual(bulk_updates.tally([('Uncertain', 2, 0), ('Sent', 5, 0)])['queued'], 0)
 
@@ -243,7 +248,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_project_batch_uses_sql_guards_updates_the_timeline_and_marks_each_campaign_once(self):
         db = Mock()
-        fake = SimpleNamespace(db=db, get_all=Mock(return_value=['Winter launch']))
+        fake = SimpleNamespace(db=db, get_all=Mock(return_value=['Winter launch']), utils=CLOCK)
         rows = [dict(UpdateContractTests.row, key='b'), dict(UpdateContractTests.row, id=2, key='a', state='rejected',
                 status='', message_id='', error={'code': 132001, 'title': 'Template missing'})]
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'changed') as changed, \
@@ -255,10 +260,10 @@ class ApplyTests(unittest.TestCase):
         failed, delivered = [call.args for call in db.sql.call_args_list][:2]
         self.assertIn('r.error_code=u.code', failed[0])
         self.assertNotIn('error_code', delivered[0])
-        self.assertEqual(failed[1], ('a', '', '2', 132001, 'Meta error 132001: Template missing', 'Failed',
+        self.assertEqual(failed[1], ('a', '', '2', 132001, 'Meta error 132001: Template missing', 'Failed', 'now',
                                      ('Pending', 'Queued', 'Uncertain', 'Cancelled', 'Sent')))
         self.assertEqual(delivered[1][:5], ('b', 'wamid.one', '1', 0, ''))
-        self.assertEqual(delivered[1][-2:], ('Delivered', ('Pending', 'Queued', 'Uncertain', 'Cancelled', 'Sent', 'Failed')))
+        self.assertEqual(delivered[1][-3:], ('Delivered', 'now', ('Pending', 'Queued', 'Uncertain', 'Cancelled', 'Sent', 'Failed')))
         self.assertEqual(timeline.call_args.args[0], [
             {'key': 'a', 'status': 'Failed', 'message_id': '', 'reason': 'Meta error 132001: Template missing'},
             {'key': 'b', 'status': 'Delivered', 'message_id': 'wamid.one', 'reason': ''}])
@@ -270,6 +275,7 @@ class ApplyTests(unittest.TestCase):
         fake = SimpleNamespace(cache=cache, db=db, utils=frappe.utils, enqueue=Mock())
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'recount', return_value={}) as recount, \
                 patch.object(bulk_updates, 'publish') as publish, patch.object(bulk_updates.time, 'sleep') as sleep, \
+                patch('relay_core.flows.campaign_runs.sync'), patch('relay_core.campaign_attention.store', return_value=4), \
                 patch.object(bulk_updates.time, 'time', return_value=100.0):
             bulk_updates.changed('Winter launch')
             fake.enqueue.assert_not_called()  # Nothing before commit: a rollback leaves no mark.
@@ -287,7 +293,26 @@ class ApplyTests(unittest.TestCase):
             bulk_updates.recover()
             self.assertEqual(fake.enqueue.call_count, 2)  # Nothing left marked.
         self.assertEqual((publish.call_count, recount.call_count), (2, 2))
+        publish.assert_called_with('Winter launch', {'attention': 4})
         self.assertTrue(db.commit.called)  # The count after the wait reads a fresh snapshot.
+
+    def test_a_full_queue_leaves_the_campaign_marked_for_recovery(self):
+        fake = SimpleNamespace(cache=FakeCache(), enqueue=Mock(side_effect=bulk_updates.QueueOverloaded))
+        with patch.object(bulk_updates, 'frappe', fake):
+            bulk_updates.mark('Winter launch')  # Runs after a commit: an error here would end the run that answered.
+            self.assertTrue(fake.cache.sismember(bulk_updates.DIRTY, 'Winter launch'))
+
+    def test_a_refresh_that_meets_an_answer_still_publishes_and_runs_again(self):
+        fake = SimpleNamespace(cache=FakeCache(), db=Mock(), utils=frappe.utils, enqueue=Mock(), QueryDeadlockError=frappe.QueryDeadlockError)
+        with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'recount', return_value={'status': 'Running'}), \
+                patch.object(bulk_updates, 'publish') as publish, patch.object(bulk_updates.time, 'sleep'), \
+                patch('relay_core.flows.campaign_runs.sync', side_effect=[frappe.QueryDeadlockError('1020'), None]), \
+                patch('relay_core.campaign_attention.store', return_value=0):
+            bulk_updates.refresh('Winter launch')
+            fake.db.rollback.assert_called_once_with()
+            self.assertEqual((publish.call_count, fake.enqueue.call_count), (1, 1))
+            bulk_updates.refresh('Winter launch')
+            self.assertEqual((publish.call_count, fake.enqueue.call_count), (2, 1))
 
     def test_recount_locks_the_campaign_row_in_a_new_transaction_before_it_counts(self):
         """A manager's save between the count and the write made recount fail with MariaDB error 1020."""
@@ -319,19 +344,20 @@ class ApplyTests(unittest.TestCase):
     def test_reply_links_by_context_then_number_and_is_gated(self):
         db = Mock()
         db.sql.side_effect = [[_dict(name='row-1', campaign='Winter launch')], None]
-        fake = SimpleNamespace(db=db)
+        fake = SimpleNamespace(db=db, utils=SimpleNamespace(now_datetime=lambda: 'now'))
         row = {'id': 'wamid.reply', 'from': '919876543210', 'provider_context': {'reply_to_message_id': 'wamid.one'}}
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'changed') as changed, \
                 patch.object(bulk_updates, 'reply_window_open', return_value=True):
             self.assertEqual(bulk_updates.link_reply(row), 'row-1')
         self.assertEqual(db.sql.call_args_list[0].args[1], 'wamid.one')
         self.assertIn('replied_at IS NULL', db.sql.call_args_list[1].args[0])
+        self.assertEqual(db.sql.call_args_list[1].args[1][0], 'now')  # The site's clock, not the database's.
         changed.assert_called_once_with('Winter launch')
         db.sql.reset_mock(side_effect=True)
         db.sql.side_effect = [[]]
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'reply_window_open', return_value=True):
             self.assertIsNone(bulk_updates.link_reply(dict(row, provider_context={})))
-        self.assertEqual(db.sql.call_args_list[0].args[1], '919876543210')
+        self.assertEqual(db.sql.call_args_list[0].args[1], ('919876543210', 'now'))
         fallback = db.sql.call_args_list[0].args[0]
         self.assertIn("r.attempted=1 AND r.status IN ('Pending', 'Queued', 'Uncertain', 'Sent', 'Delivered', 'Read')", fallback)
         self.assertNotIn('provider_id', fallback)  # A reply may arrive before Hub reports the provider ID.
@@ -344,12 +370,12 @@ class StaleRowTests(unittest.TestCase):
         rows = [_dict(request_key=f'k{i}', delivery_id=str(10 + i)) for i in range(len(answers))]
         db = Mock(sql=Mock(return_value=rows))
         hub = Mock(call_tool=Mock(side_effect=answers))
-        with patch.object(bulk_updates, 'frappe', SimpleNamespace(db=db)), \
+        with patch.object(bulk_updates, 'frappe', SimpleNamespace(db=db, utils=CLOCK)), \
                 patch('relay_core.whatsapp.client', return_value=hub), \
                 patch('relay_core.hub_channels.hub_arguments', side_effect=lambda channel, arguments: arguments), \
                 patch.object(bulk_updates, 'apply_rows') as apply_rows:
             bulk_updates.reconcile_stale(_dict(name='Poll', channel='WA'))
-        self.assertIn(f'INTERVAL {bulk_updates.STALE_HOURS} HOUR', db.sql.call_args.args[0])
+        self.assertEqual(db.sql.call_args.args[1], ('Poll', ('now', {'hours': -bulk_updates.STALE_HOURS, 'as_datetime': True})))
         return hub, db, apply_rows
 
     def test_rows_hub_held_for_hours_are_read_by_key_never_sent_again_and_end_final(self):
@@ -379,7 +405,7 @@ class StaleRowTests(unittest.TestCase):
         self.assertEqual([row['key'] for row in apply_rows.call_args.args[0]], ['k0'])
 
     def test_no_stale_rows_makes_no_hub_call(self):
-        with patch.object(bulk_updates, 'frappe', SimpleNamespace(db=Mock(sql=Mock(return_value=[])))), \
+        with patch.object(bulk_updates, 'frappe', SimpleNamespace(db=Mock(sql=Mock(return_value=[])), utils=CLOCK)), \
                 patch('relay_core.whatsapp.client') as client:
             bulk_updates.reconcile_stale(_dict(name='Poll', channel='WA'))
         client.assert_not_called()
@@ -936,13 +962,13 @@ class ProjectionStatementTests(unittest.TestCase):
         db = Mock()
         rows = [dict(UpdateContractTests.row, id=i + 1, key=f'bulk-{i}', status=('read', 'delivered', 'failed')[i % 3],
                      **({'error': {'code': 131026}} if i % 3 == 2 else {})) for i in range(500)]
-        fake = SimpleNamespace(db=db, get_all=Mock(return_value=['Promo']))
+        fake = SimpleNamespace(db=db, get_all=Mock(return_value=['Promo']), utils=CLOCK)
         with patch.object(bulk_updates, 'frappe', fake), patch.object(bulk_updates, 'changed'), \
                 patch.object(bulk_updates, 'connection_value', return_value='site-a'), patch('relay_core.bulk_timeline.apply'):
             bulk_updates.project_batch(_dict(name='event', account='site-a'), rows)
         updates = [call.args for call in db.sql.call_args_list]
-        self.assertEqual([args[1][-2] for args in updates], ['Failed', 'Delivered', 'Read'])
-        self.assertEqual(sum((len(args[1]) - 2) // 5 for args in updates), 500)
+        self.assertEqual([args[1][-3] for args in updates], ['Failed', 'Delivered', 'Read'])
+        self.assertEqual(sum((len(args[1]) - 3) // 5 for args in updates), 500)
         self.assertTrue(all('WHERE r.status IN %s' in args[0] for args in updates))
 
 

@@ -12,6 +12,7 @@ from functools import partial
 from zoneinfo import ZoneInfo
 
 import frappe
+from frappe.exceptions import QueueOverloaded
 from frappe.utils import add_to_date, get_datetime, get_system_timezone, now_datetime
 
 from relay_core import ai_features, features
@@ -82,8 +83,9 @@ def agent_skill(doc):
     from relay_core.automation.provenance import context_of
     from relay_core.email_preferences import automatic_allowed
     from relay_core.opt_out import is_keyword
+    from relay_core.campaign_flows import claims as flow_campaign_claims
     from relay_core.campaign_polls import claims as poll_claims
-    if is_keyword(doc) or is_group(doc) or poll_claims(doc) or not automatic_allowed(context_of(doc)):
+    if is_keyword(doc) or is_group(doc) or poll_claims(doc) or flow_campaign_claims(doc) or not automatic_allowed(context_of(doc)):
         return None
     skill = live_agent_skill(doc)
     if not skill or is_taken_over(doc.relay_contact, doc):
@@ -177,23 +179,38 @@ def job_id(message: str) -> str:
 
 
 def on_message(doc, method=None):
-    """after_insert queues the hand-over job right after the message commits, with no read during the insert. In the
+    """after_insert queues the hand-over job right after the message commits; only a tap is read during the insert. In the
     inbound drain it queues the job again only when no job took the message, such as when Redis failed at commit."""
     if _conversation_module() is None:
         return
     if method == 'after_insert':
-        if is_customer_turn(doc):
+        if is_customer_turn(doc) and not is_campaign_tap(doc):
             frappe.db.after_commit.add(partial(enqueue, doc.name))
         return
-    if not frappe.cache.exists(CLAIM + doc.name):
-        enqueue(doc.name)
+    if not frappe.cache.exists(CLAIM + doc.name) and not is_campaign_tap(doc):
+        enqueue(doc.name, retry=True)
 
 
-def enqueue(message: str) -> None:
-    """Queue the message's one hand-over job. A hand-over problem must never stop the other inbound work."""
+def is_campaign_tap(doc) -> bool:
+    """A tap that a campaign's poll or flow answers. It gets no job: thousands of people tap at once after a campaign, and
+    a job each would hold back the answers. The job asks the same again, so an error here only costs a job."""
+    from relay_core import campaign_flows, campaign_polls
+    try:
+        return bool(selection(message_data(doc))) and (campaign_polls.claims(doc) or campaign_flows.claims(doc))
+    except Exception:
+        frappe.log_error(title='Relay AI hand-over check failed', message=f'Message {doc.name} gets a hand-over job.')
+        return False
+
+
+def enqueue(message: str, retry: bool = False) -> None:
+    """Queue the message's one hand-over job. A hand-over problem must never stop the other inbound work; only a full queue
+    does in the inbound drain (retry), which keeps the message for later."""
     try:
         frappe.enqueue('relay_core.ai.hand_over.deliver', message=message, queue=QUEUE, timeout=TIMEOUT + 20,
                        job_id=job_id(message), deduplicate=True)
+    except QueueOverloaded:
+        if retry:
+            raise
     except Exception:
         frappe.log_error(title='Relay AI hand-over enqueue failed', message=f'Message {message} was not handed over.')
 

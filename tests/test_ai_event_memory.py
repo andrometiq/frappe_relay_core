@@ -437,7 +437,8 @@ class ReplyContextTests(unittest.TestCase):
             complete=lambda *args, **kw: prompts.append(json.loads(args[3])) or {'handoff': True, 'reply': '', 'reason': 'x'})
         message = Doc(name='MSG-1', content='Where are passes?', message_type='text', sender_endpoint='15550000001',
                       relay_contact='CONTACT-1')
-        with patch.dict(sys.modules, {'relay_core.ai.adapter': adapter}), patch.object(event_memory, 'ReplyContext', Context):
+        with patch.dict(sys.modules, {'relay_core.ai.adapter': adapter}), patch.object(event_memory, 'ReplyContext', Context), \
+                patch('relay_core.ticket_problems.for_ai', return_value=[]):
             service.decide(Doc(), message)
         reference = prompts[0]['reference_data']
         self.assertNotIn(event_memory.FACTS, reference)
@@ -464,7 +465,7 @@ class ReplyContextTests(unittest.TestCase):
         adapter = types.SimpleNamespace(complete=complete, MAX_PROMPT_LENGTH=12000)
         message = Doc(name='MSG-1', content='When is the festival?', message_type='text',
                       sender_endpoint='15550000001', relay_contact='CONTACT-1')
-        with patch.dict(sys.modules, {'relay_core.ai.adapter': adapter}):
+        with patch.dict(sys.modules, {'relay_core.ai.adapter': adapter}), patch('relay_core.ticket_problems.for_ai', return_value=[]):
             decision = service.decide(Doc(), message)
         self.block.assert_called_once_with('CONTACT-1', ('Customer', 'C1'), 'Sim Company')
         prompt = prompts[0]

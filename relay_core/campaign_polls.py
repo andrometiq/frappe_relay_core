@@ -1,10 +1,13 @@
 """Poll campaigns. A tap on the template's opt-in button asks the campaign question; the person picks an option, then
 confirms or changes it. A tap on the opt-out button opts the number out. No AI, flow or ticket handles these taps."""
 import json
+import random
 import re
+import time
 
 import frappe
 from frappe import _dict
+from frappe.utils import get_datetime
 from frappe.utils import cint
 
 from relay_core import polls
@@ -16,6 +19,7 @@ RECIPIENT = 'Relay Campaign Recipient'
 CHOICE = re.compile(r'cpoll:([\w-]+):(\d+|confirm:\d+|change)')
 THANKS = 'Thank you, your response is recorded.'
 ALREADY = 'Your response is already recorded. Thank you.'
+TRIES = 10  # Of one reply that meets other writes in the database.
 CONFIRMED, CHOSEN, ASKED, OPTED_OUT = 'Confirmed', 'Chosen', 'Asked', 'Opted out'
 
 
@@ -189,9 +193,11 @@ def on_message(doc, method=None):
     if step.step == 'out':
         from relay_core.opt_out import set_choice
         set_choice(doc.channel, doc.sender_endpoint, True)
-    if state != arguments.get('poll'):
-        arguments['poll'] = {**state, 'message': doc.name, 'at': str(doc.sent_at or doc.creation)}
+    is_new = state != arguments.get('poll')
+    if is_new or reply:  # The message of the latest reply: only that one may go out again after an outage.
+        arguments['poll'] = {**state, 'message': doc.name, **({'at': str(doc.sent_at or doc.creation)} if is_new else {})}
         frappe.db.set_value(RECIPIENT, step.recipient, 'arguments', canonical(arguments), update_modified=False)
+    if is_new:
         from relay_core.bulk_updates import changed
         changed(step.campaign)
     if reply:
@@ -199,14 +205,43 @@ def on_message(doc, method=None):
                        user=step.user, queue='short', enqueue_after_commit=True)
 
 
+def has_stopped_since(message) -> bool:
+    """The person opted out after this tap, by a button or by a word such as STOP."""
+    from relay_core.contact_lifecycle import endpoint_key
+    row = frappe.db.get_value('Relay Contact Endpoint', {'endpoint_key': endpoint_key(message.channel, message.sender_endpoint)},
+                              ['marketing_opt_out', 'opt_out_changed_at'], as_dict=True)
+    return bool(row and row.marketing_opt_out and row.opt_out_changed_at
+                and get_datetime(row.opt_out_changed_at) >= get_datetime(message.creation))
+
+
+def may_repeat(message) -> bool:
+    """Whether the reply to this tap, which Hub never took, may still go out: the poll takes answers, the person did not
+    opt out, and no later tap got its own reply."""
+    step = claim(message)
+    if not step or has_stopped_since(message):
+        return False
+    state = json.loads(frappe.db.get_value(RECIPIENT, step.recipient, 'arguments') or '{}').get('poll') or {}
+    return state.get('message') == message.name and state.get('state') != OPTED_OUT
+
+
 def send_reply(message, kind, data, user):
-    """Send one poll step as the user who started the campaign; the message's request key makes a retry safe."""
+    """Send one poll step as the user who started the campaign. Many taps at once can meet in the database; the step
+    starts again with the message's request key, so nothing is sent twice."""
     from relay_core.messaging import outgoing_poll, send_one
+    if has_stopped_since(frappe.get_doc('Relay Message', message)):
+        return None  # The job waited in the queue while the person wrote STOP.
     previous = frappe.session.user
     token = outgoing_poll.set(message)
     try:
-        frappe.set_user(user or 'Administrator')
-        return send_one(message, kind, data, 'campaign-poll-' + message, quote=1)
+        for attempt in range(TRIES):
+            try:
+                frappe.set_user(user or 'Administrator')
+                return send_one(message, kind, data, 'campaign-poll-' + message, quote=1)
+            except frappe.QueryDeadlockError:
+                frappe.db.rollback()
+                if attempt == TRIES - 1:
+                    raise
+                time.sleep(random.uniform(.02, .1) * (attempt + 1))
     finally:
         outgoing_poll.reset(token)
         frappe.set_user(previous)

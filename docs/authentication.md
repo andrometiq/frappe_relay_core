@@ -57,7 +57,7 @@ Authorization: token <frappe-api-key>:<frappe-api-secret>
 Content-Type: application/json
 ```
 
-This stateless JSON MCP facade supports protocol `2025-06-18`. It returns JSON-RPC
+This stateless JSON MCP facade supports the protocols listed in `docs/mcp.md`. It returns JSON-RPC
 directly, without a Frappe `message` wrapper. Cookie-only callers and requests
 with a browser `Origin` header are rejected.
 
@@ -65,6 +65,19 @@ A client can also sign in with OAuth, as a connector in the Claude app does. It 
 `Authorization: Bearer <access-token>`. Frappe serves the discovery, client
 registration, sign-in and token endpoints. Both logins act as their Frappe user,
 who needs a Relay role.
+
+Only a sign-in made for an AI connector counts: every redirect address of its OAuth client
+must be one of Claude, ChatGPT, Gemini or Gemini Enterprise (`relay_core/mcp_sign_in.py`).
+The token of any other client of the site gets 401, also with scope `all`. Programs on a
+person's own computer, such as Claude Code, use an API key, or the site lists their OAuth
+client by name:
+
+```json
+"relay_mcp_oauth_clients": ["<OAuth Client id>"]
+```
+
+This rule covers the MCP endpoint. Frappe still accepts a token of any client on the other
+API methods of the site, with the rights of its user.
 
 Discover schemas with `tools/list`. Unknown tools and extra top-level arguments
 are rejected. Notifications cannot execute actions. See the

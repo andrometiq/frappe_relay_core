@@ -235,47 +235,48 @@ def unread_total(key):
 def thread_unread(key, contacts=None):
     """{(relay_contact, channel, endpoint): (unread count, first unread, newest unread)} of the chat's unread threads."""
     where, values = chat_condition(key)
-    if contacts is None and key[0] == CONTACT:
-        contacts = (key[1],)
+    if contacts is None:
+        contacts = (key[1],) if key[0] == CONTACT else people(where, values)
+        if not contacts:
+            return {}
     return unread_by_thread(where, values, contacts=contacts)
 
 
 def unread_by_chat(keys):
-    """thread_unread of several chats in one query: {(doctype, name): {(relay_contact, channel, endpoint): (count, first, newest)}}."""
-    if not keys:
-        return {}
-    # Group multiple records of the same business DocType into a single IN predicate so MariaDB can use
-    # `relay_business_name` range scans instead of falling back to full table scans on huge OR chains.
+    """thread_unread of several chats: {(doctype, name): {(relay_contact, channel, endpoint): (count, first, newest)}}.
+
+    One query for the record chats and one for the contact chats. Each reads its own index; together in one OR they read
+    the whole message table. Records of one type are one IN list, so MariaDB scans `relay_business_name` by range."""
     by_doctype = {}
-    order = []
-    for doctype, name in keys:
-        if doctype not in by_doctype:
-            by_doctype[doctype] = []
-            order.append(doctype)
-        by_doctype[doctype].append(name)
-    parts, values = [], {}
-    for index, doctype in enumerate(order):
-        names = list(dict.fromkeys(by_doctype[doctype]))
-        if len(names) == 1:
-            where, params = chat_condition((doctype, names[0]))
-            for name in params:
-                where = where.replace(f'%({name})s', f'%({name}_{index})s')
-            parts.append(f'({where})')
-            values.update({f'{name}_{index}': value for name, value in params.items()})
-        elif doctype == CONTACT:
-            parts.append(f"(m.relay_contact IN %(contacts_{index})s AND COALESCE(m.business_name, '')='' AND COALESCE(m.legacy_triage, 0)=0)")
-            values[f'contacts_{index}'] = tuple(names)
-        else:
-            parts.append(f'(m.business_doctype=%(doctype_{index})s AND m.business_name IN %(names_{index})s)')
-            values[f'doctype_{index}'] = doctype
-            values[f'names_{index}'] = tuple(names)
+    for doctype, name in dict.fromkeys(keys):
+        by_doctype.setdefault(doctype, []).append(name)
     # Each message's chat: its business record, else its contact, as chat_condition splits them.
     chat = [f"IF(COALESCE(m.business_name, '')='', '{CONTACT}', m.business_doctype)",
             "IF(COALESCE(m.business_name, '')='', m.relay_contact, m.business_name)"]
     result = {}
-    for row in unread_threads(' OR '.join(parts), values, chat):
+    contacts = tuple(by_doctype.pop(CONTACT, ()))
+    if contacts:
+        where = "m.relay_contact IN %(names)s AND COALESCE(m.business_name, '')='' AND COALESCE(m.legacy_triage, 0)=0"
+        rows = list(unread_threads(where, {'names': contacts}, chat, contacts=contacts))
+    else:
+        rows = []
+    if by_doctype:
+        parts, values = [], {}
+        for index, (doctype, names) in enumerate(by_doctype.items()):
+            parts.append(f'(m.business_doctype=%(doctype_{index})s AND m.business_name IN %(names_{index})s)')
+            values.update({f'doctype_{index}': doctype, f'names_{index}': tuple(names)})
+        where = ' OR '.join(parts)
+        if contacts := people(where, values):
+            rows += unread_threads(where, values, chat, contacts=contacts)
+    for row in rows:
         result.setdefault((row[0], row[1]), {})[tuple(row[2:5])] = tuple(row[5:])
     return result
+
+
+def people(where, values):
+    """The contacts with messages in these record chats. Without them unread_threads reads every thread of the site."""
+    return tuple(row[0] for row in frappe.db.sql(
+        f'SELECT DISTINCT m.relay_contact FROM `tabRelay Message` m WHERE ({where}) AND m.relay_contact IS NOT NULL', values))
 
 
 def unread_by_thread(where, values=None, contacts=None):

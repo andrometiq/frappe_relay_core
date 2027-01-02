@@ -97,7 +97,7 @@ These POST methods create a bulk WhatsApp campaign from JSON rows instead of a s
 
 | Method | Arguments |
 | --- | --- |
-| `relay_core.bulk_campaigns.create_with_rows` | `title, rows, message=None, template_name=None, language=None, mapping=None, start=0, channel=None, reply_window_hours=72` |
+| `relay_core.bulk_campaigns.create_with_rows` | `title, rows, message=None, template_name=None, language=None, mapping=None, start=0, channel=None, reply_window_hours=72, flow=None, buttons=None` |
 | `relay_core.bulk_campaigns.append_rows` | `name, rows`; only for a Draft campaign made with rows |
 | `relay_core.bulk_campaigns.read` (GET) | `name, after=None, status=None` |
 
@@ -106,12 +106,36 @@ These POST methods create a bulk WhatsApp campaign from JSON rows instead of a s
 - Without `mapping`, columns match by name as for a sheet: `phone` (or `mobile`, `number`), the template value names, `media_url` for a media message, and `header_media` (or `image url`) for a template media header. Positional template values take the other columns in order.
 - A row with an invalid number, a missing value, a link that is not HTTPS, a number that is already in the campaign, or an opted-out number is Skipped with the reason.
 - Over MCP a request holds at most 1 MiB, so send a long list in more calls.
+- `flow` and `buttons` make it a [message flow campaign](bulk-campaigns.md#message-flow-campaigns), for example `{"Yes": "confirmed", "No": "reason", "Stop": "STOP"}`. Every quick reply button of the template needs a step or `STOP`.
 - `start=1` starts sending after the rows are added. Otherwise start it with `relay_core.bulk_campaigns.control` and `action=start`.
 
 ```json
 {"title": "October offer", "template_name": "winter_offer", "language": "en", "start": 1,
  "rows": [{"phone": "+919876543210", "customer_name": "Asha", "header_media": "https://cdn.example/asha.jpg"}]}
 ```
+
+Message flow campaigns also have these methods. They need a Relay Communication Manager and **Enable flows**.
+
+| Method | Arguments |
+| --- | --- |
+| `relay_core.campaign_flows.choices` (GET) | `name`: the flows this campaign can use, with steps and suggested buttons |
+| `relay_core.campaign_flows.configure` | `name, flow, buttons=None`; only for a Draft campaign. Without `buttons` they lead where the flow says; an empty `flow` only sends |
+| `relay_core.campaign_flows.for_template` (GET) | `channel, template_name, language`: the template, its flows with the usual one first, and the values of a new flow |
+| `relay_core.campaign_flows.turn_on` | `name, values, flow=None, remove_unused=0`: save, publish and turn on the flow, and use it for this Draft campaign. Refused: nothing is saved |
+| `relay_core.flows.service.turn_on` | `values, name=None, remove_unused=0`: the same without a campaign; returns `saved`, `on`, `errors`, `flow` |
+| `relay_core.campaign_drafts.change` | `name, title=None, template_name=None, language=None, message=None, reply_window_hours=None, poll=None`; only for a Draft campaign, also without a flow. `poll=1` makes it a poll, `poll=0` a message without one |
+| `relay_core.campaign_drafts.set_rows` | `name, rows, mapping=None`: replace the customers of a Draft campaign |
+| `relay_core.campaign_attention.people` (GET) | `name, group=None, after=0`: who needs somebody, by reason |
+| `relay_core.campaign_attention.done` | `name, row, done=1`; `done=0` takes it back |
+| `relay_core.campaign_attention.make_ticket` | `name, row, subject=None`: a ticket with this person's answers; a second call returns the same ticket |
+| `relay_core.campaign_again.send` | `name, expected, row=None, sure=0`: send the message again to one person or to all failed ones |
+| `relay_core.campaign_flows.control` | `name, action`: `pause`, `resume` or `close` |
+| `relay_core.campaign_flow_report.report` (GET) | `name, outcome=None, variable=None, answer=None, query='', after=0, late=0`: 50 people a page; `late=1`: only late answers |
+| `relay_core.campaign_flow_report.download` (GET) | the same filters; an Excel file |
+| `relay_core.campaign_flow_report.document` (GET) | `name, row`: the file that went to the person of a sheet row |
+| `relay_core.flows.trial.run` | `nodes, settings=None, moves='[]', row=None, texts=None`: play a flow without sending |
+| `relay_core.flows.service.defaults` (GET) | `execution_user`, `channel`, `campaign_channel` for a new flow; empty when there is no single choice |
+| `relay_core.flows.examples.directory`, `read` (GET), `add` | the ready examples; `add` saves one as a draft that is off |
 
 ## MCP
 
@@ -286,7 +310,27 @@ gets 403.
   `active_scope_key`).
   Optional filters: `created_after` and `created_before` (datetimes) bound the creation time; `resolved_after` and
   `resolved_before` (both required) keep the tickets closed in that time; `group` with a `business_type` keeps the
-  records whose first grouping field has that value (`''` is not set).
+  records whose first grouping field has that value (`''` is not set); `ticket_type` is one name or a JSON list of names;
+  `tags` is a JSON list of labels, and a ticket must have every one. Each row has `need`, `facts` as `[{text, note}]` (`note`:
+  from an internal note) and `tags` as `[{name, label, colour}]`.
+- One ticket is for one problem; a chat may have several open tickets. `POST relay_core.ticket_problems.*`:
+  `update_need(name, need, facts)`, `update_tags(name, tags)` (an unknown label becomes a new tag when the user may add tags),
+  `split(name, messages, subject, ticket_type, request_key)` gives messages to a new ticket (`came_from` is the old one). A new
+  `request_key` per tap allows a third problem of the same message; the same key never makes a second ticket. A customer's message
+  stays in the old ticket too when it would otherwise have none,
+  `add_messages(name, messages)` links messages of the chat, and `keep(messages, ..., ticket, request_key)` files one problem
+  for an AI: it makes a ticket, adds to the open one, opens the closed one again or makes one that follows it (`same_problem`).
+  `waiting_for` is `us` (default) or `customer`. An owner who cannot have the ticket is left out, and an internal note says so.
+- `reply` (`needed` or `waiting`) of a ticket: an answer of a person settles it. An answer of the AI settles it only when the AI set
+  `waiting_for` to `customer`. `waiting_since` is the first request without such an answer.
+- `GET relay_core.tickets.tab_counts(query, ticket_type, tags, business_type, assigned_to)` returns `needs_reply`, `waiting`, `mine`
+  and `unassigned` of the open tickets under the filters of the list. An empty list is no filter.
+- When a customer writes to a closed ticket of a chat that an AI answers, the AI decides and calls `tickets_checked`. A server job
+  opens the ticket again after 5 minutes when the AI did neither that nor a person answered.
+- The login of the AI that answers customers changes tickets only with the signed chat of its proxy, on every route.
+- `GET relay_core.ticket_chat.read` leaves out messages that only another ticket of the chat links, marks each message with
+  `unmatched` when several tickets are open and none links it, and lists `other_tickets`. An unmatched message waits for an
+  answer in every open ticket of the chat.
 - `GET relay_core.tickets.dashboard`: open-ticket counts for the sidebar and dashboard, including `ticket_types`.
 - `GET relay_core.ticket_dashboard.metrics`: `period` is `today`, `7d` (default), `30d` or `custom` with `start` and
   `end` dates (at most 92 days, ending by today in system time). Returns `range` (with the system `today`), `totals`

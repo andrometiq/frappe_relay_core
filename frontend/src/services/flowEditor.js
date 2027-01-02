@@ -1,4 +1,6 @@
 // Flow steps as the server stores them (relay_core/flows/contracts.py) and the plain fields the step editor shows.
+import { cleanSettings, cleanWaiting, isCampaignFlow, links, outcomes } from './flowWaiting.js'
+
 export const STEP_KINDS = [
   { value: 'input', label: 'Ask a question' },
   { value: 'reply', label: 'Send a message' },
@@ -28,10 +30,6 @@ const TERMINAL = ['end', 'handoff']
 
 export function newFlow() {
   return { title: '', command: '', keywords: '', template_button: '', channel: '', execution_user: '', business_doctype: '', enabled: 0, nodes: [newStep('input', [])] }
-}
-
-export function stepLabel(kind) {
-  return STEP_KINDS.find(row => row.value === kind)?.label || kind
 }
 
 export function newStep(kind, steps) {
@@ -68,27 +66,22 @@ export function moveStep(steps, index, delta) {
   ;[steps[index], steps[target]] = [steps[target], steps[index]]
 }
 
-// Removing a step also clears links that pointed at it, so the server reports a missing branch instead of a stale one.
-export function removeStep(steps, index) {
-  const [removed] = steps.splice(index, 1)
-  for (const step of steps) for (const key of ['next', 'then', 'otherwise']) if (step[key] === removed.id) step[key] = ''
-}
-
 export function renameStep(steps, step, id) {
   const previous = step.id
   step.id = id
-  for (const other of steps) for (const key of ['next', 'then', 'otherwise']) if (other[key] === previous) other[key] = id
+  for (const other of steps) for (const [holder, key] of links(other)) if (holder[key] === previous) holder[key] = id
 }
 
 const OPTIONAL = ['next', 'max_visits', 'min_length', 'max_length', 'minimum', 'maximum', 'error_text', 'button', 'category', 'variable']
 
 // One step as the server accepts it: empty optional fields left out, numbers as numbers.
 export function cleanStep(step) {
-  const { _arguments, ...result } = step
+  const { _arguments, ...result } = cleanWaiting(step)
   for (const key of OPTIONAL) if (result[key] === '' || result[key] === null || result[key] === undefined) delete result[key]
   for (const key of ['max_visits', 'min_length', 'max_length', 'minimum', 'maximum', 'seconds']) if (key in result) result[key] = Number(result[key])
-  if (TERMINAL.includes(result.kind) || result.kind === 'condition' || result.kind === 'ai_skill' && result.on_reply === 'Stop') delete result.next
-  if (result.kind !== 'input') for (const key of ['input_type', 'choices', 'optional', 'integer_only', 'accept', 'min_length', 'max_length', 'error_text', 'button']) delete result[key]
+  if (TERMINAL.includes(result.kind) || ['condition', 'template'].includes(result.kind) || result.kind === 'ai_skill' && result.on_reply === 'Stop') delete result.next
+  if (!['input', 'template'].includes(result.kind)) for (const key of ['choices', 'error_text']) delete result[key]
+  if (result.kind !== 'input') for (const key of ['input_type', 'optional', 'integer_only', 'accept', 'min_length', 'max_length', 'button']) delete result[key]
   if (result.kind === 'input' && !['choice', 'multi_choice'].includes(result.input_type)) delete result.choices
   if (result.kind === 'input' && result.input_type !== 'content') delete result.accept
   if (result.kind === 'input' && result.input_type !== 'text') { delete result.min_length; delete result.max_length }
@@ -97,11 +90,20 @@ export function cleanStep(step) {
   return result
 }
 
+// A colour stays only while a step still has its result. So does a tick, except for the results Relay sets itself.
+const OWN_RESULTS = ['Answered late', 'Not delivered', 'Reminder not sent', 'Handed over', 'Stopped', 'Opted out']
+function usedSettings(draft) {
+  const known = outcomes(draft.nodes), { colors, attention, ...settings } = draft.settings
+  const kept = (values, names) => Object.fromEntries(Object.entries(values || {}).filter(([name]) => names.includes(name)))
+  return cleanSettings({ ...settings, colors: kept(colors, known), attention: kept(attention, [...known, ...OWN_RESULTS]) })
+}
+
 export function flowValues(draft) {
   return {
     title: draft.title, command: draft.command || '', keywords: draft.keywords || '', template_button: draft.template_button || '',
     channel: draft.channel, execution_user: draft.execution_user, business_doctype: draft.business_doctype,
-    nodes: draft.nodes.map(cleanStep),
+    ...(isCampaignFlow(draft.nodes) ? { template_name: draft.template_name || null, language: draft.language || null } : {}),
+    nodes: draft.nodes.map(cleanStep), ...(draft.settings === undefined ? {} : { settings: usedSettings(draft) }),
   }
 }
 
@@ -109,26 +111,4 @@ export function triggerSummary(row) {
   const words = String(row.keywords || '').split('\n').map(word => word.trim()).filter(Boolean)
   const parts = [row.command, ...words.map(word => '“' + word + '”'), row.template_button ? 'Template button' : ''].filter(Boolean)
   return parts.join(' · ') || 'No trigger'
-}
-
-const canonical = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-  ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
-
-// The editor holds steps as objects with editor-only fields; the server sends JSON text.
-export function hasUnpublished(flow) {
-  if (!flow.published_nodes) return true
-  const nodes = typeof flow.nodes === 'string' ? JSON.parse(flow.nodes) : flow.nodes.map(cleanStep)
-  if (canonical(nodes) !== canonical(JSON.parse(flow.published_nodes))) return true
-  const settings = flow.published_settings
-  return Boolean(settings && ['channel', 'execution_user', 'business_doctype', 'command', 'keywords', 'template_button']
-    .some(key => (flow[key] || '') !== (settings[key] || '')))
-}
-
-// What the next step after this one is, in words, for the step card.
-export function nextLabel(steps, index) {
-  const step = steps[index]
-  if (TERMINAL.includes(step.kind) || step.kind === 'ai_skill' && step.on_reply === 'Stop') return 'Flow ends'
-  if (step.kind === 'condition') return 'Branches'
-  if (step.next) return 'Then ' + step.next
-  return index + 1 < steps.length ? 'Then ' + steps[index + 1].id : 'Flow ends'
 }

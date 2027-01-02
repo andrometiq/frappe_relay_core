@@ -100,6 +100,18 @@ class ScheduledJobTests(unittest.TestCase):
             scheduled_jobs.recover_messages()
         get_attr.assert_not_called()
 
+    def test_planned_reminders_and_campaigns_keep_their_minute(self):
+        cache = Mock(**{'get_value.return_value': None, 'set.return_value': True})
+        for waiting in (True, False):
+            with self.subTest(waiting=waiting), \
+                 patch.object(scheduled_jobs.frappe, 'conf', {'relay_hub_url': 'https://hub.example/mcp'}), \
+                 patch.object(scheduled_jobs.frappe, 'cache', cache), \
+                 patch.object(scheduled_jobs, 'has_open_work', return_value=waiting), \
+                 patch.object(scheduled_jobs.frappe, 'get_attr', return_value=Mock(return_value=0)):
+                cache.reset_mock()
+                scheduled_jobs.recover_tickets()
+                self.assertEqual(cache.set_value.called, not waiting, 'A rest would make the reminder late')
+
 
 if __name__ == '__main__':
     unittest.main()

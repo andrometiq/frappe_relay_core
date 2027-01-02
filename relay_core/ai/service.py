@@ -126,12 +126,13 @@ def decide(skill, message, run_id=None, *, deadline=None):
             reserve_attempt(skill)
         text = json.dumps({'caption': text, 'image_observation': observe_image(skill, images, run_id, deadline=deadline)})
     language_context = conversation_language(skill, message, business)
+    from relay_core import ticket_problems
     return decide_text(skill, text, user, business, scope, history, reference, run_id,
-                       deadline=deadline, language_context=language_context)
+                       deadline=deadline, language_context=language_context, tickets=ticket_problems.for_ai(message))
 
 
 def decide_text(skill, text, user, business, scope, history, reference=None, run_id=None, *, deadline=None,
-                language_context=''):
+                language_context='', tickets=None):
     """Shared text decision; a missing reference means no saved memory or event notes. The model sees the sender's
     contact details only as placeholders; the decision carries their table as `minimise_table`."""
     from relay_core.ai.adapter import complete, MAX_PROMPT_LENGTH
@@ -146,6 +147,7 @@ def decide_text(skill, text, user, business, scope, history, reference=None, run
     while True:
         prompt = json.dumps(minimiser.mask({'history': history, 'incoming': text,
             **({'language_context': language_context} if language_context else {}),
+            **({'chat_tickets': tickets} if tickets else {}),
             **(reference.prompt if reference else {})}), default=str, ensure_ascii=False)
         overflow = len(prompt) - MAX_PROMPT_LENGTH
         if overflow <= 0:
@@ -172,6 +174,8 @@ def decide_text(skill, text, user, business, scope, history, reference=None, run
             reference.chunks.pop()
         elif reference and reference.events:
             reference.events.pop()
+        elif tickets:
+            tickets.pop()
         else:
             raise ValueError('Incoming message exceeds the skill prompt budget')
 
@@ -497,6 +501,7 @@ def log_failure(run, exc):
 
 
 def process(name, *, deadline=None):
+    from relay_core import ticket_problems
     from relay_core.ai.handoff import handoff
     run = lock_run(name)
     if run.status not in ('Pending', 'Deciding'):
@@ -548,7 +553,9 @@ def process(name, *, deadline=None):
                 internal_save(run); frappe.db.commit()
             if skill.mode == 'Shadow':
                 run.status = 'Shadow'; internal_save(run); frappe.db.commit(); return
-            if decision['handoff']:
+            if decision['handoff'] and ticket_problems.only_follow_ups(run, message):
+                keep_follow_ups(run, skill, message)
+            elif decision['handoff']:
                 handoff(run, skill, decision['reason'] or 'Outside the configured skill')
             elif decision.get('decline'):
                 from relay_core.ai.adapter import DECLINE_REPLIES
@@ -632,6 +639,23 @@ def process(name, *, deadline=None):
         frappe.db.commit()
 
 
+def keep_follow_ups(run, skill, message):
+    """The sender goes on with problems that have their tickets: add to them and say that the team will answer. Nothing new is
+    handed over, so the AI goes on in the chat."""
+    from relay_core import ticket_problems
+    from relay_core.ai.handoff import acknowledgement
+    actor = frappe.session.user
+    try:
+        frappe.set_user('Administrator')
+        ticket_problems.keep_others(run, message, None)
+    finally:
+        frappe.set_user(actor)
+    result = dispatch_reply(run, skill, message, acknowledgement(message), slot='reply', fixed=True)
+    run = lock_run(run.name)
+    run.status = 'Completed' if result['status'] == 'Submitted' else 'Delivering'
+    internal_save(run)
+
+
 def delivery_scope(run, skill, message, decision=None):
     from relay_core.ai.tools import recheck, fingerprint
     decision = decision if decision is not None else json.loads(run.decision)
@@ -679,10 +703,10 @@ def decline_notices(message) -> dict:
     return {kind: message_notice(kind, message, text) for kind, text in DECLINE_REPLIES.items()}
 
 
-def dispatch_reply(run, skill, message, reply, *, slot):
+def dispatch_reply(run, skill, message, reply, *, slot, fixed=False):
     delivery_scope(run, skill, message)
     from relay_core.ai.voice import notices
-    guarded = slot != 'approval_notice' and reply not in (*decline_notices(message).values(), *notices())
+    guarded = not fixed and slot != 'approval_notice' and reply not in (*decline_notices(message).values(), *notices())
     if guarded:
         from relay_core.ai.reply_guard import check_delivery
         check_delivery(run, skill, message, reply)

@@ -81,7 +81,7 @@ const section = computed(() => {
 const currentGroup = computed(() => activeRailGroup(rail.value, view.value, section.value))
 const sidebarGroup = computed(() => currentGroup.value?.pages.length > 1 && !currentGroup.value.ownSidebar ? currentGroup.value : null)
 // Pages that draw their own heading and section sidebar; the shell title stays for phones and screen readers.
-const ownTitle = computed(() => ['Tickets', 'Settings', 'Teams', 'Channels', 'WhatsApp'].includes(view.value))
+const ownTitle = computed(() => ['Tickets', 'Flows', 'Settings', 'Teams', 'Channels', 'WhatsApp'].includes(view.value))
 // Desktop pages that head themselves (the inbox, Tickets, Templates, Settings) get no shell header; phones always keep it.
 const shellHeader = computed(() => isMobile.value || !(view.value === 'Messages' || ownTitle.value))
 const live = computed(() => realtimeStatus.value === 'Live')

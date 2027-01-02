@@ -6,18 +6,18 @@ app_email = "support@andrometiq.com"
 app_license = "MIT"
 before_install = "relay_core.permissions.install_roles"
 after_migrate = ["relay_core.permissions.after_migrate", "relay_core.ai.capabilities.sync", "relay_core.ai.playbooks.sync"]
-after_install = "relay_core.permissions.after_migrate"
+after_install = ["relay_core.permissions.after_migrate", "relay_core.ticket_settings.install_defaults"]
 on_login = "relay_core.login.use_site_scoped_boot_cache"
 # Runs once the request user is known: only a Relay writer calls a Relay method that changes anything.
 auth_hooks = ["relay_core.permissions.block_unpermitted_writes"]
 
 # Off until explicitly configured on an isolated/validated site.
-doc_events = {"Relay Message": {"after_insert": ["relay_core.opt_out.on_message", "relay_core.inbox.message_created", "relay_core.relay_chats.on_message", "relay_core.translations.on_message", "relay_core.voice_transcripts.on_message", "relay_core.received_media.on_message", "relay_core.flows.service.on_message", "relay_core.automation.service.on_message", "relay_core.email_preferences.on_message", "relay_core.ai.hand_over.on_message"]}, "Relay Hub Event": {"after_insert": "relay_core.automation.projection.on_event"}, "Relay Ticket": {"on_update": "relay_core.ticket_notifications.on_update"}}
+doc_events = {"Relay Message": {"after_insert": ["relay_core.opt_out.on_message", "relay_core.inbox.message_created", "relay_core.relay_chats.on_message", "relay_core.translations.on_message", "relay_core.voice_transcripts.on_message", "relay_core.received_media.on_message", "relay_core.flows.service.on_message", "relay_core.automation.service.on_message", "relay_core.email_preferences.on_message", "relay_core.ai.hand_over.on_message", "relay_core.ticket_chat.on_message"]}, "Relay Hub Event": {"after_insert": "relay_core.automation.projection.on_event"}, "Relay Ticket": {"on_update": "relay_core.ticket_notifications.on_update"}}
 # Every job returns at once while no Relay Hub is configured.
 scheduler_events = {
     "cron": {
         "* * * * *": [f"relay_core.scheduled_jobs.{job}" for job in (
-            "recover_automation", "recover_projection", "recover_ticket_notifications", "recover_flows",
+            "recover_automation", "recover_projection", "recover_ticket_notifications", "recover_tickets", "recover_flows",
             "recover_messages", "recover_learning", "recover_summaries", "recover_campaigns",
             "recover_translations", "recover_voice_transcripts", "recover_feedback_transcripts",
             "recover_business_events")],
@@ -131,4 +131,4 @@ for _doctype in ('Relay AI Skill', 'Relay AI Knowledge',
 
 # frappe.clear_cache() (migrate, install, site setup) deletes every site-scoped key. relay_core.locks keys and the
 # bulk refresh marks keep theirs so running jobs never lose a lock across a migrate or cache clear.
-persistent_cache_keys = ['relay-lock:*', 'relay-bulk-dirty', 'relay-ticket-comment:*']
+persistent_cache_keys = ['relay-lock:*', 'relay-bulk-dirty', 'relay-ticket-comment:*', 'relay-ticket-draft:*']

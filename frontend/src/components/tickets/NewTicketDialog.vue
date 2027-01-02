@@ -43,7 +43,10 @@ watch(open, value => { if (value) prepare() }, { immediate: true })
 <template>
   <Dialog v-model="open" class="new-ticket-dialog" :options="{ title: 'New ticket', size: 'lg' }" :disable-outside-click-to-close="busy">
     <form id="relay-new-ticket" class="new-ticket-form" @submit.prevent="create">
-      <FormControl v-model="form.subject" label="Subject" required maxlength="140" :disabled="busy" />
+      <div class="new-ticket-field">
+        <FormControl v-model="form.subject" label="Subject" required maxlength="140" :disabled="busy" />
+        <small>The AI that answers the customer can read the subject.</small>
+      </div>
       <div class="new-ticket-field">
         <span class="new-ticket-label">Business record <span class="new-ticket-required" aria-hidden="true">*</span></span>
         <BusinessRecordPicker v-model:type="form.businessType" v-model:record="form.businessRecord" :types="businessTypes" :disabled="busy" />

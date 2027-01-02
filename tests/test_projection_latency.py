@@ -30,7 +30,7 @@ class ProjectionLatencyTests(unittest.TestCase):
         for count in (1, 2):
             payload = {'account': 'local', 'events': [{'id': i + 1, 'payload': text_payload()} for i in range(count)]}
             fake = SimpleNamespace(get_roles=lambda user: ['Relay Hub Service'], session=_dict(user='service'),
-                request=Mock(), db=Mock(), publish_realtime=Mock())
+                request=Mock(), db=Mock(), publish_realtime=Mock(), get_all=Mock(return_value=[]))
             fake.db.get_value.return_value = None
             doc = _dict(flags=_dict(relay_projection_ms=12))
             with patch.object(inbound, 'frappe', fake), patch.object(inbound, 'connection_value'), \
@@ -45,6 +45,20 @@ class ProjectionLatencyTests(unittest.TestCase):
                 fake.db.get_value.return_value = json.dumps(text_payload())
                 self.assertEqual(inbound.receive()['accepted'], count)
                 insert.assert_not_called()
+
+    def test_a_text_waits_behind_an_earlier_message_of_the_same_person(self):
+        for payload, sender in ((text_payload(), '919999999999'), (channel_text('Telegram'), '1234'), (channel_text('Email'), 'person@example.invalid')):
+            for waiting in ([], [_dict(name='tap')]):
+                fake = SimpleNamespace(session=_dict(user='service'), request=Mock(), db=Mock(), publish_realtime=Mock(), get_all=Mock(return_value=waiting))
+                fake.db.get_value.return_value = None
+                with self.subTest(sender=sender, waiting=len(waiting)), patch.object(inbound, 'frappe', fake), patch.object(inbound, 'connection_value'), \
+                        patch.object(inbound, 'require_access'), patch.object(inbound, 'validate_callback', return_value={'account': 'local', 'events': [{'id': 1, 'payload': payload}]}), \
+                        patch.object(inbound, 'insert_event', return_value=_dict(flags=_dict())) as insert:
+                    inbound.receive()
+                self.assertEqual(insert.call_args.kwargs['inline'], not waiting)
+                filters = fake.get_all.call_args.kwargs['filters']
+                self.assertIn(['payload', 'like', f'%"{sender}"%'], filters)
+                self.assertIn(['event_key', 'not like', 'statuses:%'], filters)  # Receipts of the person hold nothing back.
 
     def test_inline_bounds_exclude_bulk_updates_media_and_malformed_payloads(self):
         payload = text_payload()
@@ -69,7 +83,7 @@ class ProjectionLatencyTests(unittest.TestCase):
                             {'channel_statuses': []}, {'provider_id': ''}):
                 self.assertFalse(inbound.single_text(dict(payload, **changes)))
             fake = SimpleNamespace(get_roles=lambda user: ['Relay Hub Service'], session=_dict(user='service'),
-                request=Mock(), db=Mock(), publish_realtime=Mock())
+                request=Mock(), db=Mock(), publish_realtime=Mock(), get_all=Mock(return_value=[]))
             fake.db.get_value.return_value = None
             for count in (1, 2):
                 batch = {'account': 'local', 'events': [{'id': i + 1, 'payload': payload} for i in range(count)]}
@@ -151,6 +165,18 @@ class ProjectionLatencyTests(unittest.TestCase):
         short.assert_called_once_with(); long.assert_called_once_with()
         self.assertEqual([c.args[0] for c in project.call_args_list], ['old', 'newer'])
         self.assertEqual(fake.get_all.call_args.kwargs['filters'], {'projection_status': 'Uncategorized'})
+
+    def test_a_campaign_batch_keeps_its_order_with_the_taps_that_answer_it(self):
+        batch = json.dumps({'bulk_updates': [{'key': 'a', 'message_id': 'wamid.one'}]})
+        status = json.dumps({'entry': [{'changes': [{'field': 'messages', 'value': {'statuses': [{'id': 'wamid.one'}]}}]}]})
+        self.assertEqual([projection.projection_queue(payload) for payload in (batch, json.dumps(text_payload()), status)],
+                         ['short', 'short', 'long'])
+        rows = [_dict(name='1', payload=batch), _dict(name='2', payload=json.dumps(text_payload()))]
+        with patch.object(projection, 'frappe', Mock(get_all=Mock(return_value=rows))) as fake:
+            self.assertEqual(projection.pending('short', ''), (['1', '2'], '2'))
+        skipped = [row[2] for row in fake.get_all.call_args.kwargs['filters'] if row[1] == 'not like']
+        self.assertIn('statuses:%', skipped)
+        self.assertNotIn('bulk-updates:%', skipped)
 
     def test_burst_of_callbacks_wakes_one_drain_per_queue_after_commit(self):
         callbacks = []

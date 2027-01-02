@@ -26,9 +26,9 @@ class AutomationQueueTests(unittest.TestCase):
             for handler in (translation, flow, automation, email):
                 handler(doc, 'after_insert')
             wake.assert_not_called()
-            self.assertEqual(callbacks, [wake])
+            self.assertEqual(len(callbacks), 1)
             callbacks[0]()
-            wake.assert_called_once_with()
+            wake.assert_called_once_with(at_front=True)  # Ahead of the answers to a campaign.
 
     def test_rollback_and_outgoing_or_imported_messages_do_no_automation_work(self):
         handler = Mock(__module__='local', __name__='handler')
@@ -69,6 +69,23 @@ class AutomationQueueTests(unittest.TestCase):
         self.assertIs(rq.enqueue_call.call_args.kwargs['pipeline'], pipe)
         pipe.execute.assert_called_once()
         self.assertEqual(pipe.set.call_args.kwargs, {'ex': queue.WAKE_TTL})
+        self.assertFalse(rq.enqueue_call.call_args.kwargs['at_front'])
+
+    def test_a_new_message_and_its_chat_flow_go_ahead_of_answers_to_a_campaign(self):
+        from relay_core.flows import service
+        rq = MagicMock()
+        pipe = rq.connection.pipeline.return_value.__enter__.return_value
+        pipe.get.return_value = None
+        with patch.object(queue, 'frappe', Mock(conf={})), patch.object(queue, 'get_queue', return_value=rq), \
+                patch.object(queue, 'create_job_id', side_effect=lambda value: value):
+            queue.wake(at_front=True)
+        self.assertTrue(rq.enqueue_call.call_args.kwargs['at_front'])
+        fake = Mock(); fake.db.exists.return_value = None; fake.get_doc.return_value = _dict(name='event')
+        with patch.object(service, 'frappe', fake), patch.object(service, 'internal_save'), \
+                patch.object(service, 'message_hash', return_value='hash'), patch.object(service, 'route', return_value='chat'):
+            service.create_event(_dict(name='message'))
+        self.assertTrue(fake.enqueue.call_args.kwargs['at_front'])
+        self.assertTrue(fake.enqueue.call_args.kwargs['enqueue_after_commit'])
 
     def test_stale_signal_replaced_when_job_is_missing_or_not_live(self):
         for status in (None, 'finished', 'failed', 'stopped', 'canceled'):
@@ -162,6 +179,20 @@ class AutomationQueueTests(unittest.TestCase):
         self.assertEqual(fake.get_all.call_args.kwargs['order_by'], 'creation asc, name asc')
         recover.assert_called_once()
 
+    def test_a_full_queue_keeps_the_message_and_its_order_for_the_scheduler(self):
+        fake = Mock(local=SimpleNamespace(site='test'))
+        fake.db.db_type = 'mariadb'
+        fake.db.sql.return_value = [(1,)]
+        fake.get_all.side_effect = [['first', 'second', 'third'], []]
+        with patch.object(queue, 'frappe', fake), patch.object(queue, 'recover') as recover, patch.object(queue, 'wake') as wake, \
+                patch.object(queue, '_process', side_effect=[None, queue.QueueOverloaded('Too many queued background jobs')]) as process:
+            self.assertEqual(queue.drain(), 1)
+        self.assertEqual([call.args[0] for call in process.call_args_list], ['first', 'second'])
+        fake.db.rollback.assert_called_once_with()
+        fake.db.set_value.assert_not_called()  # Not marked Complete: an answer marked so is never read again.
+        recover.assert_not_called()
+        wake.assert_not_called()
+
     def test_postgres_session_lock_survives_commits_and_releases_on_failure(self):
         for fail in (False, True):
             fake = Mock(local=SimpleNamespace(site='test'))
@@ -188,7 +219,7 @@ class AutomationQueueTests(unittest.TestCase):
         with patch.object(queue, 'frappe', fake), patch.object(queue, 'wake') as wake:
             self.assertEqual(queue.drain(), 0)
         self.assertEqual(fake.db.sql.call_count, 1)
-        wake.assert_called_once()
+        wake.assert_called_once_with()  # At the end: in front, this worker would only spin until the owner is done.
         fake.get_all.assert_not_called()
 
     def test_concurrent_drain_cannot_run_hooks(self):
@@ -254,6 +285,17 @@ class AutomationQueueTests(unittest.TestCase):
         with patch.object(queue, 'frappe', fake):
             queue._process('message')
         self.assertEqual(order, [('Relay Message', True), ('Relay Contact', True), 'read'])
+
+    def test_a_message_that_meets_another_write_starts_again(self):
+        import frappe
+        fake = Mock()
+        fake.db.get_value.side_effect = [('Pending', 'contact'), frappe.QueryDeadlockError('1020'), ('Pending', 'contact'), 'contact']
+        fake.get_doc.return_value = _dict(direction='Outgoing')
+        with patch.object(queue, 'frappe', fake), patch('relay_core.inbound.frappe') as outer:
+            outer.QueryDeadlockError = frappe.QueryDeadlockError
+            queue._process('message')
+        outer.db.rollback.assert_called_once()
+        fake.db.set_value.assert_called_once()
 
     def test_a_message_without_a_contact_takes_no_contact_lock(self):
         fake = Mock()

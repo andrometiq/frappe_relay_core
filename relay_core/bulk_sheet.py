@@ -8,6 +8,9 @@ import phonenumbers
 from relay_core.channels import channel
 from relay_core.identity import phone_number
 
+# Columns that hold the person's or the firm's name, the best one first.
+NAME_COLUMNS = ('name', 'customer name', 'party name', 'contact name', 'full name', 'customer', 'party', 'contact person', 'person', 'shop name',
+                'shop', 'firm name', 'firm', 'company name', 'company', 'retailer', 'dealer', 'supplier', 'employee name')
 PHONE_COLUMNS = ('phone', 'mobile', 'mobile no', 'mobile number', 'phone number', 'whatsapp', 'number')
 MEDIA_FORMATS = ('IMAGE', 'VIDEO', 'DOCUMENT')
 COMPONENTS = ('HEADER', 'BODY', 'FOOTER', 'BUTTONS')
@@ -336,6 +339,12 @@ def prepare_row(row, mapping, fields, region, header_file=None, zip_files=None):
         values[field['key']] = value
     extra = {column: row.get(column, '')[:MAX_VALUE] for column in mapping.get('extra', [])}
     return destination, {'values': values, **({'extra': extra} if extra else {})}, None
+
+
+def person_name(row, phone_column) -> str:
+    """The name a sheet row gives its person, for a number without a name in the contacts."""
+    named = {str(column).strip().casefold(): value for column, value in row.items() if column != phone_column}
+    return next((' '.join(str(named[column]).split())[:140] for column in NAME_COLUMNS if str(named.get(column) or '').strip()), '')
 
 
 def message_fields(message):

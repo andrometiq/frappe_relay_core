@@ -58,6 +58,7 @@ class InferencePaths(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         case.message.content = f'This is Sim Sender. Call me on {PHONE} or write to {EMAIL}.'
         case.service.conversation_history = Mock(return_value=[{'direction': 'Incoming', 'content': 'sim sender here'}])
+        case.tickets.return_value = [{'ticket': 'TKT-00001', 'need': f'Call {PHONE}'}]
         complete = Mock(return_value={'handoff': False, 'reply': 'Noted', 'reads': []})
         with patch.dict(sys.modules, {'relay_core.ai.adapter': types.SimpleNamespace(complete=complete,
                                                                                      MAX_PROMPT_LENGTH=12000)}):

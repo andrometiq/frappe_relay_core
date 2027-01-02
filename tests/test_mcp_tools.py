@@ -2,13 +2,17 @@ import importlib
 import json
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import frappe
 
 import relay_core.mcp_tools  # noqa: F401  Registers every tool.
 from relay_core.mcp_tools import coordination, registry
 from relay_core.mcp_tools.registry import READ, SEND, WRITE, check
 
 CON, MSG, KEY, CH = 'RELAY-CON-0000000001', 'RELAY-MSG-0000000002', 'agent-key-0001', 'acme-319480'
+TICKET_NAMES = [('relay_core.ticket_settings', 'types_for_ai', []), ('relay_core.ticket_settings', 'tag_names', ['Urgent']), ('relay_core.ticket_settings', 'type_names', ['General']), ('relay_core.ticket_settings', 'status_names', [{'name': 'Open', 'state': 'Open'}])]
 EVENT = {'title': 'Spring fair', 'enabled': 1, 'event_starts_on': '2026-12-01', 'audience': ['Customer']}
 SKILL = {'title': 'Orders', 'business_doctype': 'Customer', 'instructions': 'Answer order questions.'}
 HUB_ONLY = ('enrollment', 'delivery', 'telegram_delivery', 'legacy', 'operations', 'save_connection', 'save_feature',
@@ -34,10 +38,10 @@ CASES = {
     'inbox_list': ({'mode': 'unread', 'query': 'ram'}, [('relay_core.inbox', 'directory', {'items': [], 'next': None, 'total': 0})],
                    ((), {'query': 'ram', 'after': None, 'starred': 0, 'folder': '', 'mode': 'unread', 'team': None,
                          'channel': None, 'business_type': None, 'limit': 30, 'with_total': 1})),
-    'messages_list_unread': ({'limit': 5}, [('relay_core.inbox', 'directory', {'items': [{'name': CON, 'unread': 2}], 'next': None,
+    'messages_list_unread': ({'limit': 5}, [('relay_core.inbox', 'directory', {'items': [{'name': CON, 'unread': 1}], 'next': None,
                                                                          'total': 1}),
                                             ('relay_core.api', 'messages', {'items': [{'name': MSG, 'direction': 'Incoming'}]})],
-                             ((), {'mode': 'unread', 'channel': None, 'after': None, 'with_total': 1})),
+                             ((), {'mode': 'unread', 'channel': None, 'after': None, 'limit': 5, 'with_total': 1})),
     'messages_list': ({'contact': CON, 'limit': 3}, [('relay_core.api', 'messages', {'items': [], 'has_more': False, 'first': None,
                                                                                      'last': None, 'total': 0})],
                       ((CON,), {'before': None, 'channel': None, 'limit': 3, 'query': '', 'with_total': 1})),
@@ -46,7 +50,8 @@ CASES = {
                                              ('relay_core.identity', 'sender_user', {'channel': 'WhatsApp', 'linked_user': None})],
                           ((MSG,), {})),
     'reply_context': ({'contact': CON}, [('relay_core.reply_context', 'read',
-                                          {'persona': None, 'messages': {'items': [{'name': MSG, 'direction': 'Incoming'}]}}),
+                                          {'persona': None, 'messages': {'items': [{'name': MSG, 'direction': 'Incoming'}]},
+                                           'last_incoming': {'name': MSG, 'channel': CH, 'sender_endpoint': '919800000001'}}),
                                          ('relay_core.ai.hand_over', 'is_chat_taken_over', False),
                                          ('relay_core.identity', 'sender_user', {'channel': 'WhatsApp', 'linked_user': None})],
                       ((CON, 20), {})),
@@ -56,6 +61,15 @@ CASES = {
     'message_feedback_add': ({'message': MSG, 'text': 'Too formal', 'request_key': 'k' * 16},
                              [('relay_core.message_feedback', 'add', {'name': 'RELAY-FBK-0000000001'})],
                              ((MSG, 'k' * 16), {'text': 'Too formal'})),
+    'chat_comment_list': ({'contact': CON}, [('relay_core.collaboration', 'comments', {'items': [{'name': 'N1', 'can_edit': 1}], 'before': None})],
+                          ((CON,), {'before': None})),
+    'chat_options': ({'kind': 'team', 'query': 'sal'}, [('relay_core.teams', 'filter_options', [])], (('sal',), {})),
+    'chat_automation_set': ({'contact': CON, 'paused': 1}, [('relay_core.automation.service', 'takeover', {})], ((CON, 1), {})),
+    'saved_replies_list': ({'query': 'hours'}, [('relay_core.canned_replies', 'directory', {'items': [], 'next': None, 'can_configure': True})],
+                           (('hours', None), {})),
+    'sends_pending': ({'contact': CON}, [('relay_core.messaging', 'pending_messages', {'items': [{'action': 'RELAY-MA-0000000001'}], 'next': None})],
+                      ((CON, None), {})),
+    'persona_list': ({}, [('relay_core.ai.persona', 'directory', {'items': [], 'next': None})], ((), {})),
     'message_feedback_list': ({'message': MSG}, [('relay_core.message_feedback', 'read', {'items': []})], ((MSG,), {})),
     'chat_update': ({'contact': CON, 'starred': 1}, [('relay_core.inbox', 'update', {})], ((CON,), {'starred': 1, 'folder': None})),
     'chat_comment_add': ({'contact': CON, 'body': 'note', 'request_key': 'k' * 16}, [('relay_core.collaboration', 'add', {})],
@@ -98,16 +112,25 @@ CASES = {
                            (('Ravi', [{'doctype': 'Customer', 'name': 'C1'}]), {})),
     'contacts_set_primary': ({'contact': 'Ravi', 'doctype': 'Customer', 'name': 'C1'}, [('relay_core.contacts', 'set_primary', {})],
                              (('Ravi', 'Customer', 'C1'), {})),
-    'tickets_list': ({'query': 'late', 'contact': CON}, [('relay_core.tickets', 'directory', {'items': [], 'next': None, 'total': 0})],
+    'tickets_list': ({'query': 'late', 'contact': CON}, [('relay_core.tickets', 'directory', {'items': [], 'next': None, 'total': 0}), *TICKET_NAMES],
                      ((), {'query': 'late', 'ticket_status': None, 'mine': None, 'contact': CON, 'after': None, 'limit': 30,
                            'with_total': 1})),
     'tickets_read': ({'name': 'TKT-00001'}, [('relay_core.tickets', 'read', {}), ('relay_core.tickets', 'transcript', {}),
-                                             ('relay_core.ticket_settings', 'type_names', ['General'])], (('TKT-00001',), {})),
+                                             *TICKET_NAMES,
+                                             ('relay_core.mcp_tools.tickets', 'activity', {'comments': []})], (('TKT-00001',), {})),
     'tickets_create': ({'subject': 'Late', 'messages': [MSG]}, [('relay_core.tickets', 'create', {})],
-                       (('Late', [MSG]), {'brief': '', 'ticket_type': None, 'assigned_to': ''})),
+                       (('Late', [MSG]), {'brief': '', 'ticket_type': 'Other', 'assigned_to': ''})),
+    'tickets_keep': ({'messages': [MSG], 'ticket': 'TKT-00001', 'need': 'Send the LR', 'request_key': KEY}, [('relay_core.ticket_problems', 'keep', {})],
+                     (([MSG],), {'subject': '', 'need': 'Send the LR', 'facts': None, 'ticket_type': None, 'tags': None, 'brief': '', 'ticket': 'TKT-00001',
+                                 'assigned_to': '', 'waiting_for': 'us', 'request_key': KEY})),
+    'tickets_checked': ({'message': MSG}, [('relay_core.ticket_chat', 'checked', {})], ((MSG,), {})),
+    'tickets_split': ({'name': 'TKT-00001', 'messages': [MSG], 'subject': 'LR is missing', 'request_key': KEY}, [('relay_core.ticket_problems', 'split', {})],
+                      (('TKT-00001', [MSG], 'LR is missing', None, KEY), {})),
     'tickets_update': ({'name': 'TKT-00001', 'action': 'status', 'value': 'Closed'}, [('relay_core.tickets', 'update_status', {})],
                        (('TKT-00001', 'Closed'), {})),
-    'templates_list': ({'status': 'APPROVED'}, [('relay_core.whatsapp_templates', 'directory', {'data': [{'status': 'APPROVED'}, {'status': 'PENDING'}]})],
+    'tickets_overview': ({'period': '30d'}, [('relay_core.ticket_dashboard', 'metrics', {}), ('relay_core.ticket_dashboard', 'todo', {})],
+                         (('30d', None, None), {})),
+    'templates_list': ({'status': 'APPROVED'}, [('relay_core.whatsapp_templates', 'directory', {'data': [{'status': 'APPROVED'}, {'status': 'PENDING'}], 'sync': {'synced_at': None}})],
                        ((None,), {})),
     'templates_create': ({'channel': CH, 'name': 'order_ready', 'language': 'en', 'category': 'UTILITY',
                           'components': [{'type': 'BODY', 'text': 'Ready'}]}, [('relay_core.whatsapp', 'execute', {'id': '1'})],
@@ -133,11 +156,35 @@ CASES = {
     'campaigns_append': ({'name': 'Promo', 'rows': [{'phone': '91'}]}, [('relay_core.bulk_campaigns', 'append_rows', {})],
                          (('Promo', [{'phone': '91'}]), {})),
     'campaigns_retry_failed': ({'name': 'Promo', 'confirm': True}, [('relay_core.bulk_campaigns', 'retry_failed', {})], (('Promo',), {})),
+    'campaigns_set_flow': ({'name': 'Promo', 'flow': 'F1', 'buttons': {'Yes': 'done'}}, [('relay_core.campaign_flows', 'configure', {})],
+                           (('Promo', 'F1', {'Yes': 'done'}), {})),
+    'campaigns_change': ({'name': 'Promo', 'template_name': 'hello', 'language': 'en'}, [('relay_core.campaign_drafts', 'change', {})],
+                         (('Promo',), {'title': None, 'template_name': 'hello', 'language': 'en', 'message': None, 'reply_window_hours': None})),
+    'campaigns_set_rows': ({'name': 'Promo', 'rows': [{'phone': '91'}]}, [('relay_core.campaign_drafts', 'set_rows', {})],
+                           (('Promo', [{'phone': '91'}]), {'mapping': None})),
+    'campaigns_attention': ({'name': 'Promo', 'group': 'Answered late', 'after': 7}, [('relay_core.campaign_attention', 'people', {})],
+                            (('Promo',), {'group': 'Answered late', 'after': 7})),
+    'campaigns_done': ({'name': 'Promo', 'row': 2, 'done': False}, [('relay_core.campaign_attention', 'done', {})], (('Promo', 2), {'done': 0})),
+    'campaigns_make_ticket': ({'name': 'Promo', 'row': 2}, [('relay_core.campaign_attention', 'make_ticket', {})], (('Promo', 2), {'subject': None})),
+    'campaigns_send_again': ({'name': 'Promo', 'row': 2, 'expected_recipients': 1, 'sure': True, 'confirm': True},
+                             [('relay_core.campaign_again', 'send', {})], (('Promo', 1), {'row': 2, 'sure': 1})),
+    'flows_for_template': ({'channel': CH, 'template_name': 'hello', 'language': 'en'}, [('relay_core.campaign_flows', 'for_template', {})],
+                           ((CH, 'hello', 'en'), {})),
+    'flows_turn_on': ({'values': {'title': 'x'}, 'name': 'F1', 'remove_unused': True, 'confirm': True}, [('relay_core.flows.service', 'turn_on', {})],
+                      (({'title': 'x'},), {'name': 'F1', 'remove_unused': 1})),
+    'campaigns_answers': ({'name': 'Promo', 'outcome': 'Waiting', 'query': 'asha'}, [('relay_core.campaign_flow_report', 'report', {})],
+                          (('Promo',), {'outcome': 'Waiting', 'variable': None, 'answer': None, 'query': 'asha', 'after': 0, 'late': False})),
+    'campaigns_flow_control': ({'name': 'Promo', 'action': 'pause', 'confirm': True}, [('relay_core.campaign_flows', 'control', {})],
+                               (('Promo', 'pause'), {})),
+    'flows_guide': ({'example': 'balance_confirmation'}, [('relay_core.flows.examples', 'read', {}), ('relay_core.flows.examples', 'directory', [])],
+                    (('balance_confirmation',), {})),
+    'flows_try': ({'nodes': [{'id': 'a'}], 'moves': [{'answer': 'Yes'}, {'silence': True}]}, [('relay_core.flows.trial', 'run', {})],
+                  (([{'id': 'a'}],), {'settings': None, 'moves': [{'answer': 'Yes'}, {'silence': True}], 'row': None})),
     'flows_list': ({}, [('relay_core.flows.service', 'directory', {})], ((), {'after': None, 'query': '', 'limit': 30, 'with_total': 1})),
     'flows_read': ({'name': 'F1'}, [('relay_core.flows.service', 'read', {})], (('F1',), {})),
     'flows_runs': ({'flow': 'F1'}, [('relay_core.flows.service', 'runs', {})], (('F1',), {'after': None, 'with_total': 1})),
     'flows_validate': ({'values': {'title': 'x'}}, [('relay_core.flows.service', 'validate_draft', {})], (({'title': 'x'},), {'name': None})),
-    'flows_save': ({'values': {'title': 'x'}}, [('relay_core.flows.service', 'save', {})], (({'title': 'x'},), {'name': None})),
+    'flows_save': ({'values': {'title': 'x'}, 'request_key': KEY}, [('relay_core.flows.service', 'save', {})], (({'title': 'x'},), {'name': None})),
     'flows_publish': ({'name': 'F1', 'action': 'disable', 'confirm': True}, [('relay_core.flows.service', 'set_enabled', {})], (('F1', 0), {})),
     'events_list': ({'limit': 200}, [('relay_core.ai.events', 'directory', {'items': [], 'next': None})], ((None,), {'limit': 200, 'with_total': 1})),
     'events_read': ({'name': 'Fair-001'}, [('relay_core.ai.events', 'read', {})], (('Fair-001',), {})),
@@ -170,7 +217,7 @@ CASES = {
 }
 COVERED_ELSEWHERE = {'campaigns_validate', 'campaigns_control', 'chat_claim', 'chat_release', 'changes_since', 'activity_log',
                      'messages_media_read', 'messages_document_read', 'app_tools_list', 'app_tool_call', 'app_tools_run_code',
-                     'app_tool_send_file', 'chat_send_staff_file', 'chat_send_update_template'}
+                     'app_tool_send_file', 'chat_send_staff_file', 'chat_send_update_template', 'chat_assign', 'reports_activity'}
 
 
 def run_case(name, arguments, targets):
@@ -194,9 +241,17 @@ def run_case(name, arguments, targets):
 
 def setUpModule():
     """Every user in these tests holds a Relay writer role and is not a scoped agent."""
-    for role in (patch('relay_core.permissions.can_write', return_value=True),
+    for role in (patch.object(frappe, 'session', SimpleNamespace(user='agent@example.test')),
+                 patch('relay_core.permissions.can_write', return_value=True),
+                 patch('relay_core.ticket_settings.fallback_type', return_value='Other'),
                  patch('relay_core.permissions.is_template_manager', return_value=False),
-                 patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False)):
+                 patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False),
+                 patch('relay_core.mcp_tools.send.email_source', return_value=None),
+                 patch('relay_core.mcp_tools.inbox.skills_of', return_value=[]),
+                 patch('relay_core.mcp_tools.inbox.tickets_of', return_value={'tickets': []}),
+                 patch('relay_core.mcp_tools.inbox.reachable', return_value=[]),
+                 patch('relay_core.mcp_tools.contacts.with_chats', side_effect=lambda rows: rows),
+                 patch('relay_core.mcp_tools.contacts.endpoints_of', return_value=[])):
         role.start()
         unittest.addModuleCleanup(role.stop)
 
@@ -305,6 +360,10 @@ class WrappedCallTests(unittest.TestCase):
                     self.assertEqual((mocks[0].call_args.args, mocks[0].call_args.kwargs), expected)
                 self.assertIsNotNone(result)
 
+    def test_settings_read_names_the_signed_in_user(self):
+        result, _ = run_case('settings_read', *CASES['settings_read'][:2])
+        self.assertEqual(result['user'], 'agent@example.test')
+
     def test_tickets_create_passes_the_assignee_to_core_validation(self):
         arguments = {'subject': 'Late', 'messages': [MSG], 'assigned_to': 'agent@example.test'}
         self.assertIsNone(check(registry.TOOLS['tickets_create'].schema, arguments))
@@ -323,6 +382,88 @@ class WrappedCallTests(unittest.TestCase):
         with self.assertRaises(registry.ToolError):
             registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='type')
 
+    def test_tickets_update_sets_tags_need_and_messages(self):
+        update = registry.TOOLS['tickets_update'].handler
+        for action, value, function, expected in (
+                ('tags', '["Urgent"]', 'update_tags', (('TKT-00001', '["Urgent"]'), {})),
+                ('need', '{"need": "Send the LR", "facts": ["Bill 12"]}', 'update_need', (('TKT-00001',), {'need': 'Send the LR', 'facts': ['Bill 12']})),
+                ('need', '{"need": "Send the LR"}', 'update_need', (('TKT-00001',), {'need': 'Send the LR'})),
+                ('messages', f'["{MSG}"]', 'add_messages', (('TKT-00001', f'["{MSG}"]'), {}))):
+            with self.subTest(action=action, value=value), patch(f'relay_core.ticket_problems.{function}') as target:
+                update(name='TKT-00001', action=action, value=value)
+                self.assertEqual((target.call_args.args, target.call_args.kwargs), expected)
+        for value in ('', 'Send the LR', '["x"]', '{"facts": []}', '{"need": "x", "owner": "y"}'):
+            with self.subTest(value=value), self.assertRaises(registry.ToolError):
+                update(name='TKT-00001', action='need', value=value)
+
+    def test_an_agent_that_answers_customers_sees_no_fact_of_an_internal_note(self):
+        row = {'name': 'TKT-00001', 'ticket_status': 'Closed', 'facts': [{'text': 'Bill 12', 'note': False}, {'text': 'He always complains', 'note': True}]}
+        page = [('relay_core.tickets', 'directory', {'items': [row], 'next': None, 'total': 1}), ('relay_core.ticket_settings', 'types_for_ai', []),
+                ('relay_core.ticket_settings', 'tag_names', []), ('relay_core.ticket_settings', 'type_names', []),
+                ('relay_core.ticket_settings', 'status_names', [{'name': 'Closed', 'state': 'Closed'}])]
+        for scoped, count in ((True, 1), (False, 2)):
+            with self.subTest(scoped=scoped), patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=scoped):
+                result, _ = run_case('tickets_list', {}, page)
+                self.assertEqual((len(result['items'][0]['facts']), result['items'][0]['closed']), (count, True))
+
+    def test_tickets_list_filters_by_type_and_tags(self):
+        page = {'items': [], 'next': None, 'total': 0}
+        _, (target, *_) = run_case('tickets_list', {'ticket_type': ['Order'], 'tags': ['Urgent', 'VIP']}, [('relay_core.tickets', 'directory', page), *TICKET_NAMES])
+        self.assertEqual((target.call_args.kwargs['ticket_type'], target.call_args.kwargs['tags']), (['Order'], ['Urgent', 'VIP']))
+
+    def test_tickets_list_filters_by_who_waits_for_an_answer(self):
+        page = {'items': [], 'next': None, 'total': 0}
+        _, (target, *_) = run_case('tickets_list', {'reply': 'needed'}, [('relay_core.tickets', 'directory', page), *TICKET_NAMES])
+        self.assertEqual(target.call_args.kwargs['reply'], 'needed')
+        self.assertIn('must be one of', check(registry.TOOLS['tickets_list'].schema, {'reply': 'late'}))
+
+    def test_tickets_update_mentions_colleagues_in_a_comment_only_and_reopens(self):
+        comment = {'name': 'TKT-00001', 'action': 'comment', 'value': 'Same as TKT-00042', 'mentions': ['b@example.test']}
+        self.assertIsNone(check(registry.TOOLS['tickets_update'].schema, comment))
+        self.assertIsNotNone(check(registry.TOOLS['tickets_update'].schema, {**comment, 'mentions': ['Bala']}))
+        _, (target,) = run_case('tickets_update', comment, [('relay_core.ticket_tags', 'add_comment', [])])
+        target.assert_called_once_with('TKT-00001', 'Same as TKT-00042', mentions=['b@example.test'])
+        with self.assertRaises(registry.ToolError):
+            registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='close', mentions=['b@example.test'])
+        _, (target,) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'take'}, [('relay_core.tickets', 'take', {})])
+        target.assert_called_once_with('TKT-00001')
+        _, (_, target) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'reopen'},
+                                  [('relay_core.ticket_settings', 'status_of', 'Open'), ('relay_core.tickets', 'update_status', {})])
+        target.assert_called_once_with('TKT-00001', 'Open')
+
+    def test_an_ai_that_answers_customers_never_becomes_the_owner_of_a_ticket(self):
+        with patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=True), patch('relay_core.tickets.take') as take:
+            with self.assertRaisesRegex(registry.ToolError, 'belongs to a person'):
+                registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='take')
+            take.assert_not_called()
+
+    def test_assigning_without_a_value_removes_the_owner_and_a_new_ticket_takes_a_request_key(self):
+        _, (target,) = run_case('tickets_update', {'name': 'TKT-00001', 'action': 'assign'}, [('relay_core.tickets', 'assign', {})])
+        target.assert_called_once_with('TKT-00001', '')
+        self.assertIn('removes the owner', registry.TOOLS['tickets_update'].schema['properties']['value']['description'])
+        self.assertTrue(registry.TOOLS['tickets_create'].once)
+        self.assertIn('request_key', registry.TOOLS['tickets_create'].schema['properties'])
+        _, (target,) = run_case('tickets_create', {'subject': 'Late', 'messages': [MSG], 'request_key': 'late-0001'}, [('relay_core.tickets', 'create', {})])
+        self.assertEqual(target.call_args.kwargs['request_key'], 'late-0001')
+
+    def test_ticket_activity_names_the_mentioned_tickets_and_hides_the_teams_side_from_a_scoped_agent(self):
+        from relay_core.mcp_tools import tickets
+        chat = {'messages': [{'message': str(index)} for index in range(40)], 'more': False, 'history': [{'field': 'assigned_to'}], 'waiting_since': None}
+        notes = [{'body': 'See TKT-00042 and TKT-00001, TKT-00042 again'}]
+        with patch('relay_core.ticket_chat.read', return_value=chat), patch('relay_core.ticket_tags.comments', return_value=notes) as comments, \
+                patch('relay_core.ticket_refs.readable', return_value=[{'name': 'TKT-00042'}]) as readable, \
+                patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False) as scoped:
+            result = tickets.activity('TKT-00001')
+            readable.assert_called_once_with(['TKT-00042'])
+            self.assertEqual(result['mentioned_tickets'], [{'name': 'TKT-00042'}])
+            self.assertEqual((len(result['conversation']['messages']), result['conversation']['more']), (30, True))
+            comments.reset_mock()
+            scoped.return_value = True
+            result = tickets.activity('TKT-00001')
+            self.assertEqual(list(result), ['conversation'])
+            self.assertNotIn('history', result['conversation'])
+            comments.assert_not_called()
+
     def test_list_tools_take_a_page_limit_up_to_200_and_return_the_total(self):
         cases = (('tickets_list', {'limit': 150}, 'relay_core.tickets', 'directory',
                   {'items': [], 'next': {'after': 'TKT-00001'}, 'total': 420, 'group_fields': []}),
@@ -331,7 +472,7 @@ class WrappedCallTests(unittest.TestCase):
                  ('inbox_list', {'limit': 200}, 'relay_core.inbox', 'directory', {'items': [], 'next': None, 'total': 7}))
         for name, arguments, module, function, page in cases:
             with self.subTest(tool=name):
-                result, (target,) = run_case(name, arguments, [(module, function, page)])
+                result, (target, *_) = run_case(name, arguments, [(module, function, page), *(TICKET_NAMES if name == 'tickets_list' else ())])
                 self.assertEqual((target.call_args.kwargs['limit'], target.call_args.kwargs['with_total']), (arguments['limit'], 1))
                 self.assertEqual(result['total'], page['total'])
                 schema = registry.TOOLS[name].schema
@@ -352,7 +493,7 @@ class WrappedCallTests(unittest.TestCase):
             with self.subTest(tool=name):
                 result, (target,) = run_case(name, arguments, [(module, function, {'items': [], 'next': 'X-2', 'total': 345})])
                 self.assertEqual(target.call_args.kwargs['with_total'], 1)
-                self.assertEqual(target.call_args.kwargs.get('limit', 120), arguments.get('limit', 120))
+                self.assertEqual(target.call_args.kwargs.get('limit', 120), arguments.get('limit', 20 if name == 'messages_list_unread' else 120))
                 self.assertEqual((result['next'], result['total']), ('X-2', 345))
                 self.assertIn('total', registry.TOOLS[name].doc['returns'])
 
@@ -365,9 +506,10 @@ class WrappedCallTests(unittest.TestCase):
     def test_template_status_filter_and_unread_grouping(self):
         result, _ = run_case('templates_list', *CASES['templates_list'][:2])
         self.assertEqual(result['data'], [{'status': 'APPROVED'}])
+        self.assertIn('Not synced', result['sync']['note'])
         result, mocks = run_case('messages_list_unread', *CASES['messages_list_unread'][:2])
-        self.assertEqual(result['chats'][0]['messages'], [{'name': MSG, 'direction': 'Incoming'}])
-        self.assertEqual(mocks[1].call_args.kwargs['limit'], 2)
+        self.assertEqual(result['chats'][0]['messages'], [{'name': MSG, 'direction': 'Incoming', 'channel_type': None}])
+        self.assertEqual(mocks[1].call_args.kwargs['limit'], 1)
 
     def test_tool_errors_are_specific_and_safe(self):
         import frappe
@@ -375,7 +517,7 @@ class WrappedCallTests(unittest.TestCase):
                 patch.object(coordination, 'run', side_effect=lambda entry, arguments: entry.handler(**arguments)):
             result = registry.call('chat_send_text', {'message': MSG, 'text': 'Hi', 'request_key': KEY})
         self.assertTrue(result['isError'])
-        self.assertEqual(result['content'][0]['text'], 'Outside the 24-hour reply window')
+        self.assertTrue(result['content'][0]['text'].startswith('Outside the 24-hour reply window. Next: '))
         with patch('relay_core.api.contact_profile', side_effect=frappe.PermissionError), patch.object(frappe, 'log_error'):
             self.assertTrue(registry.call('contacts_read', {'contact': CON})['content'][0]['text'].startswith('Not permitted'))
         with patch('relay_core.api.contact_profile', side_effect=RuntimeError('secret-token-xyz')), patch.object(frappe, 'log_error'):
@@ -513,6 +655,29 @@ class FileSendTests(unittest.TestCase):
         self.assertIn('at most', check(entry.schema, dict(self.ARGUMENTS, message=MSG, content_base64='A' * 6_990_512)))
 
 
+class CampaignCreateTests(unittest.TestCase):
+    ARGUMENTS = {'title': 'Promo', 'channel': CH, 'rows': [{'phone': '91'}], 'template_name': 'hello', 'language': 'en'}
+
+    def test_a_request_key_is_optional_and_stays_out_of_the_campaign(self):
+        entry = registry.TOOLS['campaigns_create']
+        self.assertTrue(entry.once)
+        self.assertEqual(entry.schema['required'], ['title', 'channel', 'rows'])
+        with patch('relay_core.bulk_campaigns.create_with_rows', return_value={}) as create:
+            entry.handler(**self.ARGUMENTS, request_key=KEY)
+        self.assertNotIn('request_key', create.call_args.kwargs)
+
+    def test_a_create_at_the_same_moment_says_that_the_title_exists(self):
+        handler = registry.TOOLS['campaigns_create'].handler
+        database = Mock()
+        with patch('relay_core.bulk_campaigns.create_with_rows', side_effect=frappe.QueryDeadlockError), patch('frappe.db', database):
+            with self.assertRaisesRegex(registry.ToolError, 'already exists'):
+                handler(**self.ARGUMENTS)
+            database.rollback.assert_called_once()
+            database.exists.return_value = None
+            with self.assertRaises(frappe.QueryDeadlockError):  # Another conflict keeps its own way.
+                handler(**self.ARGUMENTS)
+
+
 class CampaignGuardTests(unittest.TestCase):
     def setUp(self):
         import relay_core.bulk_campaigns as bulk
@@ -520,6 +685,7 @@ class CampaignGuardTests(unittest.TestCase):
                  'counts': {'total': 12, 'skipped': 2}, 'issues': [], 'error_rows': []}
         self.control = Mock(return_value={'status': 'Running'})
         self.patches = [patch.object(bulk, 'read', Mock(return_value=draft)), patch.object(bulk, 'window', Mock()),
+                        patch('relay_core.bulk_updates.live_counts', return_value={'total': 10, 'skipped': 2}),
                         patch.object(bulk, 'control', self.control)]
         for item in self.patches:
             item.start()
@@ -540,6 +706,8 @@ class CampaignGuardTests(unittest.TestCase):
             self.handler(action='start', expected_recipients=10)
         with self.assertRaisesRegex(registry.ToolError, 'now has 10 recipients'):
             self.handler(action='start', confirm=True, expected_recipients=11)
+        with self.assertRaisesRegex(registry.ToolError, 'Pass expected_recipients: 10'):
+            self.handler(action='start', confirm=True)
         self.control.assert_not_called()
         self.handler(action='start', confirm=True, expected_recipients=10)
         self.control.assert_called_once_with('Promo', 'start', scheduled_at=None)

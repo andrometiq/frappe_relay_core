@@ -103,11 +103,10 @@ class MCPHTTPTests(MCPSite):
         self.assertEqual(self.post(body, dict(token, Origin='https://browser.test')).status_code, 403)
         self.assertEqual(self.post(body, token).json()['result'], {})
 
-    def oauth_header(self, actor, seconds=3600):
+    def oauth_header(self, actor, seconds=3600, address='https://claude.ai/api/mcp/auth_callback'):
         import frappe
         client = frappe.get_doc({'doctype': 'OAuth Client', 'app_name': 'MCP test', 'scopes': 'all', 'user': actor,
-                                 'redirect_uris': 'https://client.test/callback',
-                                 'default_redirect_uri': 'https://client.test/callback'}).insert(ignore_permissions=True)
+                                 'redirect_uris': address, 'default_redirect_uri': address}).insert(ignore_permissions=True)
         token = secrets.token_hex(16)
         frappe.get_doc({'doctype': 'OAuth Bearer Token', 'access_token': token, 'client': client.name, 'user': actor,
                         'scopes': 'all', 'status': 'Active', 'expires_in': seconds,
@@ -123,6 +122,8 @@ class MCPHTTPTests(MCPSite):
         self.assertEqual(self.post(body, self.oauth_header(self.outsider)).status_code, 403)
         self.assertEqual(self.post(body, self.oauth_header(self.operator, seconds=-60)).status_code, 401)
         self.assertEqual(self.post(body, {'Authorization': 'Bearer unknown'}).status_code, 401)
+        other = self.oauth_header(self.operator, address='https://client.test/callback')
+        self.assertEqual(self.post(body, other).status_code, 401)  # A token with scope "all", made for another application.
 
     def test_user_without_relay_role_is_refused(self):
         response = self.post({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, {'Authorization': self.tokens[self.outsider]})

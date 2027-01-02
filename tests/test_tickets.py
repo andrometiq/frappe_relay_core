@@ -8,6 +8,10 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import Mock, call, patch
 
+import relay_core.inbound  # noqa: F401
+import relay_core.ticket_chat  # noqa: F401  Loads with the real frappe, before the tests replace it.
+import relay_core.ticket_problems  # noqa: F401
+import relay_core.ticket_refs  # noqa: F401
 
 class TicketTests(unittest.TestCase):
     def setUp(self):
@@ -34,7 +38,13 @@ class TicketTests(unittest.TestCase):
         self.module.readable_contact = Mock()
         self.contact_titles, self.module.contact_titles = self.module.contact_titles, Mock()
         self.group_tickets = self.module.group_tickets
+        self.can_take, self.module.can_take = self.module.can_take, Mock(return_value=False)
+        self.enterContext(patch.object(relay_core.ticket_problems, 'frappe', self.f))
+        self.open_parts = self.enterContext(patch.object(relay_core.ticket_problems, 'open_parts', return_value=[]))
+        self.conversation_ticket = self.enterContext(patch.object(relay_core.ticket_problems, 'conversation_ticket', return_value=None))
         self.module.ticket_settings = Mock()
+        self.module.ticket_chat = Mock()
+        self.module.ticket_chat.open_chats.return_value = {}
         self.module.ticket_settings.is_closed.side_effect = lambda doc: doc.get('ticket_status') == 'Closed'
         self.module.ticket_settings.status_of.side_effect = lambda status_type: status_type
         self.message = types.SimpleNamespace(name='RELAY-MSG-0000000001',relay_contact='RELAY-CON-0000000001',channel='RELAY-CH-0000000001',check_permission=Mock(), apply_fieldlevel_read_permissions=Mock())
@@ -312,6 +322,19 @@ class TicketTests(unittest.TestCase):
         self.f.get_list.return_value = rows[:3]
         self.assertIsNone(self.module.directory(contact='RELAY-CON-0000000001', limit=20)['next'])
 
+    def test_the_list_takes_several_types_and_tags_and_says_who_may_take_a_ticket(self):
+        self.f.parse_json = json.loads
+        self.f.get_list = Mock(return_value=[Record(name='TKT-00001', facts='note: Asked the godown'), Record(name='TKT-00002', assigned_to='a@example.invalid')])
+        self.module.can_take_any = Mock(return_value=True)
+        with patch.object(relay_core.ticket_problems, 'with_tags', return_value=['TKT-00001', 'TKT-00002']) as tags:
+            rows = self.module.directory(ticket_type='["Order", ""]', tags='["Urgent"]')['items']
+        tags.assert_called_once_with('["Urgent"]')
+        call = self.f.get_list.call_args
+        self.assertEqual(listed(call), {'name': ['in', ['TKT-00001', 'TKT-00002']]})
+        self.assertEqual(listed_groups(call), [[['ticket_type', 'in', ['Order']], 'or', ['ticket_type', 'is', 'not set']]])
+        self.assertEqual([row.can_take for row in rows], [True, False])
+        self.assertEqual((rows[0].facts, rows[0].tags), ([{'text': 'Asked the godown', 'note': True}], []))
+
     def test_directory_honours_a_large_limit_and_counts_every_matching_ticket(self):
         rows = [Record(name=f'TKT-{n:05d}') for n in range(151, 0, -1)]
         self.f.get_list = Mock(side_effect=[[Record(tickets=420)], rows])
@@ -364,6 +387,23 @@ class TicketTests(unittest.TestCase):
                     dict(exclude_assignees=[None])):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.module.directory(**bad)
+
+    def test_needed_replies_page_in_waiting_order_and_waiting_tickets_by_age(self):
+        names = ['TKT-00005', 'TKT-00002', 'TKT-00009']
+        self.module.ticket_chat.by_reply.return_value = names
+        rows = lambda doctype, pluck=None, **kwargs: names[::-1] if pluck else [Record(name=name) for name in sorted(names)
+                                                                                if name in kwargs['filters']['name'][1]]
+        self.f.get_list = Mock(side_effect=rows)
+        page = self.module.directory(reply='needed', limit=2)
+        self.assertEqual([row.name for row in page['items']], names[:2])
+        self.assertEqual(page['next'], {'after': 'TKT-00002'})
+        self.assertEqual(listed(self.f.get_list.call_args_list[0])['name'], ['in', sorted(names)])
+        page = self.module.directory(reply='needed', limit=2, after='TKT-00002')
+        self.assertEqual(([row.name for row in page['items']], page['next']), (['TKT-00009'], None))
+        self.f.get_list = Mock(return_value=[])
+        self.module.directory(reply='waiting')
+        self.assertEqual(self.f.get_list.call_args.kwargs['order_by'], 'creation desc')
+        self.module.ticket_chat.add_reply_state.assert_called_with([])
 
     def test_staff_lists_hide_episodes_ai_still_owns(self):
         owned = self.module.STAFF_TICKETS
@@ -418,9 +458,11 @@ class TicketTests(unittest.TestCase):
         oldest = [Record(name='TKT-00001', subject='Old', creation='2026-10-01')]
         self.f.get_list = Mock(side_effect=[groups, [Record(tickets=5)], recent, oldest, [Record(tickets=1)]])
         self.module.mentioned_tickets = Mock(return_value=['TKT-00009'])
+        self.module.ticket_chat.open_chats.return_value = {'TKT-00001': '2026-10-01', 'TKT-00002': None, 'TKT-00003': None}
         result = self.module.dashboard()
         self.module.require_access.assert_called_once_with()
-        self.assertEqual(result['totals'], {'open': 9, 'assigned': 6, 'unassigned': 3, 'resolved_today': 5, 'mentioned': 1})
+        self.assertEqual(result['totals'], {'open': 9, 'assigned': 6, 'unassigned': 3, 'resolved_today': 5, 'mentioned': 1,
+                                            'needs_reply': 1, 'waiting': 2})
         self.assertEqual(result['oldest_open'].name, 'TKT-00001')
         self.assertEqual(result['recent'], recent)
         self.assertEqual(result['assignees'], [{'assigned_to': 'a@example.invalid', 'tickets': 6}, {'assigned_to': '', 'tickets': 3}])
@@ -709,6 +751,85 @@ class StandaloneTicketTests(unittest.TestCase):
         self.f.db.get_value = Mock(side_effect=lambda doctype, name, field: 0 if doctype == 'User' else 'North')
         self.assertIsNone(self.module.fallback_assignee(self.doc), 'A disabled handoff owner gets nothing')
 
+    def saved_ticket(self, owner=''):
+        """One stored ticket; each locked read gives a copy of what the last save wrote."""
+        self.f.set_user = Mock()
+        self.f.utils.get_fullname = lambda user: {'bala@example.invalid': 'Bala Kumaran'}.get(user, user)
+        stored = {**self.doc, 'name': 'TKT-00005', 'assigned_to': owner}
+
+        def get_doc(doctype, name, for_update=False):
+            self.assertTrue(for_update, 'The ticket is read under its row lock')
+            doc = Record(stored, check_permission=Mock(), has_permission=lambda ptype: True)
+            doc['get_doc_before_save'] = lambda: Record(stored)
+            doc['save'] = lambda: (self.module.validate_ticket(doc), stored.update(assigned_to=doc.assigned_to))
+            return doc
+        self.f.get_doc.side_effect = get_doc
+        self.module.read, self.module.can_take = lambda name: Record(stored), self.can_take
+
+        def require_access(*args, manage=False, **kwargs):
+            if manage and not self.manager: raise PermissionError('Only communication managers')
+        self.manager = False
+        self.module.require_access = require_access
+        sys.modules['relay_core.permissions'].can_manage = lambda: self.manager
+        self.module.ticket_settings.agents_take.return_value = True
+        return stored
+
+    def test_of_two_people_who_take_a_ticket_the_first_gets_it_and_the_second_reads_who(self):
+        stored = self.saved_ticket()
+        self.f.session.user = 'bala@example.invalid'
+        self.assertEqual(self.module.take('TKT-00005').assigned_to, 'bala@example.invalid')
+        self.assertEqual(self.module.take('TKT-00005').assigned_to, 'bala@example.invalid', 'A repeated click changes nothing')
+        for user, manager in (('asha@example.invalid', False), ('boss@example.invalid', True)):
+            self.f.session.user, self.manager = user, manager
+            with self.subTest(user=user), self.assertRaisesRegex(ValueError, 'Bala Kumaran already has this ticket'):
+                self.module.take('TKT-00005')
+        self.assertEqual(stored['assigned_to'], 'bala@example.invalid')
+
+    def test_a_ticket_that_changed_since_the_request_began_is_read_again(self):
+        """MariaDB refuses the row lock of the second person (1020) instead of showing the new owner."""
+        stored = self.saved_ticket()
+        self.f.db.rollback = Mock()
+        self.f.QueryDeadlockError = type('QueryDeadlockError', (Exception,), {})
+        self.f.session.user, read, conflicts = 'asha@example.invalid', self.f.get_doc.side_effect, []
+
+        def conflict_once(*args, **kwargs):
+            if not conflicts:
+                conflicts.append(1)
+                stored['assigned_to'] = 'bala@example.invalid'
+                raise self.f.QueryDeadlockError(1020, 'Record has changed since last read')
+            return read(*args, **kwargs)
+        self.f.get_doc.side_effect = conflict_once
+        with patch('relay_core.inbound.frappe', self.f), self.assertRaisesRegex(ValueError, 'Bala Kumaran already has this ticket'):
+            self.module.take('TKT-00005')
+        self.f.db.rollback.assert_called_once_with()
+
+    def test_only_a_manager_moves_a_ticket_and_the_setting_keeps_taking_for_managers(self):
+        stored = self.saved_ticket(owner='bala@example.invalid')
+        self.f.session.user = 'asha@example.invalid'
+        with self.assertRaises(PermissionError): self.module.assign('TKT-00005', 'chitra@example.invalid')
+        with self.assertRaises(PermissionError): self.module.assign('TKT-00005', '')
+        with self.assertRaisesRegex(ValueError, 'already has this ticket'): self.module.assign('TKT-00005', 'asha@example.invalid')
+        stored['assigned_to'] = ''
+        with self.assertRaises(PermissionError): self.module.assign('TKT-00005', 'chitra@example.invalid')
+        self.module.ticket_settings.agents_take.return_value = False
+        with self.assertRaises(PermissionError): self.module.take('TKT-00005')
+        with self.assertRaises(PermissionError): self.module.assign('TKT-00005', 'asha@example.invalid')
+        self.assertEqual(stored['assigned_to'], '')
+        self.manager = True
+        self.assertEqual(self.module.take('TKT-00005').assigned_to, 'asha@example.invalid')
+        self.assertEqual(self.module.assign('TKT-00005', 'chitra@example.invalid').assigned_to, 'chitra@example.invalid')
+
+    def test_a_ticket_says_whether_the_user_may_take_it(self):
+        self.saved_ticket()
+        ticket = lambda owner='', write=True: Record(assigned_to=owner, has_permission=lambda ptype: write)
+        self.assertTrue(self.can_take(ticket()))
+        self.assertFalse(self.can_take(ticket('bala@example.invalid')))
+        self.assertFalse(self.can_take(ticket(write=False)), 'A reader takes no ticket')
+        self.module.ticket_settings.agents_take.return_value = False
+        self.assertFalse(self.can_take(ticket()))
+        self.manager = True
+        self.assertTrue(self.can_take(ticket()))
+
     def test_assignee_and_mentioned_people_read_it_outside_their_teams(self):
         self.doc.update(name='TKT-00003', assigned_to='owner@example.invalid', watchers=[Record(user='mentioned@example.invalid')])
         self.assertTrue(self.module.permission(self.doc, 'owner@example.invalid'))
@@ -927,6 +1048,14 @@ class EpisodeTests(unittest.TestCase):
         self.assertIs(result, ticket)
         self.assertEqual((ticket.ticket_status, ticket.ai_disabled, ticket.generation), ('Open', 1, 9))
         self.assertEqual(len(ticket.messages), 1)
+
+    def test_a_held_chat_with_several_tickets_leaves_a_new_message_unmatched(self):
+        ticket = self.module.ensure_episode(self.message, owner='Sim Agent')
+        ticket.ticket_status, ticket.ai_disabled = 'Closed', 1
+        self.open_parts.return_value = ['TKT-00002']
+        self.message.update(name='RELAY-MSG-0000000002', ticket=None, provider_message_key='Second source')
+        self.assertIs(self.module.ensure_episode(self.message, owner='Sim Agent'), ticket)
+        self.assertEqual((ticket.ticket_status, [row.message for row in ticket.messages]), ('Closed', ['RELAY-MSG-0000000001']))
 
     def test_released_scope_creates_new_episode_only_for_new_source(self):
         first = self.module.ensure_episode(self.message, owner='Sim Agent')
@@ -1235,6 +1364,21 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual((result['ticket_status'], self.doc.generation, self.doc.ai_disabled), ('Closed', 4, 0))
         self.doc.save.assert_called_once_with()
         self.doc.check_permission.assert_called_with('write')
+
+    def test_the_ai_stays_held_until_the_last_ticket_of_the_hand_over_closes(self):
+        self.open_parts.return_value = ['TKT-00002']
+        self.module.close_and_release(self.doc.name)
+        self.assertEqual((self.doc.ticket_status, self.doc.active_scope_key), ('Closed', 'Sim Scope'))
+        part = Record(name='TKT-00002', ticket_status='Closed')
+        self.conversation_ticket.return_value = self.doc.name
+        self.module.release_conversation(part)
+        self.assertEqual(self.doc.active_scope_key, 'Sim Scope', 'A third ticket is still open')
+        self.open_parts.return_value = []
+        self.module.release_conversation(Record(name='TKT-00002', ticket_status='Open'))
+        self.assertEqual(self.doc.active_scope_key, 'Sim Scope')
+        self.module.release_conversation(part)
+        self.assertIsNone(self.doc.active_scope_key)
+        self.doc.save.assert_called_with(ignore_permissions=True)
 
     def test_explicit_release_clears_scope_and_fences_old_workers(self):
         result = self.module.close_and_release(self.doc.name)

@@ -5,13 +5,14 @@ import re
 import json
 from contextvars import ContextVar
 import frappe
-from relay_core import ai_features, ticket_settings
+from relay_core import ai_features, ticket_chat, ticket_problems, ticket_refs, ticket_settings
 from relay_core.permissions import require_access, readable_contact
 from relay_core.api import page_size, validate_reference
+from relay_core.inbound import retry_callback
 
 _episode_transition = ContextVar('relay_episode_transition', default=None)
 LIST_FIELDS = ['name', 'subject', 'ticket_status', 'ticket_type', 'assigned_to', 'owner', 'creation', 'modified',
-               'business_doctype', 'business_name']
+               'business_doctype', 'business_name', 'need', 'facts']
 # An episode ticket AI still owns is its conversation record; it is staff work once staff hold it.
 STAFF_TICKETS = [['ai_disabled', '=', 1], 'or', ['active_scope_key', 'is', 'not set']]
 
@@ -79,6 +80,8 @@ def hold_episode(name, *, claim=False):
     doc.check_permission('write')
     if not doc.get('ai_disabled') or claim and doc.get('ownership_actor') != frappe.session.user:
         _ownership(doc)
+        if doc.get('active_scope_key') and not doc.get('ticket_type'):
+            doc.ticket_type = ticket_settings.fallback_type()  # It becomes staff work now.
         token = _episode_transition.set(doc)
         try:
             doc.save()
@@ -88,6 +91,7 @@ def hold_episode(name, *, claim=False):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def claim(name):
     validate_reference(name, 'TKT')
     doc = hold_episode(name, claim=True)
@@ -96,6 +100,7 @@ def claim(name):
 
 @frappe.whitelist(methods=['POST'])
 @ai_features.required
+@retry_callback
 def resume_ai(name):
     require_access()
     validate_reference(name, 'TKT')
@@ -114,8 +119,10 @@ def resume_ai(name):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def close_and_release(name):
-    """Move the ticket to the first Closed status; an active AI episode is released too."""
+    """Move the ticket to the first Closed status; an active AI episode is released too. While another ticket holds a problem
+    of the same hand-over, the AI stays held, and closing the last one releases it."""
     require_access()
     validate_reference(name, 'TKT')
     doc = frappe.get_doc('Relay Ticket', name, for_update=True)
@@ -125,14 +132,34 @@ def close_and_release(name):
         doc.save()
     else:
         _ownership(doc)
-        doc.active_scope_key = None
-        token = _episode_transition.set(doc)
-        try:
-            doc.save()
-        finally:
-            _episode_transition.reset(token)
+        if not ticket_problems.open_parts(doc.name):
+            doc.active_scope_key = None
+        _save_transition(doc)
+    release_conversation(doc)
     return {'name': doc.name, 'ticket_status': doc.ticket_status, 'ai_disabled': bool(doc.ai_disabled),
             'generation': doc.generation}
+
+
+def _save_transition(doc, **options):
+    token = _episode_transition.set(doc)
+    try:
+        doc.save(**options)
+    finally:
+        _episode_transition.reset(token)
+
+
+def release_conversation(doc):
+    """After the last open part of a hand-over is closed, let the AI answer the chat again."""
+    if not ticket_settings.is_closed(doc):
+        return
+    name = ticket_problems.conversation_ticket(doc)
+    if not name or ticket_problems.open_parts(name):
+        return
+    held = frappe.get_doc('Relay Ticket', name, for_update=True)
+    if held.get('active_scope_key') and ticket_settings.is_closed(held):
+        _ownership(held)
+        held.active_scope_key = None
+        _save_transition(held, ignore_permissions=True)
 
 
 def check_episode(run):
@@ -301,10 +328,17 @@ def enrich_episode(ticket, message, run=None, *, new=False):
     """Keep selected evidence and refine untouched fallback text using an existing decision."""
     if message.get('direction') != 'Incoming':
         return
-    if message.name not in {row.message for row in ticket.messages}:
+    parted = bool(not new and ticket.get('ai_disabled') and ticket_problems.open_parts(ticket.name))
+    # Staff hold the chat and it has several tickets: nobody knows yet which one this message is about.
+    if not parted and message.name not in {row.message for row in ticket.messages}:
         ticket.append('messages', {'message': message.name})
     title, brief = episode_description(message, run)
     ticket_type = decision_type(run)
+    problem = ticket_problems.own_problem(run, ticket.get('name'))
+    if problem:
+        title, brief = problem['subject'] or ticket_problems.line(problem['need'], 140) or title, problem['brief'] or problem['need'] or brief
+        ticket_type = problem['ticket_type']
+        ticket_problems.describe(ticket, problem)
     if new:
         ticket.subject, ticket.brief = title, brief
         ticket.ticket_type = ticket.get('ticket_type') or ticket_type
@@ -385,7 +419,7 @@ def ensure_episode(message=None, *, owner=None, run=None, subject='Conversation 
                     ticket.active_scope_key = active_key
             if any(ticket.get(key) != value for key, value in scope.items()):
                 raise ValueError('Episode scope no longer matches the message')
-            if not linked and ticket_settings.is_closed(ticket):
+            if not linked and ticket_settings.is_closed(ticket) and not ticket_problems.open_parts(ticket.name):
                 ticket.ticket_status = ticket_settings.status_of('Open')
         else:
             if not episode_owner_allowed(owner, message):
@@ -419,6 +453,7 @@ def validate_ticket(doc, check_assignment=True):
     if doc.brief and (not isinstance(doc.brief, str) or len(doc.brief) > 4000):
         frappe.throw('Ticket brief must contain at most 4000 characters')
     ticket_settings.apply(doc)
+    ticket_problems.validate(doc)
     previous = doc.get_doc_before_save()
     if any(record and any(record.get(key) for key in
             ('company', 'conversation_key', 'active_scope_key', 'source_hub_event'))
@@ -468,32 +503,11 @@ def validate_ticket(doc, check_assignment=True):
     if not previous and not doc.get('assigned_to'):
         doc.assigned_to = team_assignee(doc) or fallback_assignee(doc)
     if (doc.get('assigned_to') or '') != ((previous.get('assigned_to') or '') if previous else ''):
-        # The creator picks the first owner; reassignment needs team management.
-        if previous:
+        # The creator picks the first owner; anyone who works a ticket without an owner may take it; the rest needs team management.
+        if previous and not takes_ownerless(doc, previous):
             require_access(manage=True)
         if doc.assigned_to:
-            if not frappe.db.get_value('User', doc.assigned_to, 'enabled'):
-                frappe.throw('Choose an enabled agent')
-            actor = frappe.session.user
-            try:
-                frappe.set_user(doc.assigned_to)
-                require_access()
-                if doc.get('company'):
-                    from relay_core.permissions import company_allowed
-                    if not company_allowed(doc.company):
-                        frappe.throw('Ticket company is not accessible', frappe.PermissionError)
-                if doc.get('business_name'):
-                    from relay_core.business_access import allowed_types, record_covered
-                    if doc.business_doctype not in allowed_types() or not record_covered(doc.business_doctype, doc.business_name):
-                        frappe.throw('The agent cannot reach the business record of this ticket', frappe.PermissionError)
-                checked_contacts = set()
-                for message in loaded_messages:
-                    message.check_permission('read')
-                    if message.relay_contact not in checked_contacts:
-                        readable_contact(message.relay_contact)
-                        checked_contacts.add(message.relay_contact)
-            finally:
-                frappe.set_user(actor)
+            check_owner(doc, loaded_messages)
 
     if (previous and doc.get('conversation_key') and doc.ticket_status != previous.ticket_status
             and _episode_transition.get() is not doc):
@@ -502,6 +516,33 @@ def validate_ticket(doc, check_assignment=True):
         if int(current.generation or 0) != int(previous.generation or 0):
             frappe.throw('Episode ownership changed; reload the ticket')
         _ownership(doc)
+
+
+def check_owner(doc, messages=None):
+    """The chosen owner is an enabled Relay user who reaches the business record and the messages of the ticket.
+    `messages` are the linked messages when the caller has read them."""
+    if not frappe.db.get_value('User', doc.assigned_to, 'enabled'):
+        frappe.throw('Choose an enabled agent')
+    actor = frappe.session.user
+    try:
+        frappe.set_user(doc.assigned_to)
+        require_access()
+        if doc.get('company'):
+            from relay_core.permissions import company_allowed
+            if not company_allowed(doc.company):
+                frappe.throw('Ticket company is not accessible', frappe.PermissionError)
+        if doc.get('business_name'):
+            from relay_core.business_access import allowed_types, record_covered
+            if doc.business_doctype not in allowed_types() or not record_covered(doc.business_doctype, doc.business_name):
+                frappe.throw('The agent cannot reach the business record of this ticket', frappe.PermissionError)
+        checked_contacts = set()
+        for message in messages if messages is not None else [frappe.get_doc('Relay Message', row.message) for row in doc.messages]:
+            message.check_permission('read')
+            if message.relay_contact not in checked_contacts:
+                readable_contact(message.relay_contact)
+                checked_contacts.add(message.relay_contact)
+    finally:
+        frappe.set_user(actor)
 
 
 def team_assignee(doc):
@@ -615,11 +656,10 @@ def named_people(doc):
 
 @frappe.whitelist(methods=['POST'])
 def create(subject, messages=None, brief='', assigned_to='', ticket_type=None, ticket_status=None,
-           business_type=None, business_record=None, request_key=None, mentions=None):
+           business_type=None, business_record=None, request_key=None, mentions=None, need='', facts=None, tags=None):
     """A repeated request key returns the ticket it created. Without messages the ticket names its business record
     and may mention colleagues."""
-    from relay_core import locks, ticket_tags
-    from relay_core.messaging import request_hash
+    from relay_core import ticket_tags
     require_access()
     if isinstance(messages, str):
         messages = frappe.parse_json(messages)
@@ -643,7 +683,16 @@ def create(subject, messages=None, brief='', assigned_to='', ticket_type=None, t
               'assigned_to': assigned_to or None,
               'business_doctype': business_doctype, 'business_name': business_name,
               'messages': [{'message': name} for name in messages],
+              'need': ticket_problems.check_need(need), 'facts': '\n'.join(ticket_problems.fact_lines(facts)),
+              'tags': [{'tag': tag} for tag in ticket_problems.find_tags(tags)],
               'watchers': [{'user': user} for user in ticket_tags.user_list(mentions)]}
+    return insert_once(values, request_key)
+
+
+def insert_once(values, request_key=None):
+    """Insert a ticket. A repeated request key returns the ticket it made, also when two calls run at once."""
+    from relay_core import locks
+    from relay_core.messaging import request_hash
     if request_key is None:
         return insert_ticket(values)
     key = request_hash(request_key)
@@ -710,6 +759,7 @@ def insert_ticket(values):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def update_status(name, status):
     require_access()
     validate_reference(name, 'TKT')
@@ -717,9 +767,12 @@ def update_status(name, status):
     doc.check_permission('write')
     doc.ticket_status = status
     doc.save()
+    release_conversation(doc)
     return {'name': doc.name, 'ticket_status': doc.ticket_status}
 
 
+@frappe.whitelist(methods=['POST'])
+@retry_callback
 def update_type(name, ticket_type):
     require_access()
     validate_reference(name, 'TKT')
@@ -837,17 +890,16 @@ def read(name):
             except (frappe.PermissionError, frappe.DoesNotExistError):
                 continue
     contact = links[0]['contact'] if links else None
-    if contact and contact in contact_info:
-        contact_person = contact_info[contact].contact
-        contact_title = contact_info[contact].display_name
+    contact_person = contact_title = None
+    if contact in contact_info:
+        contact_person, contact_title = contact_info[contact].contact, contact_info[contact].display_name
     elif contact:
         contact_person = frappe.db.get_value('Relay Contact', contact, 'contact')
         contact_title = frappe.db.get_value('Relay Contact', contact, 'display_name')
-    else:
-        contact_person = None
-        contact_title = None
     can_write = bool(doc.has_permission('write'))
-    return {'name': doc.name, 'subject': doc.subject, 'brief': doc.brief, 'linked_drafts': drafts,
+    return {'name': doc.name, 'subject': doc.subject, 'brief': doc.brief, 'need': doc.get('need') or '',
+            'facts': ticket_problems.read_facts(doc.get('facts')), 'tags': ticket_problems.tags_of([doc.name]).get(doc.name, []),
+            'came_from': doc.get('came_from'), 'linked_drafts': drafts,
             'ticket_type': doc.get('ticket_type'), 'ticket_status': doc.get('ticket_status'),
             'messages': links, 'creation': doc.creation, 'owner': doc.owner, 'assigned_to': doc.get('assigned_to'),
             'contact': contact, 'contact_person': contact_person, 'contact_title': contact_title,
@@ -859,7 +911,7 @@ def read(name):
             'can_resume': bool(doc.get('active_scope_key') and doc.get('ai_disabled')
                 and not ticket_settings.is_closed(doc) and can_write),
             'can_take_over': bool(not _legacy_ticket(doc) and can_write),
-            'can_assign': frappe.has_permission('Relay Conversation Assignment', 'write'),
+            'can_assign': frappe.has_permission('Relay Conversation Assignment', 'write'), 'can_take': can_take(doc),
             'mentions': [row.user for row in doc.get('watchers') or []]}
 
 
@@ -1231,14 +1283,54 @@ def _linked_page(linked, after, limit):
 
 
 @frappe.whitelist(methods=['POST'])
+@retry_callback
 def assign(name, user=''):
+    from relay_core.permissions import can_manage
+    if user and user == frappe.session.user and not can_manage():
+        return take(name)
     require_access(manage=True)
     validate_reference(name, 'TKT')
-    doc = frappe.get_doc('Relay Ticket', name)
+    doc = frappe.get_doc('Relay Ticket', name, for_update=True)
     doc.check_permission('write')
     doc.assigned_to = user or None
     doc.save()
     return read(name)
+
+
+@frappe.whitelist(methods=['POST'])
+@retry_callback
+def take(name):
+    """Make the user the owner of a ticket that has none. The row lock lets one of two people win; the other
+    starts again with the current ticket and reads who did."""
+    require_access()
+    validate_reference(name, 'TKT')
+    doc = frappe.get_doc('Relay Ticket', name, for_update=True)
+    doc.check_permission('write')
+    user = frappe.session.user
+    if doc.assigned_to and doc.assigned_to != user:
+        frappe.throw(f'{frappe.utils.get_fullname(doc.assigned_to)} already has this ticket. Only a manager can move it.')
+    if not doc.assigned_to:
+        if not can_take(doc):
+            frappe.throw('Only a manager can give this ticket an owner', frappe.PermissionError)
+        doc.assigned_to = user
+        doc.save()
+    return read(name)
+
+
+def takes_ownerless(doc, previous):
+    return bool(not previous.get('assigned_to') and doc.get('assigned_to') == frappe.session.user and ticket_settings.agents_take())
+
+
+def can_take(doc):
+    """Whether the user may take the ticket now."""
+    from relay_core.permissions import can_manage
+    return bool(not doc.get('assigned_to') and doc.has_permission('write') and (can_manage() or ticket_settings.agents_take()))
+
+
+def can_take_any():
+    """The part of can_take that is the same for every ticket of a list."""
+    from relay_core.permissions import can_manage
+    return bool(frappe.has_permission('Relay Ticket', 'write') and (can_manage() or ticket_settings.agents_take()))
 
 
 def permission(doc, user=None, ptype=None):
@@ -1248,6 +1340,8 @@ def permission(doc, user=None, ptype=None):
     user = user or frappe.session.user
     if user == 'Administrator': return True
     if not relay_user(user): return False
+    if ptype in ('create', 'write', 'delete') and user == frappe.session.user and not in_scope(doc):
+        return False
     # Mentioned people read and comment; the assignee also works the ticket.
     if user in named_people(doc) and (user == doc.get('assigned_to') or ptype in (None, 'read', 'select')):
         return True
@@ -1310,6 +1404,16 @@ def permission(doc, user=None, ptype=None):
         return True
     except frappe.DoesNotExistError:
         return False
+
+
+def in_scope(doc):
+    """The AI that answers customers changes only tickets of the chat that its trusted proxy signed, over HTTP as over MCP."""
+    from relay_core.permissions import SCOPED_AGENT
+    if SCOPED_AGENT not in frappe.get_roles():
+        return True
+    from relay_core.mcp_tools import scope
+    signed = scope.current()
+    return bool(signed and doc.messages and signed.is_chat_message(doc.messages[0].message))
 
 
 def query_condition(user=None):
@@ -1398,26 +1502,27 @@ def _contact_criterion(contact):
 def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=None, ticket_type=None,
               exclude_assignees=None, business_type=None, state=None, assigned=None, unlinked=None,
               resolved_today=None, mentioned=None, contact=None, limit=30, with_total=0, group=None,
-              group_path=None, created_after=None, created_before=None, resolved_after=None, resolved_before=None):
+              group_path=None, created_after=None, created_before=None, resolved_after=None, resolved_before=None, reply=None,
+              tags=None):
     """Newest tickets first, `limit` (at most 200) per page; `after` continues below the given ticket.
 
-    Every word of `query` is in the subject or the brief. `ticket_status` is one status or a JSON list of them.
+    Every word of `query` is in the subject or the brief, or is a ticket number or a part of one. `ticket_status` is one status or a JSON list of them.
     `state` limits to statuses of that type unless `ticket_status` is given; `resolved_today` is
     tickets closed today; `mentioned` is tickets that mention the user; `contact` is the tickets of that Relay Contact.
     `group` keeps the records of `business_type` whose first grouping field has that value ('' is not set).
     `created_after`/`created_before` bound the creation time; `resolved_after` and `resolved_before` keep the tickets
     resolved in that time, as resolved_between finds them.
+    `reply` keeps the open tickets that wait for the team ('needed', longest waiting first) or for the customer
+    ('waiting'). Each ticket has that state as `reply` and the customer's first unanswered message as `waiting_since`.
+    `ticket_type` is one type or a JSON list of them; `tags` is a JSON list of labels, and a ticket must have every one.
+    Each ticket has `need`, `facts`, `tags` and `can_take`.
     `with_total` adds `total`, the tickets that match the filters on every page."""
     require_access()
     if not isinstance(query, str) or len(query) > 80:
         frappe.throw('Invalid ticket search')
     limit = page_size(limit)
-    filters = {}
-    if business_type:
-        from relay_core.business_inbox import check_type
-        check_type(business_type)
-        filters['business_doctype'] = business_type
-    elif frappe.utils.cint(unlinked):
+    filters, groups, scopes = narrowed(query, ticket_type, tags, business_type, assigned_to)
+    if frappe.utils.cint(unlinked) and not business_type:
         filters['business_doctype'] = ['is', 'not set']
     if frappe.utils.cint(resolved_today):
         state = 'Closed'
@@ -1429,15 +1534,7 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         filters['ticket_status'] = ['in', _status_names(state) or ['']]
     if ticket_status:
         filters['ticket_status'] = status_filter(ticket_status)
-    words = query.split()[:8]
-    groups = [[['subject', 'like', pattern], 'or', ['brief', 'like', pattern]]
-              for pattern in ('%' + word.replace('%', '\\%').replace('_', '\\_') + '%' for word in words)]
     groups += creation_window(created_after, created_before)
-    for field, value in (('assigned_to', assigned_to), ('ticket_type', ticket_type)):
-        if value is not None:
-            if not isinstance(value, str) or len(value) > 140:
-                frappe.throw('Invalid ticket filter')
-            filters[field] = value if value else ['is', 'not set']
     if exclude_assignees is not None:
         excluded = frappe.parse_json(exclude_assignees) if isinstance(exclude_assignees, str) else exclude_assignees
         if (not isinstance(excluded, list) or not 1 <= len(excluded) <= 8
@@ -1454,7 +1551,6 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         filters['assigned_to'] = frappe.session.user
     real_db = _is_real_db()
     extra_criteria = []
-    scopes = []
     if frappe.utils.cint(mentioned):
         if real_db and not type(mentioned_tickets).__module__.startswith('unittest.mock'):
             extra_criteria.append(_mentioned_criterion())
@@ -1472,6 +1568,9 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     if group is not None or (group_path is not None and group_path not in ('', '[]', [])):
         extra_criteria.append(group_tickets(business_type, group, filters.get('ticket_status'), created_after, created_before,
                                             group_path=group_path))
+    waiting = ticket_chat.by_reply(reply) if reply else []
+    if reply:
+        scopes.append(waiting)
     for scope in scopes:
         names = set(scope)
         if 'name' in filters:
@@ -1494,8 +1593,11 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
         created = frappe.db.get_value('Relay Ticket', after, 'creation')
         if not created:
             frappe.throw('Invalid ticket cursor')
-        filters['creation'] = ['<', created]
-    if extra_criteria:
+        if reply != 'needed':
+            filters['creation'] = ['<', created]
+    if reply == 'needed':
+        rows = longest_waiting(waiting, staff_filters(filters, *groups), after, limit, extra_criteria)
+    elif extra_criteria:
         q_rows = frappe.qb.get_query('Relay Ticket', filters=staff_filters(filters, *groups), fields=LIST_FIELDS,
                                      ignore_permissions=False, order_by='creation desc', limit=limit + 1)
         for crit in extra_criteria:
@@ -1508,10 +1610,82 @@ def directory(query='', ticket_status=None, mine=None, after=None, assigned_to=N
     from relay_core.business_groups import ticket_values
     columns = ticket_values(page, business_type)
     contact_titles(page)
+    ticket_chat.add_reply_state(page)
+    ticket_problems.add_tags(page)
+    may_take = can_take_any()
+    for row in page:
+        row['facts'] = ticket_problems.read_facts(row.get('facts'))
+        row['can_take'] = may_take and not row.get('assigned_to')
     result = {'items': page, 'next': {'after': page[-1].name} if len(rows) > limit else None, 'group_fields': columns}
     if total is not None:
         result['total'] = total
     return result
+
+
+def narrowed(query='', ticket_type=None, tags=None, business_type=None, assigned_to=None):
+    """(filters, OR groups, lists of names) of the search and the filters that every tab of the list keeps. An empty list
+    filters nothing."""
+    if not isinstance(query, str) or len(query) > 80:
+        frappe.throw('Invalid ticket search')
+    filters, groups, scopes = {}, ticket_refs.word_filters(query, ('subject', 'brief')), []
+    if business_type:
+        from relay_core.business_inbox import check_type
+        check_type(business_type)
+        filters['business_doctype'] = business_type
+    if isinstance(ticket_type, list) or isinstance(ticket_type, str) and ticket_type.startswith('['):
+        if ticket_problems.json_list(ticket_type, 'Ticket filter'):
+            types = ticket_problems.filter_list(ticket_type)
+            chosen = ['ticket_type', 'in', [name for name in types if name] or ['']]
+            groups.append([chosen, 'or', ['ticket_type', 'is', 'not set']] if '' in types else chosen)
+        ticket_type = None
+    for field, value in (('assigned_to', assigned_to), ('ticket_type', ticket_type)):
+        if value is not None:
+            if not isinstance(value, str) or len(value) > 140:
+                frappe.throw('Invalid ticket filter')
+            filters[field] = value if value else ['is', 'not set']
+    if tags and ticket_problems.json_list(tags, 'Ticket filter'):
+        scopes.append(ticket_problems.with_tags(tags))
+    return filters, groups, scopes
+
+
+@frappe.whitelist(methods=['GET'])
+def tab_counts(query='', ticket_type=None, tags=None, business_type=None, assigned_to=None, group_path=None):
+    """How many open tickets each tab of the list shows with this search and these filters: needs_reply, waiting, mine and
+    unassigned. The last two have their own owner, so they leave out `assigned_to`."""
+    require_access()
+    filters, groups, scopes = narrowed(query, ticket_type, tags, business_type)
+    filters['ticket_status'] = ['in', _status_names('Open') or ['']]
+    if scopes:
+        filters['name'] = ['in', scopes[0] or ['']]
+    if group_path not in (None, '', '[]', []):
+        tickets = frappe.qb.get_query('Relay Ticket', filters=staff_filters(filters, *groups), fields=['name', 'assigned_to'],
+                                      ignore_permissions=False, order_by='')
+        rows = tickets.where(group_tickets(business_type, group_path=group_path)).run(as_dict=True)
+    else:
+        rows = frappe.get_list('Relay Ticket', filters=staff_filters(filters, *groups), fields=['name', 'assigned_to'],
+                               order_by='', limit_page_length=0)
+    owners = {row.name: row.assigned_to or '' for row in rows}
+    chats = {name: since for name, since in ticket_chat.open_chats().items() if name in owners and assigned_to in (None, owners[name])}
+    waits = sum(1 for since in chats.values() if since)
+    return {'needs_reply': waits, 'waiting': len(chats) - waits, 'mine': sum(1 for owner in owners.values() if owner == frappe.session.user),
+            'unassigned': sum(1 for owner in owners.values() if not owner)}
+
+
+def longest_waiting(waiting, filters, after, limit, criteria=()):
+    """One more than `limit` matching tickets in the order of `waiting`, below the ticket `after`. A ticket answered since
+    the last page is no longer in the order, so the next page starts at the top again and the list skips known rows."""
+    if criteria:
+        found = frappe.qb.get_query('Relay Ticket', filters=filters, fields=['name'], ignore_permissions=False, order_by='')
+        for criterion in criteria:
+            found = found.where(criterion)
+        matching = {row[0] for row in found.run()}
+    else:
+        matching = set(frappe.get_list('Relay Ticket', filters=filters, pluck='name', limit_page_length=0))
+    names = [name for name in waiting if name in matching]
+    names = names[names.index(after) + 1 if after in names else 0:][:limit + 1]
+    rows = {row.name: row for row in frappe.get_list('Relay Ticket', filters={'name': ['in', names or ['']]}, fields=LIST_FIELDS,
+                                                     limit_page_length=0)}
+    return [rows[name] for name in names if name in rows]
 
 
 def status_filter(value):
@@ -1665,6 +1839,7 @@ def dashboard():
         mentioned = frappe.get_list('Relay Ticket', filters=staff_filters({'ticket_status': ['in', open_statuses or ['']],
                                     'name': ['in', mentioned_tickets() or ['']]}),
                                     fields=[{'COUNT': 'name', 'as': 'tickets'}], order_by='')
+    chats = ticket_chat.open_chats()
     return {
         'totals': {
             'open': sum(row.tickets for row in open_groups),
@@ -1672,6 +1847,8 @@ def dashboard():
             'unassigned': sum(row.tickets for row in open_groups if not row.assigned_to),
             'resolved_today': resolved_count,
             'mentioned': mentioned[0].tickets if mentioned else 0,
+            'needs_reply': sum(1 for since in chats.values() if since),
+            'waiting': sum(1 for since in chats.values() if not since),
         },
         'oldest_open': oldest[0] if oldest else None,
         'statuses': _counted(groups, 'ticket_status'),

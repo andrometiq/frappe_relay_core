@@ -150,7 +150,7 @@ export default async function v1Acceptance(browser, origin = 'http://127.0.0.1:1
   }
   await touchTargets('.relay-menu button', () => page.locator(`[data-message="${secondMessage.name}"]`).getByRole('button', { name: 'Message actions', exact: true }).click())
   await page.getByRole('menuitem', { name: 'Add internal note', exact: true }).click()
-  await page.getByRole('textbox', { name: 'Internal note', exact: true }).fill('Local note for Bala only')
+  await page.getByRole('combobox', { name: 'Internal note', exact: true }).fill('Local note for Bala only')
   await page.getByRole('button', { name: 'Add internal note', exact: true }).click()
   await page.getByText('Local note for Bala only', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Clear linked messages', exact: true }).waitFor({ state: 'detached' })
@@ -176,7 +176,7 @@ export default async function v1Acceptance(browser, origin = 'http://127.0.0.1:1
   for (let attempt = 0; attempt < 2; attempt++) {
     await page.getByRole('button', { name: 'Notifications', exact: true }).click()
     await page.getByText('V1 note for Bala', { exact: true }).click()
-    await page.getByRole('textbox', { name: 'Internal note', exact: true }).waitFor()
+    await page.getByRole('combobox', { name: 'Internal note', exact: true }).waitFor()
     await page.getByRole('heading', { name: 'V1 Bala', exact: true }).waitFor()
     assert.equal(await page.evaluate(() => location.hash.includes('notes=')), false)
     await page.getByRole('button', { name: 'Close internal notes', exact: true }).click()

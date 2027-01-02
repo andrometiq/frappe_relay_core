@@ -8,8 +8,9 @@ import frappe
 from frappe import _dict
 
 from channel_fakes import FakeSite
-from relay_core import bulk_campaigns, campaign_polls, messaging
+from relay_core import bulk_campaigns, campaign_drafts, campaign_polls, messaging
 from relay_core.automation import queue, service
+from relay_core.contact_lifecycle import endpoint_key
 
 CHANNEL, NUMBER, OTHER = 'Acme-WA', '910000000001', '910000000002'
 ROW = 'bulk-0a1b2c3d4e5f6a7b-1'
@@ -62,6 +63,7 @@ class PollCampaignTests(unittest.TestCase):
                                get_doc=lambda values: _dict(values))
         with patch.object(bulk_campaigns, 'require_access'), patch.object(bulk_campaigns, 'campaign_channel', return_value='WA'), \
                 patch.object(bulk_campaigns, 'frappe', fake), patch.object(bulk_campaigns, 'channel_region', return_value='IN'), \
+                patch.object(campaign_drafts, 'frappe', fake), patch.object(campaign_drafts, 'keep'), \
                 patch.object(bulk_campaigns, 'connection_value', return_value='acct'), patch.object(bulk_campaigns, 'phase'), \
                 patch.object(bulk_campaigns, 'internal_save', side_effect=lambda doc, new=False: saved.append(doc)), \
                 patch.object(bulk_campaigns, 'read', side_effect=lambda name: saved[-1]), \
@@ -105,13 +107,13 @@ class PollSiteTests(unittest.TestCase):
 
     def tap(self, text, quoted='wamid.sent', sender=NUMBER, channel=CHANNEL, name='MSG-1'):
         return _dict(name=name, direction='Incoming', message_type='text', channel=channel, sender_endpoint=sender,
-                     sent_at='2026-11-26 10:00:00', message_data=json.dumps(
+                     sent_at='2026-11-26 10:00:00', creation='2026-11-26 10:00:00', message_data=json.dumps(
                          {'kind': 'text', 'text': text, 'selection_id': text, 'selection_type': 'template_button'}),
                      provider_context=json.dumps({'provider': 'WhatsApp', 'reply_to_message_id': quoted}))
 
     def pick(self, value, sender=NUMBER, name='MSG-2'):
         return _dict(name=name, direction='Incoming', message_type='text', channel=CHANNEL, sender_endpoint=sender,
-                     sent_at='2026-11-26 10:01:00', message_data=json.dumps({'kind': 'text', 'text': 'x', 'selection_id': value}),
+                     sent_at='2026-11-26 10:01:00', creation='2026-11-26 10:01:00', message_data=json.dumps({'kind': 'text', 'text': 'x', 'selection_id': value}),
                      provider_context=json.dumps({'provider': 'WhatsApp', 'reply_to_message_id': 'wamid.prompt'}))
 
     def state(self):
@@ -195,6 +197,32 @@ class PollSiteTests(unittest.TestCase):
         self.assertEqual((args, kwargs['message'], kwargs['user'], kwargs['enqueue_after_commit']),
                          (('relay_core.campaign_polls.send_reply',), 'MSG-1', 'manager@example.com', True))
 
+    def test_only_the_reply_to_the_last_answered_tap_may_go_out_again(self):
+        first, second = self.tap('Interested'), self.tap('Interested', name='MSG-3')
+        campaign_polls.on_message(first)
+        asked = self.state()['at']
+        self.assertTrue(campaign_polls.may_repeat(first))
+        campaign_polls.on_message(second)  # The same state, but the person is asked again by this tap.
+        self.assertEqual((campaign_polls.may_repeat(first), campaign_polls.may_repeat(second)), (False, True))
+        self.assertEqual((self.state()['at'], self.changed), (asked, ['Poll launch']))
+        campaign_polls.on_message(self.pick(f'cpoll:{ROW}:0'))
+        self.assertFalse(campaign_polls.may_repeat(second))
+        campaign_polls.on_message(self.tap('Opt out', name='MSG-4'))
+        self.assertFalse(campaign_polls.may_repeat(self.pick(f'cpoll:{ROW}:0')))
+
+    def test_a_person_who_wrote_stop_after_the_tap_gets_no_reply_again(self):
+        campaign_polls.on_message(self.tap('Interested'))
+        for opted_out, changed, repeat in ((1, '2026-11-26 10:05:00', False), (1, '2026-11-26 09:00:00', True), (0, '2026-11-26 10:05:00', True), (0, None, True)):
+            with self.subTest(opted_out=opted_out, changed=changed):
+                self.site.tables['Relay Contact Endpoint'] = [_dict(endpoint_key=endpoint_key(CHANNEL, NUMBER), marketing_opt_out=opted_out, opt_out_changed_at=changed)]
+                self.assertEqual(campaign_polls.may_repeat(self.tap('Interested')), repeat)
+
+    def test_a_closed_poll_repeats_nothing(self):
+        campaign_polls.on_message(self.tap('Interested'))
+        row = self.site.rows('Relay Campaign', {'name': 'Poll launch'})[0]
+        row.arguments = json.dumps(snapshot({**POLL, 'closed': 1}))
+        self.assertFalse(campaign_polls.may_repeat(self.tap('Interested')))
+
     def test_counts_per_option_waiting_and_opted_out(self):
         rows = [_dict(state='Confirmed', choice='1', count=4), _dict(state='Chosen', choice='1', count=2),
                 _dict(state='Confirmed', choice='0', count=1), _dict(state='Asked', choice='null', count=3),
@@ -207,6 +235,15 @@ class PollSiteTests(unittest.TestCase):
 
 
 class PollSendTests(unittest.TestCase):
+    def setUp(self):
+        self.stopped = self.enterContext(patch.object(campaign_polls, 'has_stopped_since', return_value=False))
+
+    def test_a_reply_that_waited_while_the_person_wrote_stop_is_not_sent(self):
+        self.stopped.return_value = True
+        with patch.object(campaign_polls, 'frappe', Mock()), patch.object(messaging, 'send_one') as send_one:
+            self.assertIsNone(campaign_polls.send_reply('MSG-1', 'choices', {}, 'manager@example.com'))
+        send_one.assert_not_called()
+
     def test_send_reply_marks_the_send_as_a_poll_step_with_a_stable_key(self):
         seen = []
 
@@ -219,6 +256,20 @@ class PollSendTests(unittest.TestCase):
         self.assertEqual(seen, [('MSG-1', 'text', 'campaign-poll-MSG-1', 'MSG-1')])
         self.assertEqual([call.args[0] for call in fake.set_user.call_args_list], ['manager@example.com', 'Guest'])
         self.assertIsNone(messaging.outgoing_poll.get())
+
+    def test_a_reply_that_meets_another_write_is_repeated_with_the_same_key(self):
+        for lost, sent in ((2, True), (campaign_polls.TRIES, False)):
+            fake = Mock(session=_dict(user='Guest'), QueryDeadlockError=frappe.QueryDeadlockError)
+            send_one = Mock(side_effect=[frappe.QueryDeadlockError('1020')] * lost + [{'status': 'Submitted'}])
+            with patch.object(campaign_polls, 'frappe', fake), patch.object(messaging, 'send_one', send_one), patch.object(campaign_polls.time, 'sleep'):
+                if sent:
+                    self.assertEqual(campaign_polls.send_reply('MSG-1', 'text', {'text': 'Thanks'}, 'manager@example.com')['status'], 'Submitted')
+                else:
+                    with self.assertRaises(frappe.QueryDeadlockError):
+                        campaign_polls.send_reply('MSG-1', 'text', {'text': 'Thanks'}, 'manager@example.com')
+            self.assertEqual({call.args[3] for call in send_one.call_args_list}, {'campaign-poll-MSG-1'})
+            self.assertEqual(fake.db.rollback.call_count, lost)
+            self.assertEqual(fake.set_user.call_args.args[0], 'Guest')
 
     def test_a_poll_step_is_automatic_and_not_stopped_by_staff_ownership(self):
         payload = {'campaign_poll': 'MSG-1', 'delivery_episodes': []}

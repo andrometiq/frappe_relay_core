@@ -10,6 +10,7 @@ import binascii
 import hashlib
 import json
 import re
+import time
 import frappe
 from relay_core.business_access import document_name
 from relay_core import ai_features
@@ -31,6 +32,7 @@ from relay_core.polls import LIST_DESCRIPTION, LIST_TITLE
 
 outgoing_flow = ContextVar('relay_outgoing_flow', default=None)
 outgoing_poll = ContextVar('relay_outgoing_poll', default=None)
+POLL_SECONDS = 30  # Of each recovery run, for the poll replies Hub did not confirm.
 # A fixed message of a channel automation step, which its run sends before any AI reply of the same run.
 outgoing_step = ContextVar('relay_outgoing_step', default=False)
 
@@ -99,14 +101,31 @@ def delivery_snapshot(payload, source, context):
                                       for row in delivery_episodes(source, context)]
 
 
+def is_automatic(payload) -> int:
+    """1 for a message a flow or a campaign poll sends by itself: it is no answer of the team or the AI."""
+    return int(bool(payload.get('flow_run') or payload.get('campaign_poll')))
+
+
+def is_by_ai(payload, sender) -> int:
+    """1 for a message that the AI wrote while it answers customers by itself. What an AI sends on a colleague's word is the
+    colleague's answer."""
+    from relay_core.permissions import SCOPED_AGENT
+    return int(bool(payload.get('automation_run') or payload.get('handoff_notice')) or SCOPED_AGENT in frappe.get_roles(sender))
+
+
+def is_campaign_flow(payload):
+    marker = payload.get('flow_run')
+    return isinstance(marker, dict) and bool(marker.get('campaign'))
+
+
 def delivery_fence(action, source, context):
     payload = object_value(action.payload)
     # Lifecycle notices are not AI work. Keep their automatic provenance for
     # retry/ownership checks, but staff takeover must not suppress the notice.
     if payload.get('business_event') and not (payload.get('automation_run') or payload.get('flow_run')):
         return
-    if not automatic_delivery(payload) or payload.get('campaign_poll'):
-        return  # A poll step answers the person's own tap, so staff ownership does not stop it.
+    if not automatic_delivery(payload) or payload.get('campaign_poll') or is_campaign_flow(payload):
+        return  # A campaign poll or flow answers the person's own tap, so staff ownership does not stop it.
     if payload.get('handoff_notice'):
         from relay_core.ai.handoff import authorize_notice
         authorize_notice(action, source)
@@ -619,9 +638,16 @@ def stale_receipt(action, receipt, *, accepted=False):
     return bool(previous and not accepted)
 
 
-def delivery_receipt(action, channel):
+def delivery_receipt(action, channel, *, flow=False):
+    """None when Hub never took the message. Its WhatsApp lookup says so with an error, read only for a flow's message."""
     tool = 'whatsapp.deliveries' if channel.channel == 'WhatsApp' else 'channels.deliveries'
-    result = whatsapp.client().call_tool(tool, hub_arguments(channel, {'request_key': action.request_key}))
+    try:
+        result = whatsapp.client().call_tool(tool, hub_arguments(channel, {'request_key': action.request_key}))
+    except HubError as error:
+        from relay_core.bulk_updates import NO_DELIVERY
+        if flow and NO_DELIVERY in (error.detail or ''):
+            return None
+        raise
     rows = result.get('deliveries')
     if not isinstance(rows, list): raise ValueError('Invalid delivery lookup')
     if not rows: return None
@@ -663,7 +689,7 @@ def automation_scope(action, source, *, recovery=True):
             raise ValueError('Flow provenance changed')
         actor = frappe.session.user
         try:
-            flow_scope(run, source, handoff=marker.get('handoff', False))
+            flow_scope(run, source, handoff=marker.get('handoff', False), **({'late': True} if marker.get('late') else {}))
         finally:
             frappe.set_user(actor)
     if payload.get('automation_run'):
@@ -761,7 +787,8 @@ def finish(action, source, channel, context, content, result, *, commit=True):
             'sender_endpoint': source.sender_endpoint, 'provider_id': str(provider_id or ''),
             'provider_context': json.dumps(outgoing_context), 'source_key': action.request_key,
             'business_doctype':business[0], 'business_name':business[1],
-            'ticket': stored.get('ticket') or source.get('ticket'), 'send_group': stored.get('send_group'),
+            'ticket': stored.get('ticket') or source.get('ticket'), 'send_group': stored.get('send_group'), 'automatic': is_automatic(stored),
+            'by_ai': is_by_ai(stored, action.owner),
             'conversation_key': conversation_key(source.channel, source.sender_endpoint, context),
             'provider_message_key': provider_key(source.channel, source.sender_endpoint, provider_id) if provider_id else None})
         from relay_core.ticket_notifications import insert_message
@@ -1057,15 +1084,22 @@ def reconcile(action):
     # Older actions were sent directly and cannot be looked up in the Hub journal.
     if not isinstance(payload.get('content'), dict):
         return {'action': doc.name, 'status': doc.status, 'message': doc.outbound_message, **({'error': action_error(doc)} if action_error(doc) else {})}
-    receipt = delivery_receipt(doc, channel)
-    if receipt is None and doc.status == 'Dispatching':
-        # Only a successful empty lookup proves admission can safely resume.
+    step = bool(payload.get('flow_run') or payload.get('campaign_poll'))
+    receipt = delivery_receipt(doc, channel, flow=step)
+    if receipt is None and (doc.status == 'Dispatching' or step):
+        # Only a successful empty lookup proves admission can safely resume. A message of a flow or a poll also goes again
+        # after Hub was away: Hub keeps its key, so it never goes out twice; otherwise the person waits for days.
         try:
             source, channel, context = admission_scope(doc)
+            if payload.get('campaign_poll'):
+                from relay_core.campaign_polls import may_repeat
+                from relay_core.service_window import status
+                if not may_repeat(source) or not status(source.relay_contact, channel.name, source.sender_endpoint)['open']:
+                    raise ValueError('The poll went on without this reply')
         except DeliverySuppressed:
             return suppress_delivery(doc)
         except (ValueError, frappe.PermissionError, frappe.DoesNotExistError):
-            if not payload.get('flow_run'): raise
+            if not step: raise
             doc.status = 'Rejected'; internal_save(doc); frappe.db.commit()
             return {'action': doc.name, 'status': doc.status, 'message': None}
         if channel.channel == 'WhatsApp' and context.get('group_id'): raise ValueError('WhatsApp group sending is unavailable in v1')
@@ -1111,9 +1145,25 @@ def recovery_candidates():
     return sorted(rows, key=lambda row:(row.modified,row.name))[:30]
 
 
+def poll_candidates(since):
+    """Replies of a campaign poll Hub did not confirm, not tried since then. They end within a day, unlike other messages."""
+    return frappe.get_all('Relay Message Action', filters={'status': ['in', ['Dispatching', 'Uncertain']], 'modified': ['<', since],
+        'payload': ['like', '%"campaign_poll"%']}, fields=['name', 'owner', 'modified'], order_by='modified asc, name asc', limit_page_length=30)
+
+
 def recover():
+    since, until = frappe.utils.now_datetime(), time.monotonic() + POLL_SECONDS
+    found = recovery_candidates()
+    recover_rows(found)
+    # After an outage in the middle of a campaign hundreds of people wait for their question.
+    while time.monotonic() < until and (rows := poll_candidates(since)):
+        recover_rows(rows)
+        found += rows
+    return len(found)  # Sends are still open: the next minute looks again (scheduled_jobs).
+
+
+def recover_rows(rows):
     original = frappe.session.user
-    rows = recovery_candidates()
     for row in rows:
         try:
             if not frappe.db.get_value('User',row.owner,'enabled'): continue

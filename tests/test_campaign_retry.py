@@ -31,7 +31,7 @@ class RetryFailedTests(unittest.TestCase):
     def setUp(self):
         self.db = Mock(exists=Mock(return_value=True))
         self.fake = SimpleNamespace(db=self.db, cache=SimpleNamespace(lock=MagicMock(), make_key=str, delete_value=Mock()),
-                                    session=_dict(user=USER), utils=SimpleNamespace(now=lambda: '2026-10-30 12:00:00'))
+                                    session=_dict(user=USER), utils=SimpleNamespace(now=lambda: '2026-10-30 12:00:00', now_datetime=lambda: 'now'))
         self.enterContext(patch.object(bulk, 'frappe', self.fake))
         self.enterContext(patch.object(locks, 'frappe', self.fake))
         self.doc = _dict(name='Local retry', status='Completed', reply_window_hours=72, finished_at='2026-10-30 11:00:00',
@@ -50,7 +50,7 @@ class RetryFailedTests(unittest.TestCase):
         self.assertIn("SET status='Pending'", sql)
         self.assertIn("request_key=CONCAT(recipient_key, %s)", sql)
         self.assertIn("status='Failed'", sql)
-        self.assertEqual(values, ('-retry2', self.doc.name))
+        self.assertEqual(values, ('-retry2', 'now', self.doc.name))
         self.assertEqual((self.doc.status, self.doc.finished_at, self.doc.media_id), ('Running', None, '42'))
         self.assertEqual(json.loads(self.doc.arguments)['phases'][-1]['phase'], 'Retrying failed')
         self.enqueue.assert_called_once_with('send_job', self.doc.name, slot='control')

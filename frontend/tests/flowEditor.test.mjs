@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { choicesText, cleanStep, flowValues, hasUnpublished, moveStep, newFlow, newStep, nextLabel, parseChoices, removeStep, renameStep, triggerSummary } from '../src/services/flowEditor.js'
+import { choicesText, cleanStep, flowValues, moveStep, newFlow, newStep, parseChoices, renameStep, triggerSummary } from '../src/services/flowEditor.js'
 
 test('new steps get unique ids and the fields their kind needs', () => {
   const steps = [newStep('input', [])]
@@ -26,25 +26,19 @@ test('saved steps drop empty and unrelated fields and keep numbers as numbers', 
   assert.deepEqual(cleanStep({ id: 'x', kind: 'action', text: '', action: 'a.b', arguments: {}, variable: '' }), { id: 'x', kind: 'action', text: '', action: 'a.b', arguments: {} })
 })
 
-test('moving, renaming and removing keep links consistent', () => {
+test('moving and renaming keep links consistent', () => {
   const steps = [{ id: 'a', kind: 'input' }, { id: 'b', kind: 'condition', then: 'c', otherwise: 'a' }, { id: 'c', kind: 'end' }]
   renameStep(steps, steps[0], 'ask')
   assert.equal(steps[1].otherwise, 'ask')
-  removeStep(steps, 2)
-  assert.equal(steps[1].then, '')
   moveStep(steps, 1, -1)
-  assert.deepEqual(steps.map(step => step.id), ['b', 'ask'])
+  assert.deepEqual(steps.map(step => step.id), ['b', 'ask', 'c'])
   moveStep(steps, 0, -1)
-  assert.deepEqual(steps.map(step => step.id), ['b', 'ask'])
+  assert.deepEqual(steps.map(step => step.id), ['b', 'ask', 'c'])
 })
 
-test('summaries describe triggers, routing and unpublished drafts', () => {
+test('the summary describes the triggers', () => {
   assert.equal(triggerSummary({ command: '/help', keywords: 'help me\nsupport', template_button: 'x' }), '/help · “help me” · “support” · Template button')
   assert.equal(triggerSummary({}), 'No trigger')
-  const steps = [{ id: 'a', kind: 'input' }, { id: 'b', kind: 'reply', next: 'a' }, { id: 'c', kind: 'end' }]
-  assert.deepEqual(steps.map((_, index) => nextLabel(steps, index)), ['Then b', 'Then a', 'Flow ends'])
-  assert.equal(hasUnpublished({ nodes: '[1]', published_nodes: '[1]' }), false)
-  assert.equal(hasUnpublished({ nodes: '[1]', published_nodes: null }), true)
   assert.deepEqual(Object.keys(flowValues(newFlow())), ['title', 'command', 'keywords', 'template_button', 'channel', 'execution_user', 'business_doctype', 'nodes'])
 })
 
@@ -62,25 +56,9 @@ test('editor-only fields never reach the server', () => {
   assert.deepEqual(cleanStep(step), { id: 'act', kind: 'action', action: 'x', arguments: { a: 1 } })
 })
 
-test('a loaded flow with editor fields still matches its published steps', () => {
-  const published = JSON.stringify([{ kind: 'action', id: 'act', text: '', action: 'x', arguments: { a: 1 } }])
-  const nodes = [{ id: 'act', kind: 'action', action: 'x', text: '', arguments: { a: 1 }, _arguments: '{"a": 1}' }]
-  assert.equal(hasUnpublished({ nodes, published_nodes: published }), false)
-  nodes[0].action = 'y'
-  assert.equal(hasUnpublished({ nodes, published_nodes: published }), true)
-})
-
-test('publication compares channel, actor, business and every trigger setting', () => {
-  const settings = { channel: 'channel', execution_user: 'manager', business_doctype: 'Customer', command: '/help', keywords: 'support', template_button: 'start' }
-  const flow = { ...settings, nodes: '[1]', published_nodes: '[1]', published_settings: settings }
-  assert.equal(hasUnpublished(flow), false)
-  for (const key of Object.keys(settings)) assert.equal(hasUnpublished({ ...flow, [key]: 'changed' }), true, key)
-})
-
 test('AI and assignment nodes keep configuration and stopping AI is terminal', () => {
   assert.equal(newStep('ai_skill', []).on_reply, 'Continue')
   assert.equal(newStep('assign', []).team, '')
   const node = { ...newStep('ai_skill', []), ai_skill: 'Support', on_reply: 'Stop', next: 'later' }
   assert.equal(cleanStep(node).next, undefined)
-  assert.equal(nextLabel([node], 0), 'Flow ends')
 })

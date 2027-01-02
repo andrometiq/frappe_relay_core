@@ -8,6 +8,17 @@ from relay_core import ai_features
 RECOVERY_COOLDOWN_SECONDS = 90
 RECOVERY_JITTER_SECONDS = 60
 RUNNING_LEASE_SECONDS = 55
+# Records that are open work of a job whose run may find nothing to do yet: a reminder that is due in a minute, a planned
+# campaign, a ticket that waits for the AI. While one exists the job runs every minute.
+OPEN_WORK = {
+    'relay_core.flows.service.recover': (
+        ('Relay Flow Run', {'status': 'Waiting', 'due_at': ['is', 'set']}),
+        ('Relay Campaign', {'flow_state': ['in', ['Open', 'Paused']]}),
+        ('Relay Flow Event', {'status': 'Pending'})),
+    'relay_core.campaigns.recover': (
+        ('Relay Campaign', {'status': ['in', ['Scheduled', 'Importing', 'Running', 'Cancelling']]}),),
+    'relay_core.ticket_chat.recover': (('Relay Ticket', {'asked_again': ['is', 'set']}),),
+}
 
 
 def is_hub_configured() -> bool:
@@ -35,6 +46,10 @@ def _had_work(result) -> bool:
     if isinstance(result, (int, float)):
         return result > 0
     return True
+
+
+def has_open_work(method: str) -> bool:
+    return any(frappe.db.exists(doctype, filters) for doctype, filters in OPEN_WORK.get(method, ()))
 
 
 def _cache():
@@ -69,7 +84,7 @@ def when_hub_configured(method: str, ai: bool = False, recovery: bool = False) -
                     cache.delete_value(run_key)
                 except Exception:
                     pass
-        if cache is not None and cooldown and not _had_work(result):
+        if cache is not None and cooldown and not _had_work(result) and not has_open_work(method):
             try:
                 cache.set_value(idle_key, 1, expires_in_sec=cooldown)
             except Exception:
@@ -82,6 +97,7 @@ def when_hub_configured(method: str, ai: bool = False, recovery: bool = False) -
 recover_automation = when_hub_configured('relay_core.automation.service.recover', recovery=True)
 recover_projection = when_hub_configured('relay_core.automation.projection.recover', recovery=True)
 recover_ticket_notifications = when_hub_configured('relay_core.ticket_notifications.recover', recovery=True)
+recover_tickets = when_hub_configured('relay_core.ticket_chat.recover', recovery=True)
 recover_flows = when_hub_configured('relay_core.flows.service.recover', recovery=True)
 recover_messages = when_hub_configured('relay_core.messaging.recover', recovery=True)
 recover_learning = when_hub_configured('relay_core.learning.service.recover', ai=True, recovery=True)

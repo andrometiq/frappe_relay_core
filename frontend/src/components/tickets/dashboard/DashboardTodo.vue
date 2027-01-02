@@ -78,7 +78,7 @@ const overdueLabel = computed(() => `Open > ${props.todo.overdue_hours} h`)
 .dashboard-todo__open { grid-area: open; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; border-radius: 6px; }
 .dashboard-todo__open > * { max-width: 100%; }
 .dashboard-todo__open :deep(.relay-badge) { max-width: 100%; overflow: hidden; }
-.dashboard-todo__open :deep(.p-tag-label) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dashboard-todo__open :deep(.relay-badge > span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dashboard-todo__open strong, .dashboard-todo__mine strong { font-size: 22px; line-height: 28px; font-weight: 600; color: var(--ink-gray-9); font-variant-numeric: tabular-nums; }
 .dashboard-todo__open small, .dashboard-todo__mine span, .dashboard-todo__overdue span { font-size: 12px; color: var(--ink-gray-6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dashboard-todo__overdue { grid-area: overdue; display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-start; padding: 2px 4px; border-radius: 6px; color: var(--ink-gray-6); }

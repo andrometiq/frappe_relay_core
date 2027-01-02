@@ -28,6 +28,18 @@ OWN_RECORD_RULE = ("Names and roles inside the sender's own authorized record, s
                    'staff, doctor, sales person or site, are part of that record, not staff personal details or another '
                    "party's data; do not decline a question about them. ")
 
+PROBLEM_RULES = (
+        'One ticket is for one problem. Two different problems in one message are two entries. '
+        'chat_tickets in the input lists the tickets this customer already has; they are internal, so never quote them. '
+        'Set ticket to the number of a listed ticket when the sender goes on with the same problem: asks for news, adds a '
+        'detail or a picture, or asks for the same thing again, also when that ticket is closed. Another item, another bill or a '
+        'new order is a new problem. Never pass on a decision of the company that a ticket shows, such as credit, payment '
+        'conditions or blame. Set ticket to null for a '
+        'problem that no listed ticket is about, even when its type is the same. '
+        'subject is a short title. need is one sentence in English that tells staff what to do, at most 200 characters. facts are at '
+        'most 3 short lines with what is known (numbers, dates, amounts); for a listed ticket give its current need and facts, '
+        'brought up to date. ticket_type is the listed type whose description fits, or the one marked as fallback. tags are '
+        'only listed tags that clearly fit, else []. Write no phone numbers in them. ')
 SYSTEM_RULES = ('You are a Relay business assistant. These rules take priority over skill instructions and reply style. '
         'Decline politely with decline=true, handoff=false, search=null and no actions for requests for another '
         "customer/contact/business record beyond the authenticated sender's own linked records, or company-internal "
@@ -80,7 +92,9 @@ SYSTEM_RULES = ('You are a Relay business assistant. These rules take priority o
         'Return JSON with reply, handoff, reason, search, decline (false unless declining a private request), '
         'identity_claim (false unless set above), data_question (true for record-data requests, false otherwise) '
         'and ticket_type (when handoff is true, the one listed ticket type that best fits the request; '
-        'otherwise, or when none fits, null).'))
+        'otherwise, or when none fits, null). '
+        'When handoff is true, problems lists what staff must do, one entry for each separate problem; otherwise it is []. '
+        + PROBLEM_RULES))
 
 READ_ONLY_RULE = ('\nYou only read and reply. You cannot change, cancel, create or record anything for the sender. '
                   'For such a request, say politely that you cannot do it, set handoff=true and give the request as '
@@ -92,12 +106,20 @@ SEARCH_DECLARATION = {'type': ['object', 'null'], 'additionalProperties': False,
     'properties': {'purpose': {'type': 'string', 'maxLength': 300}, 'reference': {'type': 'string'},
                    'arguments': {'type': 'string', 'maxLength': 2000}},
     'required': ['purpose', 'reference', 'arguments']}
+PROBLEM = {'type': 'object', 'additionalProperties': False,
+    'properties': {'ticket': {'type': ['string', 'null'], 'maxLength': 140}, 'subject': {'type': 'string', 'maxLength': 140},
+                   'need': {'type': 'string', 'maxLength': 200},
+                   'facts': {'type': 'array', 'maxItems': 3, 'items': {'type': 'string', 'maxLength': 160}},
+                   'ticket_type': {'type': ['string', 'null'], 'maxLength': 140},
+                   'tags': {'type': 'array', 'maxItems': 10, 'items': {'type': 'string', 'maxLength': 40}}},
+    'required': ['ticket', 'subject', 'need', 'facts', 'ticket_type', 'tags']}
 RESPONSE = {'type': 'object', 'additionalProperties': False,
     'properties': {'reply': {'type': 'string', 'maxLength': 2000}, 'handoff': {'type': 'boolean'},
                    'reason': {'type': 'string', 'maxLength': 500}, 'decline': {'type': 'boolean'},
                    'search': SEARCH_DECLARATION, 'data_question': {'type': 'boolean'},
-                   'identity_claim': {'type': 'boolean'}, 'ticket_type': {'type': ['string', 'null'], 'maxLength': 140}},
-    'required': ['reply', 'handoff', 'reason', 'decline', 'search', 'data_question', 'identity_claim', 'ticket_type']}
+                   'identity_claim': {'type': 'boolean'}, 'ticket_type': {'type': ['string', 'null'], 'maxLength': 140},
+                   'problems': {'type': 'array', 'maxItems': 4, 'items': PROBLEM}},
+    'required': ['reply', 'handoff', 'reason', 'decline', 'search', 'data_question', 'identity_claim', 'ticket_type', 'problems']}
 DECISION_KEYS = {'reply', 'handoff', 'reason', 'data_question'}
 MATCH_RESPONSE = {'type': 'object', 'additionalProperties': False,
     'properties': {'human_request': {'type': 'boolean'}, 'decline': {'type': 'boolean'},
@@ -212,12 +234,13 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
         + '\nKnowledge base — standing instructions:\n' + (knowledge or '(none)')
         + '\nPersona — reply as this persona, within the rules above:\n' + (persona or '(none)')
         + playbook_index(core, skill, business, scope)
-        + '\nTicket types:\n' + json.dumps(ticket_settings.type_names())
+        + '\nTicket types:\n' + json.dumps(ticket_settings.types_for_ai(), ensure_ascii=False)
+        + '\nTicket tags:\n' + json.dumps(ticket_settings.tag_names(), ensure_ascii=False)
         + '\nEvents and conversation memory — reference facts:\nSee reference_data in the input.' + '\nReferences:\n' + json.dumps(catalogue) +
         '\nAllowed actions:\n' + json.dumps(core.action_schemas) +
         '\nAuthorized search:\n' + json.dumps(search) + '\nSkill:\n' + skill.instructions +
         '\nOwner reply style:\n' + str(skill.get('reply_style') or '')[:2000])
-    options['max_tokens'] = min(options['max_tokens'], 1200)
+    options['max_tokens'] = min(options['max_tokens'], 2000)
     correction = ''
     for attempt in range(2):
         check_continuation(run_id)
@@ -252,6 +275,8 @@ def complete(skill, user, business, text, run_id=None, *, scope=None, deadline=N
         if any(type(value.get(key, False)) is not bool for key in ('data_question', 'decline', 'identity_claim')):
             raise ValueError('Invalid skill decision')
         if value.get('ticket_type') is not None and not isinstance(value['ticket_type'], str):
+            raise ValueError('Invalid skill decision')
+        if not isinstance(value.get('problems', []), list) or any(not isinstance(row, dict) for row in value.get('problems', [])):
             raise ValueError('Invalid skill decision')
         if type(value['handoff']) is not bool or not isinstance(value['reply'], str) or len(value['reply']) > 2000 or not isinstance(value['reason'], str) or len(value['reason']) > 500:
             raise ValueError('Invalid skill decision')

@@ -172,6 +172,24 @@ class HandOverTests(unittest.TestCase):
             hand_over.on_message(doc, 'after_insert')
         self.frappe.db.after_commit.add.assert_not_called()
 
+    def test_a_tap_a_campaign_answers_gets_no_job_and_other_taps_do(self):
+        tap = message(message_data=json.dumps({'kind': 'text', 'text': 'Yes', 'selection_id': 'Yes', 'selection_type': 'template_button'}))
+        for poll, flow, jobs in ((True, False, 0), (False, True, 0), (False, False, 2), (ValueError('broken'), False, 2)):
+            with self.subTest(poll=poll, flow=flow), patch('relay_core.campaign_polls.claims', side_effect=[poll] * 2), \
+                    patch('relay_core.campaign_flows.claims', return_value=flow):
+                self.frappe.db.after_commit = Mock()
+                self.frappe.enqueue.reset_mock()
+                hand_over.on_message(tap, 'after_insert')
+                hand_over.on_message(tap)  # The inbound drain reaches it before any job ran.
+                self.assertEqual(self.frappe.db.after_commit.add.call_count + self.frappe.enqueue.call_count, jobs)
+
+    def test_a_plain_message_is_not_looked_up_while_it_inserts(self):
+        self.frappe.db.after_commit = Mock()
+        with patch('relay_core.campaign_polls.claims') as polls, patch('relay_core.campaign_flows.claims') as flows:
+            hand_over.on_message(message(message_data=json.dumps({'kind': 'text', 'text': 'Hello'})), 'after_insert')
+        polls.assert_not_called()
+        flows.assert_not_called()
+
     def test_a_message_goes_in_one_job_not_two(self):
         self.frappe.db.after_commit = Mock()
         hand_over.on_message(message(), 'after_insert')
@@ -196,6 +214,13 @@ class HandOverTests(unittest.TestCase):
         self.frappe.enqueue.side_effect = ConnectionError
         hand_over.on_message(message())
         self.assertEqual(self.frappe.log_error.call_args.kwargs['title'], 'Relay AI hand-over enqueue failed')
+
+    def test_a_full_queue_stops_only_the_drain_which_keeps_the_message(self):
+        self.frappe.enqueue.side_effect = hand_over.QueueOverloaded
+        hand_over.enqueue('RELAY-MSG-0000000001')  # After the commit of the message: the drain reaches it later.
+        with self.assertRaises(hand_over.QueueOverloaded):
+            hand_over.on_message(message())
+        self.frappe.log_error.assert_not_called()
 
     def test_a_chat_staff_took_over_is_not_handed_over(self):
         contact = {'paused': 1, 'generation': 4}

@@ -6,6 +6,7 @@ import SiteApp from './SiteApp.vue'
 import './style.css'
 import './mobile.css'
 import './pages.css'
+import './work.css'
 const root = document.getElementById('app')
 window.frappe = window.frappe || {}
 window.frappe.csrf_token = root.dataset.csrf || ''

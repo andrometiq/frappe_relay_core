@@ -24,7 +24,7 @@ for (const [component, action, setup, method] of components) {
     }
     const props = {contact:'shared-contact',businessDoctype:business,businessName:`Sim ${business}`,messages:[]}
     const args = { useLoadMore,ref,computed,watch:()=>{},onMounted:()=>{},onBeforeUnmount:()=>{},defineProps:()=>props,defineEmits:()=>()=>{},
-      useRealtimeRefresh:()=>{},useStoredDraft:()=>()=>{},useMobileLayout:()=>ref(false),nextTick:()=>{},businessScope,coreApi,randomUUID:()=> 'local-request',stableSubmission:(_kind,_data,send)=>send('local-request')}
+      useRealtimeRefresh:()=>{},useStoredDraft:()=>()=>{},useNoteTickets:()=>async()=>[],useMobileLayout:()=>ref(false),nextTick:()=>{},businessScope,coreApi,randomUUID:()=> 'local-request',stableSubmission:(_kind,_data,send)=>send('local-request')}
     try {
       const run = new Function(...Object.keys(args), script + `\nreturn async()=>{${setup} await ${action}();return error.value}`)(...Object.values(args))
       assert.equal(await run(), '')

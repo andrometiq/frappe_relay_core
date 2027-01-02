@@ -3,13 +3,17 @@ import datetime
 import json
 import math
 import re
+from contextlib import contextmanager
 
-KINDS={'input','reply','ticket','handoff','condition','wait','end','topic','action','ai_skill','assign'}
+from relay_core.flows import waiting
+
+KINDS={'template','input','reply','ticket','handoff','condition','wait','end','topic','action','ai_skill','assign'}
 TYPES={'text','number','email','date','choice','multi_choice','content'}
 CONTENT_TYPES={'text','image','video','audio','voice','document','sticker','location','contact','contacts'}
 FIELDS={'id','kind','text','variable','input_type','choices','category','operator','value','then','otherwise','seconds',
         'minimum','maximum','integer_only','optional','title','status','action','arguments','next',
-        'min_length','max_length','error_text','accept','button','max_visits','ai_skill','team','user','on_reply'}
+        'min_length','max_length','error_text','accept','button','max_visits','ai_skill','team','user','on_reply',
+        'reminders','timeout','wrong','outcome','template'}
 NAME=r'[a-z][a-z0-9_]{0,39}'
 # A reference is a collected input or an action result, optionally followed by result keys.
 PATH=NAME+r'(?:\.[a-z0-9_]{1,40}){0,5}'
@@ -33,20 +37,34 @@ def lookup(values,path):
 
 def produced(node):
     """Names a step sets. Every answer is also kept as last_input, the most recent reply."""
-    if node['kind']=='input':return {node['variable'],LAST_INPUT}
+    if node['kind'] in waiting.WAITING:return {node['variable'],LAST_INPUT}
     return {node['variable']} if node['kind']=='action' and node.get('variable') else set()
 
 
 def successors(node,index,positions):
     if node['kind'] in ('end','handoff') or node['kind']=='ai_skill' and node.get('on_reply')=='Stop':return []
     if node['kind']=='condition':return [positions[node['then']],positions[node['otherwise']]]
+    if node['kind']=='template':return [positions[target] for target in waiting.button_targets(node)]
     return [positions[node['next']] if node.get('next') else index+1]
 
 
 def references(node):
-    found=set(REFERENCE.findall(node.get('text','')+' '+str(node.get('title',''))))
+    sent=[node.get('text',''),str(node.get('title','')),*(row.get('text','') for row in node.get('reminders',[])),
+          *(text for spec in waiting.templates([node]) for text in spec.get('values',{}).values())]
+    found=set(REFERENCE.findall(' '.join(sent)))
     if node['kind']=='condition':found.add(node['variable'])
     return {root(path) for path in found}
+
+
+@contextmanager
+def named(node):
+    """An error inside names the step it belongs to, so an editor can open it."""
+    try:yield
+    except ValueError as error:
+        name=node.get('id') if isinstance(node,dict) else None
+        if not isinstance(name,str) or not re.fullmatch(NAME,name) or str(error).startswith('Step '):raise
+        raise ValueError(f'Step {name}: {error}') from error
+
 
 
 def check_node(node,seen):
@@ -55,13 +73,27 @@ def check_node(node,seen):
     if not isinstance(node.get('id'),str) or not re.fullmatch(NAME,node['id']) or node['id'] in seen:
         raise ValueError('Every step needs a unique identifier')
     if node.get('kind') not in KINDS:raise ValueError('Unsupported flow step')
-    optional_text=('condition','wait','end','action','ai_skill','assign')
+    optional_text=('condition','wait','end','action','ai_skill','assign','template')
+    if node['kind']=='reply' and node.get('template'):
+        waiting.check_template(node['template']);node.setdefault('text','')
+        optional_text=(*optional_text,'reply')
     if node['kind'] in optional_text:node.setdefault('text','')
     if not isinstance(node.get('text'),str) or len(node['text'])>2000 or (node['kind'] not in optional_text and not node['text'].strip()):
-        raise ValueError('Step text must contain 1–2000 characters')
+        raise ValueError('The text must contain 1–2000 characters')
     if 'max_visits' in node and (type(node['max_visits']) is not int or not 1<=node['max_visits']<=100):
         raise ValueError('A step can repeat 1–100 times')
     if node['kind']=='input':check_input(node)
+    if node['kind']=='template':
+        node.setdefault('variable','answer')
+        if not re.fullmatch(NAME,str(node['variable'])):raise ValueError('Choose a unique input variable')
+        if not isinstance(node.get('error_text',''),str) or len(node.get('error_text',''))>1000:raise ValueError('Input labels are too long')
+        waiting.check_start(node)
+    if node['kind'] in waiting.WAITING:waiting.check_waiting(node)
+    elif {'reminders','timeout','wrong'}&set(node):raise ValueError('Only a step that waits for an answer has reminders and limits')
+    if 'outcome' in node:
+        if node['kind'] not in ('end','handoff'):raise ValueError('Only the last step has an outcome')
+        waiting.check_outcome(node['outcome'])
+    if 'template' in node and node['kind']!='reply':raise ValueError('Only a message step sends a template')
     if node['kind']=='ai_skill':
         if not isinstance(node.get('ai_skill'),str) or not 1<=len(node['ai_skill'])<=140:raise ValueError('Choose an AI skill')
         if node.get('on_reply','Continue') not in ('Stop','Continue'):raise ValueError('Choose Stop or Continue')
@@ -107,33 +139,43 @@ def check_input(node):
         choice_options(node.get('choices'), numbered=node['input_type']=='multi_choice')
 
 
-def check_paths(value):
+def check_paths(value,complete=True):
     """Every step is reachable, uses only values collected on every path to it, and every loop waits for a reply."""
     positions={node['id']:index for index,node in enumerate(value)}
     for index,node in enumerate(value):
-        for key in ('then','otherwise') if node['kind']=='condition' else ():
-            if node.get(key) not in positions or positions[node[key]]==index:raise ValueError('Condition branches must point to other steps')
-        if 'next' in node and (node['kind'] in ('condition','end','handoff') or not isinstance(node['next'],str) or node['next'] not in positions or positions[node['next']]==index):
-            raise ValueError('Next step must point to another step')
+        with named(node):
+            for key in ('then','otherwise') if node['kind']=='condition' else ():
+                if node.get(key) not in positions or positions[node[key]]==index:raise ValueError('Condition branches must point to other steps')
+            for target in waiting.button_targets(node) if node['kind']=='template' else []:
+                if target not in positions or positions[target]==index:raise ValueError('Each template button must lead to another step')
+            for limit in waiting.limits(node):
+                if limit.get('next') and (limit['next'] not in positions or positions[limit['next']]==index):raise ValueError('A limit must lead to another step')
+            if 'next' in node and (node['kind'] in ('condition','end','handoff','template') or not isinstance(node['next'],str) or node['next'] not in positions or positions[node['next']]==index):
+                raise ValueError('Next step must point to another step')
+    escapes=[[positions[limit['next']] for limit in waiting.limits(node) if limit.get('next')] for node in value]
     edges=[[target for target in successors(node,index,positions) if target<len(value)] for index,node in enumerate(value)]
     # Values available on entry: the intersection over every path, computed to a fixed point so loops are covered.
-    available={0:frozenset()}
+    available={0:frozenset({'row'} if waiting.is_campaign(value) else ())}
     pending=[0]
     while pending:
         index=pending.pop()
         leaving=available[index]|produced(value[index])
-        for target in edges[index]:
+        # A limit leaves the step without its answer.
+        for target,leaving in [*((target,leaving) for target in edges[index]),*((target,available[index]) for target in escapes[index])]:
             merged=leaving if target not in available else available[target]&leaving
             if merged!=available.get(target):
                 available[target]=merged;pending.append(target)
-    if len(available)!=len(value):raise ValueError('Every flow step must be reachable')
+    if complete and len(available)!=len(value):raise ValueError('Every flow step must be reachable')
     for index,node in enumerate(value):
-        guaranteed=available[index]
-        if not references(node)<=guaranteed:raise ValueError('An input may be skipped before this step uses it')
-        if node['kind']=='action':
-            from relay_core.flows.action_contracts import resolve
-            resolve(node.get('arguments',{}),{name:None for name in guaranteed})
-    automatic(value,edges)
+        if index not in available:continue
+        with named(node):
+            guaranteed=available[index]
+            if not references(node)<=guaranteed:raise ValueError('An input may be skipped before this step uses it')
+            if node['kind']=='action':
+                from relay_core.flows.action_contracts import resolve
+                resolve(node.get('arguments',{}),{name:None for name in guaranteed})
+    automatic(value,[ways+more for ways,more in zip(edges,escapes,strict=True)])
+    waiting.check_nodes(value)
 
 
 def automatic(value,edges):
@@ -142,24 +184,25 @@ def automatic(value,edges):
     def visit(index):
         state[index]=1
         for target in edges[index]:
-            if value[target]['kind'] in ('input','wait'):continue
+            if value[target]['kind'] in ('input','template','wait'):continue
             if state.get(target)==1:raise ValueError('A loop must wait for a reply')
             if target not in state:visit(target)
         state[index]=2
     for index,node in enumerate(value):
-        if index not in state and node['kind'] not in ('input','wait'):visit(index)
+        if index not in state and node['kind'] not in ('input','template','wait'):visit(index)
 
 
-def definition(value):
+def definition(value,complete=True):
+    """Checked steps. Without `complete`, steps no template button of a campaign leads to are allowed."""
     if isinstance(value,str):
         if len(value)>50000:raise ValueError('Flow definition exceeds 50,000 characters')
         value=json.loads(value)
     if not isinstance(value,list) or not 1<=len(value)<=30:raise ValueError('Choose between 1 and 30 flow steps')
     seen=set()
     for node in value:
-        check_node(node,seen)
+        with named(node):check_node(node,seen)
         seen.add(node['id'])
-    check_paths(value)
+    check_paths(value,complete)
     return value
 
 
@@ -192,6 +235,7 @@ def parse_content(node,value,message):
 
 
 def parse_input(node,value,message=None):
+    if node.get('kind')=='template':node={**node,'input_type':'choice','choices':[row['label'] for row in node['choices']]}
     kind=node['input_type']
     if kind=='content':return parse_content(node,value,message)
     if (message or {}).get('message_type') not in (None,'','text'):raise ValueError(node.get('error_text') or 'Send a text message')
@@ -237,6 +281,11 @@ def parse_input(node,value,message=None):
         if match is None:raise ValueError(node.get('error_text') or 'Choose: '+', '.join(choice['label'] for choice in options))
         value=match
     return value
+
+
+def next_step(nodes,index):
+    target=nodes[index].get('next')
+    return next(i for i,node in enumerate(nodes) if node['id']==target) if target else index+1
 
 
 def render(text,values):

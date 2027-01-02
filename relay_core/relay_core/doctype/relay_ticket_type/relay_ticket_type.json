@@ -8,8 +8,10 @@
   "allow_rename": 1,
   "field_order": [
     "label",
+    "description",
     "colour",
-    "sort_order"
+    "sort_order",
+    "fallback"
   ],
   "fields": [
     {
@@ -19,6 +21,13 @@
       "reqd": 1,
       "unique": 1,
       "in_list_view": 1
+    },
+    {
+      "fieldname": "description",
+      "label": "Description",
+      "fieldtype": "Small Text",
+      "in_list_view": 1,
+      "description": "One line that says what belongs here. The AI reads it to choose the type. When at least one type has a description, the AI uses only the types that have one."
     },
     {
       "fieldname": "colour",
@@ -33,6 +42,13 @@
       "label": "Sort order",
       "fieldtype": "Int",
       "default": "0"
+    },
+    {
+      "fieldname": "fallback",
+      "label": "For everything else",
+      "fieldtype": "Check",
+      "default": "0",
+      "description": "The AI uses this type when no other fits. One type only."
     }
   ],
   "permissions": [
@@ -65,5 +81,5 @@
   ],
   "sort_field": "sort_order",
   "sort_order": "ASC",
-  "modified": "2026-11-25 12:00:00.000000"
+  "modified": "2027-01-02 10:00:00.000000"
 }

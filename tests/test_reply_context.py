@@ -48,6 +48,15 @@ class ReadTests(unittest.TestCase):
         calls['window'].assert_called_once_with('RELAY-MSG-0000000001')
         self.assertEqual(result['reply_window'], {'open': True})
 
+    def test_the_window_of_a_customer_message_before_the_page_is_read_too(self):
+        row = {'name': 'RELAY-MSG-0000000001', 'channel': 'CH-1', 'sender_endpoint': '919800000001'}
+        page = {'items': [message('RELAY-MSG-0000000009', 'Outgoing')], 'has_more': True}
+        query = Mock(run=Mock(return_value=[row]))
+        with patch('relay_core.timeline.page_query', return_value=query) as older:
+            self.assertEqual(reply_context.last_incoming(CON, page), row)
+            self.assertIsNone(reply_context.last_incoming(CON, dict(page, has_more=False)))
+        older.assert_called_once_with(list(row), {'relay_contact': CON, 'direction': 'Incoming'}, 1)
+
     def test_without_a_message_record_the_primary_record_is_used(self):
         result, _ = self.read([message('RELAY-MSG-0000000001')], primary={'doctype': 'Customer', 'name': 'CUST-0002'})
         self.assertEqual(result['business_record'], {'doctype': 'Customer', 'name': 'CUST-0002'})

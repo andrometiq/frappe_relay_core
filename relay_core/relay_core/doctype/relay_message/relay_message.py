@@ -42,6 +42,8 @@ def install_indexes():
         ('relay_business_dir_contact_name', ['business_doctype', 'business_name', 'direction', 'relay_contact', 'name']),
         # Ticket transcript & delivery history lookup in name order.
         ('relay_ticket_name', ['ticket', 'name']),
+        # The minute job that looks for lost transcripts reads only this index, not every message.
+        ('relay_transcript_pending', ['transcript_status', 'modified']),
     ):
         try:
             frappe.db.add_index('Relay Message', columns, name)

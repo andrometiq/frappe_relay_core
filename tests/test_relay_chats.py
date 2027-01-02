@@ -121,7 +121,7 @@ class RelayChatTests(unittest.TestCase):
         self.assertEqual(relay_chats.thread_unread(('Customer', 'C1')), {('R1', 'CH-1', '911'): (2, 'M-5', 'M-8')})
         self.assertEqual(relay_chats.unread_total(('Customer', 'C1')), 2)
         statement, values = self.fake.db.sql.call_args.args
-        self.assertEqual(values, {'doctype': 'Customer', 'name': 'C1'})
+        self.assertEqual(values, {'doctype': 'Customer', 'name': 'C1', '_relay_contacts': ('R1',)})
         self.assertIn("m.direction='Incoming'", statement)
         self.assertIn("x.direction='Outgoing'", statement)
         self.assertIn('`tabRelay Message Read`', statement)
@@ -137,26 +137,30 @@ class RelayChatTests(unittest.TestCase):
                              'A rebuild uses the same rule and adds each thread to its chat')
         self.assertEqual(len(shared.call_args.kwargs['key']), 2)
 
-    def test_the_unread_threads_of_many_chats_come_from_one_query(self):
-        self.fake.db.sql.return_value = [('Customer', 'C1', 'R1', 'CH-1', '911', 2, 'M-5', 'M-8'),
-                                          ('Relay Contact', 'R7', 'R7', 'CH-2', '933', 1, 'M-2', 'M-2')]
-        result = relay_chats.unread_by_chat([('Customer', 'C1'), ('Relay Contact', 'R7')])
+    def test_the_unread_threads_of_many_chats_come_from_one_query_per_kind_of_chat(self):
+        record = [('Customer', 'C1', 'R1', 'CH-1', '911', 2, 'M-5', 'M-8')]
+        contact = [('Relay Contact', 'R7', 'R7', 'CH-2', '933', 1, 'M-2', 'M-2')]
+        self.fake.db.sql.side_effect = [contact, [('R1',)], record]
+        result = relay_chats.unread_by_chat([('Customer', 'C1'), ('Relay Contact', 'R7'), ('Customer', 'C2')])
         self.assertEqual(result, {('Customer', 'C1'): {('R1', 'CH-1', '911'): (2, 'M-5', 'M-8')},
                                   ('Relay Contact', 'R7'): {('R7', 'CH-2', '933'): (1, 'M-2', 'M-2')}})
-        self.assertEqual(self.fake.db.sql.call_count, 1)
-        statement, values = self.fake.db.sql.call_args.args
-        self.assertEqual(values, {'doctype_0': 'Customer', 'name_0': 'C1', 'contact_1': 'R7'})
-        self.assertIn('(m.business_doctype=%(doctype_0)s AND m.business_name=%(name_0)s) OR (m.relay_contact=%(contact_1)s', statement)
-        self.assertIn("IF(COALESCE(m.business_name, '')='', 'Relay Contact', m.business_doctype)", statement)
+        (contacts, contact_values), _people, (records, record_values) = [call.args for call in self.fake.db.sql.call_args_list]
+        self.assertEqual(record_values, {'doctype_0': 'Customer', 'names_0': ('C1', 'C2'), '_relay_contacts': ('R1',)},
+                         'Only the threads of the people in these records are read, not those of the whole site')
+        self.assertEqual(contact_values, {'names': ('R7',), '_relay_contacts': ('R7',)})
+        self.assertIn('(m.business_doctype=%(doctype_0)s AND m.business_name IN %(names_0)s)', records)
+        self.assertNotIn('m.relay_contact IN', records, 'Records and contacts in one OR would read the whole table')
+        self.assertIn("IF(COALESCE(m.business_name, '')='', 'Relay Contact', m.business_doctype)", records)
+        self.assertIn('m.relay_contact IN %(names)s', contacts)
         self.fake.db.sql.reset_mock()
         self.assertEqual(relay_chats.unread_by_chat([]), {})
         self.fake.db.sql.assert_not_called()
 
     def test_unread_by_chat_groups_multiple_records_per_doctype_into_in_predicate(self):
-        self.fake.db.sql.return_value = [('Customer', 'C1', 'R1', 'CH-1', '911', 2, 'M-5', 'M-8')]
+        self.fake.db.sql.side_effect = [[('R1',)], [('Customer', 'C1', 'R1', 'CH-1', '911', 2, 'M-5', 'M-8')]]
         relay_chats.unread_by_chat([('Customer', 'C1'), ('Customer', 'C2'), ('Customer', 'C3')])
         statement, values = self.fake.db.sql.call_args.args
-        self.assertEqual(values, {'doctype_0': 'Customer', 'names_0': ('C1', 'C2', 'C3')})
+        self.assertEqual(values, {'doctype_0': 'Customer', 'names_0': ('C1', 'C2', 'C3'), '_relay_contacts': ('R1',)})
         self.assertIn('(m.business_doctype=%(doctype_0)s AND m.business_name IN %(names_0)s)', statement)
 
     def test_install_index_adds_covering_and_sort_composite_indexes(self):

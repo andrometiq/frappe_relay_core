@@ -199,5 +199,24 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.module.count_values({'needs_reply': '4', 'waiting': None}), {'needs_reply': 4, 'waiting': 0, 'unread_chats': 0, 'unread_messages': 0})
 
 
+class FirstResponseQueryTests(unittest.TestCase):
+    def test_the_chat_is_read_before_the_actions_whatever_the_table_sizes_say(self):
+        from relay_core import ticket_dashboard as dashboard
+        for db_type, join in (('mariadb', 'STRAIGHT_JOIN'), ('postgres', ' JOIN')):
+            db = Mock(db_type=db_type)
+            with patch.object(dashboard, 'frappe', Mock(db=db)), patch('relay_core.timeline.index_hint', return_value=''), \
+                    patch('relay_core.timeline.timeline_sql', return_value='m.relay_timeline_time'):
+                dashboard.first_responses('SELECT 1', {})
+            query = db.sql.call_args.args[0]
+            self.assertEqual(query.count(f'{join} `tabRelay Message Action` a'), 2)
+            self.assertEqual('STRAIGHT_JOIN' in query, db_type == 'mariadb')
+
+    def test_the_minute_job_of_lost_transcripts_has_its_index(self):
+        from relay_core.relay_core.doctype.relay_message import relay_message
+        with patch.object(relay_message, 'frappe') as frappe:
+            relay_message.on_doctype_update()
+        frappe.db.add_index.assert_any_call('Relay Message', ['transcript_status', 'modified'], 'relay_transcript_pending')
+
+
 if __name__ == '__main__':
     unittest.main()

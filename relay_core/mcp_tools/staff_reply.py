@@ -113,10 +113,13 @@ def contact_name(contact: str) -> str:
 
 
 def chat_ticket(contact: str) -> str:
-    """The chat's newest ticket, else a ToolError that asks the agent for a reference."""
+    """The chat's newest open ticket, or its newest one, else a ToolError that asks the agent for a reference."""
+    import frappe
+    from relay_core.ticket_problems import open_statuses
     from relay_core.tickets import contact_tickets
     if tickets := contact_tickets(contact):
-        return max(tickets)
+        opened = frappe.get_all('Relay Ticket', filters={'name': ['in', tickets], 'ticket_status': ['in', open_statuses()]}, pluck='name')
+        return max(opened or tickets)
     raise ToolError('This chat has no ticket: pass reference (the order, invoice or document number of the update), '
                     'or create a ticket with tickets_create first')
 
