@@ -123,6 +123,13 @@ class FieldTests(Base):
         doc.check_permission.assert_called_with('write')
 
 
+    def test_an_ai_that_cannot_see_a_note_fact_does_not_remove_it(self):
+        doc = self.site.ticket(facts='Bill 12\nnote: Ravi calls him')
+        self.site.roles = ['Relay Scoped Agent']
+        ticket_problems.update_need('TKT-00001', 'Send the LR', ['Bill 13', 'Urgent', 'Third'])
+        self.assertEqual(doc.facts, 'Bill 13\nUrgent\nnote: Ravi calls him')
+
+
 class TagTests(Base):
     def test_staff_make_a_new_tag_by_using_it_and_case_makes_no_second_one(self):
         self.assertEqual(ticket_problems.find_tags('["urgent", " Urgent ", "New  shop"]'), ['Urgent', 'New shop'])

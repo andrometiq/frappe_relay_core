@@ -176,7 +176,9 @@ def update_need(name, need, facts=None):
     doc = editable(name)
     doc.need = check_need(need)
     if facts is not None:
-        doc.facts = '\n'.join(fact_lines(facts))
+        from relay_core.mcp_tools.scope import is_scoped_agent
+        lines = fact_lines(facts)
+        doc.facts = '\n'.join(beside_note(doc, lines) if is_scoped_agent() else lines)
     doc.save()
     return {'name': doc.name, 'need': doc.need, 'facts': read_facts(doc.facts)}
 
@@ -380,14 +382,19 @@ def belongs(name, doc, chat):
             and (not doc.get('business_name') or reference(message) == (doc.business_doctype, doc.business_name)))
 
 
+def beside_note(doc, facts):
+    """New facts from an AI that does not see internal notes, with the newest fact of a note."""
+    notes = [NOTE + fact['text'] for fact in read_facts(doc.get('facts')) if fact['note']][-1:]
+    return facts[:MAX_FACTS - len(notes)] + notes
+
+
 def describe(doc, problem):
     """Refresh need and facts, add tags and fill a missing type. The type a person chose stays, and so does the newest fact
     from an internal note, which an AI that answers customers never sees."""
     if problem['need']:
         doc.need = problem['need']
     if problem['facts']:
-        notes = [NOTE + fact['text'] for fact in read_facts(doc.get('facts')) if fact['note']][-1:]
-        doc.facts = '\n'.join(problem['facts'][:MAX_FACTS - len(notes)] + notes)
+        doc.facts = '\n'.join(beside_note(doc, problem['facts']))
     if problem['ticket_type'] and (not doc.get('ticket_type') or doc.ticket_type == ticket_settings.fallback_type()):
         doc.ticket_type = problem['ticket_type']
     tags = [row.tag for row in doc.get('tags') or []]
