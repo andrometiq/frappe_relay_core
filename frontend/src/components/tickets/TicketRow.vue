@@ -66,7 +66,7 @@ function open(event) {
 @media (max-width:768px) {
   .ticket-row { grid-template-columns:36px minmax(0,1fr) auto; gap:8px 12px; padding:14px 0; }
   .ticket-row > :deep(.relay-avatar) { align-self:start; }
-  .ticket-row .ticket-row__link { min-height:0 !important; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+  .ticket-list .ticket-row .ticket-row__main a.ticket-row__link[data-ticket] { min-height:0 !important; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
   .ticket-row__time { grid-area:1 / 3; align-self:start; line-height:22px; }
   .ticket-row__type { grid-area:2 / 2; font-size:13px; }
   .ticket-row__owner { grid-area:2 / 3; justify-content:flex-end; max-width:150px; font-size:13px; }
