@@ -301,7 +301,17 @@ gets 403.
   `active_scope_key`).
   Optional filters: `created_after` and `created_before` (datetimes) bound the creation time; `resolved_after` and
   `resolved_before` (both required) keep the tickets closed in that time; `group` with a `business_type` keeps the
-  records whose first grouping field has that value (`''` is not set).
+  records whose first grouping field has that value (`''` is not set); `ticket_type` is one name or a JSON list of names;
+  `tags` is a JSON list of labels, and a ticket must have every one. Each row has `need`, `facts` as `[{text, note}]` (`note`:
+  from an internal note) and `tags` as `[{name, label, colour}]`.
+- One ticket is for one problem; a chat may have several open tickets. `POST relay_core.ticket_problems.*`:
+  `update_need(name, need, facts)`, `update_tags(name, tags)` (an unknown label becomes a new tag when the user may add tags),
+  `split(name, messages, subject, ticket_type)` moves messages to a new ticket (`came_from` is the old one),
+  `add_messages(name, messages)` links messages of the chat, and `keep(messages, ..., ticket, request_key)` files one problem
+  for an AI: it makes a ticket, adds to the open one, opens the closed one again or makes one that follows it.
+- `GET relay_core.ticket_chat.read` leaves out messages that only another ticket of the chat links, marks each message with
+  `unmatched` when several tickets are open and none links it, and lists `other_tickets`. An unmatched message waits for an
+  answer in every open ticket of the chat.
 - `GET relay_core.tickets.dashboard`: open-ticket counts for the sidebar and dashboard, including `ticket_types`.
 - `GET relay_core.ticket_dashboard.metrics`: `period` is `today`, `7d` (default), `30d` or `custom` with `start` and
   `end` dates (at most 92 days, ending by today in system time). Returns `range` (with the system `today`), `totals`

@@ -96,6 +96,7 @@ def arguments(role, chats, channels) -> dict:
         'contacts_set_links': {'contact': person, 'links': [{'doctype': 'Customer', 'name': 'Lotus Stores'}]},
         'contacts_set_primary': {'contact': person, 'doctype': 'Customer', 'name': 'Lotus Stores'},
         'tickets_create': {'subject': 'Missing pieces ' + key, 'messages': [telegram], 'request_key': key + 'ticket'},
+        'tickets_keep': {'messages': [telegram], 'need': 'Send the missing pieces', 'facts': ['2 boxes'], 'request_key': key + 'problem'},
         'campaigns_list': {}, 'campaigns_create': {'title': 'News ' + key, 'channel': whatsapp, 'template_name': 'shop_news', 'language': 'en',
                                                    'rows': [{'phone': '919800000001', '1': 'Asha'}]},
         'campaigns_read': {'name': 'News ' + key}, 'campaigns_validate': {'name': 'News ' + key},

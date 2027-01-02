@@ -12,7 +12,7 @@ from relay_core.mcp_tools import coordination, registry
 from relay_core.mcp_tools.registry import READ, SEND, WRITE, check
 
 CON, MSG, KEY, CH = 'RELAY-CON-0000000001', 'RELAY-MSG-0000000002', 'agent-key-0001', 'acme-319480'
-TICKET_NAMES = [('relay_core.ticket_settings', 'type_names', ['General']), ('relay_core.ticket_settings', 'status_names', [{'name': 'Open', 'state': 'Open'}])]
+TICKET_NAMES = [('relay_core.ticket_settings', 'types_for_ai', []), ('relay_core.ticket_settings', 'tag_names', ['Urgent']), ('relay_core.ticket_settings', 'type_names', ['General']), ('relay_core.ticket_settings', 'status_names', [{'name': 'Open', 'state': 'Open'}])]
 EVENT = {'title': 'Spring fair', 'enabled': 1, 'event_starts_on': '2026-12-01', 'audience': ['Customer']}
 SKILL = {'title': 'Orders', 'business_doctype': 'Customer', 'instructions': 'Answer order questions.'}
 HUB_ONLY = ('enrollment', 'delivery', 'telegram_delivery', 'legacy', 'operations', 'save_connection', 'save_feature',
@@ -119,7 +119,12 @@ CASES = {
                                              *TICKET_NAMES,
                                              ('relay_core.mcp_tools.tickets', 'activity', {'comments': []})], (('TKT-00001',), {})),
     'tickets_create': ({'subject': 'Late', 'messages': [MSG]}, [('relay_core.tickets', 'create', {})],
-                       (('Late', [MSG]), {'brief': '', 'ticket_type': None, 'assigned_to': ''})),
+                       (('Late', [MSG]), {'brief': '', 'ticket_type': 'Other', 'assigned_to': ''})),
+    'tickets_keep': ({'messages': [MSG], 'ticket': 'TKT-00001', 'need': 'Send the LR', 'request_key': KEY}, [('relay_core.ticket_problems', 'keep', {})],
+                     (([MSG],), {'subject': '', 'need': 'Send the LR', 'facts': None, 'ticket_type': None, 'tags': None, 'brief': '', 'ticket': 'TKT-00001',
+                                 'assigned_to': '', 'request_key': KEY})),
+    'tickets_split': ({'name': 'TKT-00001', 'messages': [MSG], 'subject': 'LR is missing'}, [('relay_core.ticket_problems', 'split', {})],
+                      (('TKT-00001', [MSG], 'LR is missing', None), {})),
     'tickets_update': ({'name': 'TKT-00001', 'action': 'status', 'value': 'Closed'}, [('relay_core.tickets', 'update_status', {})],
                        (('TKT-00001', 'Closed'), {})),
     'tickets_overview': ({'period': '30d'}, [('relay_core.ticket_dashboard', 'metrics', {}), ('relay_core.ticket_dashboard', 'todo', {})],
@@ -223,6 +228,7 @@ def setUpModule():
     """Every user in these tests holds a Relay writer role and is not a scoped agent."""
     for role in (patch.object(frappe, 'session', SimpleNamespace(user='agent@example.test')),
                  patch('relay_core.permissions.can_write', return_value=True),
+                 patch('relay_core.ticket_settings.fallback_type', return_value='Other'),
                  patch('relay_core.permissions.is_template_manager', return_value=False),
                  patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=False),
                  patch('relay_core.mcp_tools.send.email_source', return_value=None),
@@ -359,6 +365,35 @@ class WrappedCallTests(unittest.TestCase):
         self.assertEqual(result, {'ticket_type': 'General'})
         with self.assertRaises(registry.ToolError):
             registry.TOOLS['tickets_update'].handler(name='TKT-00001', action='type')
+
+    def test_tickets_update_sets_tags_need_and_messages(self):
+        update = registry.TOOLS['tickets_update'].handler
+        for action, value, function, expected in (
+                ('tags', '["Urgent"]', 'update_tags', (('TKT-00001', '["Urgent"]'), {})),
+                ('need', '{"need": "Send the LR", "facts": ["Bill 12"]}', 'update_need', (('TKT-00001',), {'need': 'Send the LR', 'facts': ['Bill 12']})),
+                ('need', '{"need": "Send the LR"}', 'update_need', (('TKT-00001',), {'need': 'Send the LR'})),
+                ('messages', f'["{MSG}"]', 'add_messages', (('TKT-00001', f'["{MSG}"]'), {}))):
+            with self.subTest(action=action, value=value), patch(f'relay_core.ticket_problems.{function}') as target:
+                update(name='TKT-00001', action=action, value=value)
+                self.assertEqual((target.call_args.args, target.call_args.kwargs), expected)
+        for value in ('', 'Send the LR', '["x"]', '{"facts": []}', '{"need": "x", "owner": "y"}'):
+            with self.subTest(value=value), self.assertRaises(registry.ToolError):
+                update(name='TKT-00001', action='need', value=value)
+
+    def test_an_agent_that_answers_customers_sees_no_fact_of_an_internal_note(self):
+        row = {'name': 'TKT-00001', 'ticket_status': 'Closed', 'facts': [{'text': 'Bill 12', 'note': False}, {'text': 'He always complains', 'note': True}]}
+        page = [('relay_core.tickets', 'directory', {'items': [row], 'next': None, 'total': 1}), ('relay_core.ticket_settings', 'types_for_ai', []),
+                ('relay_core.ticket_settings', 'tag_names', []), ('relay_core.ticket_settings', 'type_names', []),
+                ('relay_core.ticket_settings', 'status_names', [{'name': 'Closed', 'state': 'Closed'}])]
+        for scoped, count in ((True, 1), (False, 2)):
+            with self.subTest(scoped=scoped), patch('relay_core.mcp_tools.scope.is_scoped_agent', return_value=scoped):
+                result, _ = run_case('tickets_list', {}, page)
+                self.assertEqual((len(result['items'][0]['facts']), result['items'][0]['closed']), (count, True))
+
+    def test_tickets_list_filters_by_type_and_tags(self):
+        page = {'items': [], 'next': None, 'total': 0}
+        _, (target, *_) = run_case('tickets_list', {'ticket_type': ['Order'], 'tags': ['Urgent', 'VIP']}, [('relay_core.tickets', 'directory', page), *TICKET_NAMES])
+        self.assertEqual((target.call_args.kwargs['ticket_type'], target.call_args.kwargs['tags']), (['Order'], ['Urgent', 'VIP']))
 
     def test_tickets_list_filters_by_who_waits_for_an_answer(self):
         page = {'items': [], 'next': None, 'total': 0}

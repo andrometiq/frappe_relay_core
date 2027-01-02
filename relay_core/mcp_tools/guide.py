@@ -20,7 +20,7 @@ GUIDE = """# Relay guide
 - **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles.
 - **Chat summary**: `reply_context` gives a chat's summary of this week, last week and this month, its lasting facts, open requests and mood, and the latest messages raw. `memory_read` pages older month and year summaries of one chat or of every chat of a business record.
 - **Business lookup**: a business type the business lets you search, such as distributors by city. `business_lookup_types` lists them; `business_lookup` returns only the fields the business chose to share.
-- **Ticket** (`TKT-#####`): a support case made from messages.
+- **Ticket** (`TKT-#####`): a support case made from messages. One ticket is for one problem; a chat may have several open ones.
 - **Template**: an approved message of a channel with templates (WhatsApp; Meta approves it). There it starts a chat or reaches a person after the reply window closed.
 - **Campaign**: one template or message sent to many numbers, with live counts.
 - **Persona**: the name and voice customer replies use, yours and the Relay AI's. A company or an audience (business type) can have its own. `persona_read` gives it.
@@ -39,7 +39,8 @@ GUIDE = """# Relay guide
 | Who answered what in such a campaign | `campaigns_answers`; only the numbers: `campaigns_read` |
 | To tell a colleague something | `chat_comment_add` with mentions; the customer never sees it |
 | To hand a chat to someone | `chat_assign` |
-| A support case | `tickets_list`, `tickets_create`, `tickets_update` |
+| A support case | `tickets_list`, `tickets_create`, `tickets_update`, `tickets_split` |
+| The problems of a customer you answer | `tickets_list`, then `tickets_keep` once for each problem |
 | Numbers of a period | `reports_activity` |
 | What happened with a customer before | `reply_context` summary, then `memory_read`; exact words: `messages_list` with query |
 

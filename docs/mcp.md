@@ -18,7 +18,7 @@ The older `relay.*` tool names still work but are not listed.
 - **Business record**: an ERP document (for example a Customer) that a Contact is linked to. `records_types`, `records_list` and `records_messages` show the record tiles.
 - **Chat summary**: `reply_context` gives a chat's summary of this week, last week and this month, its lasting facts, open requests and mood, and the latest messages raw. `memory_read` pages older month and year summaries of one chat or of every chat of a business record.
 - **Business lookup**: a business type the business lets you search, such as distributors by city. `business_lookup_types` lists them; `business_lookup` returns only the fields the business chose to share.
-- **Ticket** (`TKT-#####`): a support case made from messages.
+- **Ticket** (`TKT-#####`): a support case made from messages. One ticket is for one problem; a chat may have several open ones.
 - **Template**: an approved message of a channel with templates (WhatsApp; Meta approves it). There it starts a chat or reaches a person after the reply window closed.
 - **Campaign**: one template or message sent to many numbers, with live counts.
 - **Persona**: the name and voice customer replies use, yours and the Relay AI's. A company or an audience (business type) can have its own. `persona_read` gives it.
@@ -37,7 +37,8 @@ The older `relay.*` tool names still work but are not listed.
 | Who answered what in such a campaign | `campaigns_answers`; only the numbers: `campaigns_read` |
 | To tell a colleague something | `chat_comment_add` with mentions; the customer never sees it |
 | To hand a chat to someone | `chat_assign` |
-| A support case | `tickets_list`, `tickets_create`, `tickets_update` |
+| A support case | `tickets_list`, `tickets_create`, `tickets_update`, `tickets_split` |
+| The problems of a customer you answer | `tickets_list`, then `tickets_keep` once for each problem |
 | Numbers of a period | `reports_activity` |
 | What happened with a customer before | `reply_context` summary, then `memory_read`; exact words: `messages_list` with query |
 
@@ -165,6 +166,7 @@ Tools with a scope target:
 - `send_retry`: `message` is a message of the scope chat.
 - `send_status`: `message` is a message of the scope chat, or `action` is a send of the agent itself in that chat; no `batch`.
 - `tickets_create`: every one of `messages` is a message of the scope chat.
+- `tickets_keep`: every one of `messages` is a message of the scope chat; `ticket`, when given, is a ticket of the scope chat.
 - `tickets_list`: `contact` is the scope chat.
 - `tickets_read`: `name` is a ticket of the scope chat (its first message is from that chat).
 - `tickets_update`: `name` is a ticket of the scope chat (its first message is from that chat).
@@ -1125,11 +1127,21 @@ Change the components of an existing template. Meta reviews it again.
 
 Create a ticket from 1-50 readable messages of one business scope, or of one contact when the chat has no business record.
 
-- **Use when:** a customer request needs follow-up by the team. Set ticket_type to the configured type that fits; tickets_list and tickets_read name them.
-- **Do not use when:** a ticket for these messages exists; check tickets_list.
+- **Use when:** a customer request needs follow-up by the team. One ticket is for one problem: make one for each. Set ticket_type to the type whose description fits (types of tickets_list); without one the ticket gets the type for everything else. Say what is needed in need.
+- **Do not use when:** a ticket about the same problem exists; check tickets_list. To keep the problems of a chat you answer, use tickets_keep.
 - **Returns:** {name, ticket_status}.
 - **Common errors:** "Messages must be a list of 1-50 references"; messages of different business records, or of different contacts when the chat has no business record; an unknown ticket_type, with the valid type names; "Choose an enabled agent", or "Not permitted" when assigned_to cannot reach the ticket.
-- **Arguments:** `subject`, `messages`, `brief`?, `ticket_type`?, `assigned_to`?, `request_key`?
+- **Arguments:** `subject`, `messages`, `brief`?, `ticket_type`?, `need`?, `facts`?, `tags`?, `assigned_to`?, `request_key`?
+
+### `tickets_keep` (W)
+
+Keep one problem of a customer for the team: in the ticket that is about the same problem, or in a new one.
+
+- **Use when:** you answer a customer and staff must do something. Read the chat's tickets first (tickets_list with contact; closed tells whether one is closed). Call it once for each problem: two problems in one message are two calls with two keys. When the customer asks for news, adds a detail or asks for the same thing again, pass that ticket, also a closed one. Give need and facts as they are now; they replace the old ones.
+- **Do not use when:** you make a ticket for a colleague who asked for one; use tickets_create. You change a ticket on a colleague's word; use tickets_update.
+- **Returns:** {name, ticket_status, result, came_from}. result: created; added to the open ticket; reopened, the closed ticket is open again; followed, a new ticket follows the closed one in came_from, because that was closed too long ago.
+- **Common errors:** "... is not a ticket of this chat"; "Not permitted" for a ticket outside your scope. An unknown type becomes the type for everything else, and a tag that does not exist is left out, so no problem is lost.
+- **Arguments:** `messages`, `ticket`?, `subject`?, `need`?, `facts`?, `ticket_type`?, `tags`?, `brief`?, `assigned_to`?, `request_key`
 
 ### `tickets_list` (R)
 
@@ -1137,9 +1149,9 @@ List tickets, newest first, with the total that match. limit sets the page size 
 
 - **Use when:** the user asks for open, own or matching support tickets, or what to answer next: reply "needed" lists the open tickets whose customer waits for an answer, longest waiting first; "waiting" lists those that wait for the customer. query finds words of the title or text, and a ticket number or a part of one. In a customer chat, pass the chat's contact to see only that customer's tickets (those whose first message is from the contact).
 - **Do not use when:** you know the ticket id; use tickets_read.
-- **Returns:** {items: tickets, each with reply (needed, waiting or empty) and waiting_since, next: {after} or null, total: tickets that match the filters on all pages, ticket_types: the valid ticket type names, ticket_statuses: [{name, state: Open or Closed}]}.
+- **Returns:** {items: tickets, each with need, facts [{text, note: from an internal note}], tags, closed, reply (needed, waiting or empty) and waiting_since, next: {after} or null, total: tickets that match the filters on all pages, ticket_types: the valid ticket type names, types: the types to choose from [{name, description, fallback: for everything else}], tags: the labels in use, ticket_statuses: [{name, state: Open or Closed}]}.
 - **Common errors:** "Invalid ticket search"; "Not permitted" without a Relay role.
-- **Arguments:** `query`?, `ticket_status`?, `mine`?, `contact`?, `after`?, `limit`?, `reply`?
+- **Arguments:** `query`?, `ticket_status`?, `mine`?, `contact`?, `after`?, `limit`?, `reply`?, `ticket_type`?, `tags`?
 
 ### `tickets_overview` (R)
 
@@ -1157,17 +1169,27 @@ Read one ticket: its linked messages, a page of its transcript, and what happene
 
 - **Use when:** you work on a ticket or need its history.
 - **Do not use when:** you only need the list; use tickets_list.
-- **Returns:** {ticket: the ticket, transcript: {items, next}, ticket_types: the valid ticket type names, ticket_statuses: [{name, state: Open or Closed}], conversation: {messages: the newest messages of its chat on the chat's own channel with the sender, more: older ones exist (messages_list), history: status and owner changes, waiting_since: the customer's first unanswered message or null}, comments: the internal notes, mentioned_tickets: {name, subject, ticket_status} of the tickets that the notes name and the user may read}. A scoped agent gets no history, comments or mentioned_tickets.
+- **Returns:** {ticket: the ticket with need, facts, tags and messages, transcript: {items, next}, ticket_types: the valid ticket type names, types: the types to choose from [{name, description, fallback}], tags: the labels in use, ticket_statuses: [{name, state: Open or Closed}], conversation: {messages: the newest messages of its chat on the chat's own channel with the sender, more: older ones exist (messages_list), history: status and owner changes, waiting_since: the customer's first unanswered message or null, other_tickets: the other open tickets of this chat; a message with unmatched belongs to none of them yet}, comments: the internal notes, mentioned_tickets: {name, subject, ticket_status} of the tickets that the notes name and the user may read}. A scoped agent gets no history, comments or mentioned_tickets.
 - **Common errors:** "Not found" or "Not permitted" for a ticket outside the user's scope.
 - **Arguments:** `name`, `after`?
 
+### `tickets_split` (W)
+
+Move chosen messages of a ticket to a new ticket, because they are about another problem. Internal notes link the two.
+
+- **Use when:** one ticket holds two problems. When the chosen messages are all the ticket has, they stay in both.
+- **Do not use when:** the other problem has its ticket already; use tickets_update with action messages on that one.
+- **Returns:** {name, subject, ticket_status} of the new ticket. The same messages again give the same ticket.
+- **Common errors:** "Choose messages of the chat of this ticket"; an unknown ticket_type, with the valid names; "Not permitted" without write access.
+- **Arguments:** `name`, `messages`, `subject`, `ticket_type`?
+
 ### `tickets_update` (W)
 
-Change a ticket: set status or type, take it for the user, assign it to someone, claim it from AI, close or reopen it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the emails of colleagues to notify as mentions. The customer never sees a comment.
+Change a ticket: set status or type, take it for the user, assign it to someone, claim it from AI, close or reopen it, set its tags, say what is needed, add messages of its chat to it, or add an internal comment. In a comment, write a ticket number such as TKT-00042 to link that ticket, and pass the emails of colleagues to notify as mentions. The customer never sees a comment.
 
 - **Use when:** the user asks to move, hand over, take, close or reopen a ticket, or to leave a note on it. take makes the user the owner of a ticket without one; claim only stops the AI in its chat.
 - **Do not use when:** you want to message the customer; use chat_send_text.
 - **Returns:** the updated ticket fields; for comment, all comments of the ticket.
-- **Common errors:** status, type and comment need value. take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. an unknown type fails with the valid names; assign without value removes the owner; mentions go with comment only; "Not permitted" when assigning without the manager role (without it, take works on a ticket that has no owner, unless the managers switched that off), or when a mentioned colleague cannot read the ticket.
+- **Common errors:** status, type, comment, tags, need and messages need value. take: "... already has this ticket" names the person who was first; read the ticket again and do not assign over it. an unknown type fails with the valid names; assign without value removes the owner; mentions go with comment only; "Not permitted" when assigning without the manager role (without it, take works on a ticket that has no owner, unless the managers switched that off), or when a mentioned colleague cannot read the ticket.
 - **Arguments:** `name`, `action`, `value`?, `mentions`?
 

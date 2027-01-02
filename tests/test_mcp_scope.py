@@ -132,6 +132,7 @@ FAMILIES = {
     'tickets_list': ({'contact': CHAT}, {'query': 'late'}),
     'tickets_read': ({'name': 'TKT-1'}, {'name': 'TKT-2'}),
     'tickets_update': ({'name': 'TKT-1', 'action': 'close'}, {'name': 'TKT-2', 'action': 'close'}),
+    'tickets_keep': ({'messages': [OWN], 'ticket': 'TKT-1', 'request_key': 'turn-0001'}, {'messages': [OWN], 'ticket': 'TKT-2', 'request_key': 'turn-0001'}),
     'tickets_create': ({'subject': 'Late', 'messages': [OWN]}, {'subject': 'Late', 'messages': [FOREIGN]}),
     'memory_read': ({'record_doctype': OWN_RECORD[0], 'record_name': OWN_RECORD[1]},
                     {'record_doctype': OTHER_RECORD[0], 'record_name': OTHER_RECORD[1]}),

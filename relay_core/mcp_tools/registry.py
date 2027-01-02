@@ -83,7 +83,7 @@ DESCRIPTIONS = {
     'category': 'Template category of the provider.', 'parameter_format': 'How variables are written in the text.',
     'id': 'Id of the template from templates_list.', 'ticket_status': 'Only tickets with this status.', 'mine': '1 only tickets assigned to you.',
     'reply': 'Who has to answer next.', 'messages': 'Message ids (RELAY-MSG-...) of one chat.', 'brief': 'Short text for the person who takes the case.',
-    'ticket_type': 'Type of the ticket, as the site has set them up.', 'value': 'The new value or text for the action.',
+    'ticket_type': 'Type of the ticket: a name from types of tickets_list whose description fits.', 'value': 'The new value or text for the action.',
     'mentions': 'User emails to notify.',
 }
 PAGING = 'limit sets the page size (default 30, max 200). Call again with next until next is null to read all.'

@@ -69,6 +69,8 @@ class UpdateTemplateTests(unittest.TestCase):
         self.contact = self.enterContext(patch.object(frappe, 'db', Mock())).get_value
         self.contact.return_value = _dict(display_name='Ravi Kumar', contact='')
         self.tickets = self.enterContext(patch('relay_core.tickets.contact_tickets', return_value=['TKT-00007', 'TKT-00042']))
+        self.enterContext(patch('relay_core.ticket_problems.open_statuses', return_value=['Open']))
+        self.opened = self.enterContext(patch.object(frappe, 'get_all', return_value=[]))
         self.send = self.enterContext(patch('relay_core.ticket_responses.send_template',
                                             return_value={'status': 'Submitted', 'message': 'RELAY-MSG-0000000009'}))
 
@@ -99,6 +101,11 @@ class UpdateTemplateTests(unittest.TestCase):
                                               reference='SO-2026-0042')
         self.tickets.assert_not_called()
         self.assertEqual(self.send.call_args.args[2]['components'], [body('Ravi', 'SO-2026-0042', 'Dispatched today.')])
+
+    def test_an_open_ticket_is_named_before_a_newer_closed_one(self):
+        self.definition.return_value, self.opened.return_value = TEXT_UPDATE, ['TKT-00007']
+        staff_reply.chat_send_update_template(MESSAGE, 'Closed.', KEY)
+        self.assertEqual(self.send.call_args.args[2]['components'], [body('Ravi Kumar', 'TKT-00007', 'Closed.')])
 
     def test_a_contact_without_a_name_is_greeted_as_customer(self):
         self.definition.return_value = TEXT_UPDATE

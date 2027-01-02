@@ -29,7 +29,7 @@ RULES: dict[str, tuple[str, ...]] = {
     'chat_send_other': ('message', 'sticker'), 'chat_send_file': ('file_target', 'message_channel'), 'chat_send_media': ('number',),
     'chat_send_template': ('number', 'business'), 'chat_send_email': ('message', 'message_channel', 'emails'), 'chat_start': ('person', 'business'),
     'app_tools_list': ('message',), 'app_tool_call': ('message',), 'app_tools_run_code': ('message',),
-    'app_tool_send_file': ('message',), 'chat_send_staff_file': ('message',), 'chat_send_update_template': ('message',), 'tickets_create': ('messages',), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
+    'app_tool_send_file': ('message',), 'chat_send_staff_file': ('message',), 'chat_send_update_template': ('message',), 'tickets_create': ('messages',), 'tickets_keep': ('messages', 'kept'), 'tickets_read': ('ticket',), 'tickets_update': ('ticket',),
     'memory_read': ('memory',),
 }
 # check: what it requires, for docs/mcp.md.
@@ -44,6 +44,7 @@ CHECKS = {
     'emails': 'every `to` and `cc` address is a verified endpoint of the scope chat on `channel`',
     'business': '`business_doctype` and `business_name`, when given, are a scope record',
     'memory': '`contact`, when given, is the scope chat; else `record_doctype` and `record_name` are a scope record',
+    'kept': '`ticket`, when given, is a ticket of the scope chat',
     'ticket': '`name` is a ticket of the scope chat (its first message is from that chat)',
 }
 
@@ -132,6 +133,9 @@ class Scope:
     def has_ticket(self, arguments) -> bool:
         from relay_core.tickets import contact_tickets
         return arguments.get('name') in contact_tickets(self.chat)
+
+    def has_kept(self, arguments) -> bool:
+        return not arguments.get('ticket') or self.has_ticket({'name': arguments['ticket']})
 
 
 def is_scoped_agent() -> bool:

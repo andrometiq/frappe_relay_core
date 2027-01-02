@@ -169,7 +169,7 @@ Who: every Relay role.
 | Filter tickets, status | Search the subject, or show only one status. |
 | Ticket list | Newest first. Each row shows the contact, the linked record, the assignee, the status and when the ticket last changed. |
 | Dashboard | Open and closed ticket counts, tickets per person and tickets per type. |
-| Ticket settings | Managers add, rename, colour, sort and delete statuses and types. Each status is of type Open or Closed. A status or type that tickets use cannot be deleted. |
+| Ticket settings | Managers add, rename, colour, sort and delete statuses, types and tags. Each status is of type Open or Closed. A status, type or tag that tickets use cannot be deleted. Each type has a description; the AI chooses among the types that have one. One type can be marked for everything else. |
 | Ticket row | Opens the ticket in a dialog. |
 
 Ticket dialog:
@@ -186,6 +186,10 @@ Ticket dialog:
 | Close ticket | Sets the first status of type Closed. |
 
 The Tickets page, its counts and the open-ticket counts in the inbox do not show a conversation that the AI still answers. That conversation shows here when the AI hands it to staff or when staff take over its ticket. A staff reply in the chat does not create a ticket. It keeps the AI and the automation silent in that chat for 24 hours.
+
+One ticket is for one problem. When a customer writes about two problems, the AI makes two tickets, and news about a problem goes into its ticket. A message that Relay cannot match shows in every open ticket of that chat until someone answers the customer or says which ticket it belongs to. Use Split to move messages about another problem to a new ticket.
+
+While staff hold a chat, the built-in assistant does not read new messages, so it cannot sort them into tickets.
 
 You cannot make a ticket from the Tickets page. You make it from a chat (see recipe 5.7).
 
