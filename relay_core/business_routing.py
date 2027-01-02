@@ -8,6 +8,7 @@ import frappe
 from relay_core.automation.provenance import conversation_key
 from relay_core.automation.service import internal_save
 from relay_core.business_access import campaign_send, candidates, incoming_reference, primary
+from relay_core.campaign_flows import is_answer
 
 
 def resolve(contact, channel, endpoint, context, row, event, override=None, position=0):
@@ -74,6 +75,8 @@ def resolve(contact, channel, endpoint, context, row, event, override=None, posi
             business, rule = (state.business_doctype, state.business_name), 'conversation'
         elif marked := primary(contact, links):
             business, rule = marked, 'primary_link'
+        elif len(links) > 1 and is_answer(contact, channel, endpoint, context, row, event):
+            rule = 'campaign_flow'  # The campaign's run takes the message; its business stays unknown.
         elif state.prompt_action:
             status = frappe.db.get_value('Relay Message Action', state.prompt_action, 'status')
             rule = 'triage_prompt_rejected' if status == 'Rejected' else 'triage_prompt_pending'
