@@ -33,7 +33,9 @@ const menu = computed(() => [
       <Dropdown :options="menu" touch-targets><Button icon="more-horizontal" variant="ghost" class="hit-zone" :aria-label="'More for ' + name" title="More" :disabled="busy" /></Dropdown>
     </template>
     <dl v-if="open"><dt>Mobile number</dt><dd>+{{ person.destination }}</dd><template v-for="item in person.said" :key="item.question"><dt>{{ item.question }}</dt><dd>{{ item.text }} <time>{{ answerTime(item.at) }}</time></dd></template>
-      <template v-if="person.late_answer"><dt>Answered late</dt><dd>{{ person.late_answer }} <time>{{ answerTime(person.late_at) }}</time></dd></template><dt>In the report</dt><dd>{{ person.outcome }}</dd><template v-if="kind === 'undelivered' && person.note"><dt>Why</dt><dd>{{ person.note }}</dd></template></dl>
+      <template v-if="person.late_answer"><dt>Answered late</dt><dd>{{ person.late_answer }} <time>{{ answerTime(person.late_at) }}</time></dd></template>
+      <template v-for="item in person.changes" :key="item.at"><dt>Changed the answer</dt><dd>{{ item.from }} to {{ item.to }} <time>{{ answerTime(item.at) }}</time></dd></template>
+      <template v-for="item in person.remarks" :key="item.message"><dt>Wrote</dt><dd>{{ item.text }} <time>{{ answerTime(item.at) }}</time></dd></template><dt>In the report</dt><dd>{{ person.outcome }}</dd><template v-if="kind === 'undelivered' && person.note"><dt>Why</dt><dd>{{ person.note }}</dd></template></dl>
   </li>
 </template>
 

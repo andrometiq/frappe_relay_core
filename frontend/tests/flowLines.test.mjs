@@ -78,9 +78,9 @@ test('errors stand on their line and the ticks follow the colours', () => {
   assert.equal(at({ step: 'answer', part: 'reminder', number: 1 }), 'silence'); assert.equal(at({ step: 'answer', part: 'text' }), 'other')
   assert.equal(at({ step: 'thanks', part: 'text' }), 'button:1'); assert.equal(at({ step: '', part: 'template' }), '')
   const ticks = Object.fromEntries(attentionTicks(nodes, { colors: { 'Not confirmed': 'orange' }, attention: { 'Not delivered': false } }).map(row => [row.name, row.attention]))
-  assert.deepEqual([ticks.Confirmed, ticks['Not confirmed'], ticks['Answered late'], ticks['Not delivered'], ticks['Opted out']], [false, true, true, false, false])
-  const saved = flowValues({ title: 'A', nodes, template_name: 't', language: 'en', settings: { attention: { 'Not delivered': false, Gone: true } } })
-  assert.deepEqual([saved.settings, saved.template_name], [{ attention: { 'Not delivered': false } }, 't'])
+  assert.deepEqual([ticks.Confirmed, ticks['Not confirmed'], ticks['Answered late'], ticks['Wrote a message'], ticks['Not delivered'], ticks['Opted out']], [false, true, true, true, false, false])
+  const saved = flowValues({ title: 'A', nodes, template_name: 't', language: 'en', settings: { attention: { 'Not delivered': false, 'Wrote a message': false, Gone: true } } })
+  assert.deepEqual([saved.settings, saved.template_name], [{ attention: { 'Not delivered': false, 'Wrote a message': false } }, 't'])
 })
 
 test('another message keeps the steps of the buttons with the same text', () => {

@@ -50,6 +50,17 @@ export function campaignDesk({ refuse = null, other = false, rights = true } = {
   if (!rights) data.capabilities.channels.WhatsApp.bulk_campaigns = false
   return {
     data, calls, campaigns, fail(method, message = 'The server did not answer. Try again.') { failure = method && { method, message } },
+    wrote() {  // Words beside the answers, and an answer that was changed.
+      const at = time => '2027-01-02 ' + time, remark = (text, time) => ({ message: 'RELAY-MSG-' + time, text, at: at(time) })
+      const details = {
+        2: { remarks: [remark('The amount differs', '10:02:10')], wrote: 'The amount differs' },
+        4: { remarks: [remark('I pressed the wrong button', '09:55:02')], wrote: 'I pressed the wrong button', changes: [{ at: at('09:53:21'), from: 'Yes', to: 'No', outcome: 'Confirmed', answers: [] }] },
+        7: { remarks: [remark('Please send the ledger', '10:04:00'), remark('From April', '10:04:09')], wrote: 'From April' } }
+      for (const row of data.report.items) Object.assign(row, details[row.sheet_row])
+      Object.assign(person(4), details[4])
+      const items = data.report.items.filter(row => [2, 7].includes(row.sheet_row)).map(row => ({ ...row, said: row.sheet_row === 2 ? [{ question: 'Answer to the template', text: 'Yes', at: at('09:53:19') }] : [], note: row.wrote, at: row.remarks.at(-1).at, again: 'no' }))
+      data.people.groups.splice(1, 0, { name: 'Wrote a message', kind: 'wrote', count: 2, items }); data.people.total += 2; data.sent.flow.attention += 2
+    },
     undelivered() { const sent = structuredClone(person(6)); data.people.groups.push({ name: 'Not delivered', kind: 'undelivered', count: 1, items: [{ ...sent, sheet_row: 7, person: 'Farah Shop', destination: '919000005106', outcome: 'Not delivered', said: [], late_answer: null, late_at: null, again: 'yes', again_note: 'The message did not arrive.', ticket: null }] }); data.people.total++; data.sent.flow.attention++; data.sent.again = { failed: 1, waiting: 0 } },
     reply(method, values) {
       calls.push({ method, values })

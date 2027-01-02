@@ -165,8 +165,8 @@ export function moveInLine(nodes, steps, step, delta) {
   if (!one.next) delete one.next
 }
 
-// Results that Relay sets itself. The first five need somebody, unless the tick was taken away (relay_core/flows/attention.py).
-const ALWAYS = ['Answered late', 'Not delivered', 'Reminder not sent', 'Handed over', 'Stopped']
+// Results that Relay sets itself. The first six need somebody, unless the tick was taken away (relay_core/flows/attention.py).
+const ALWAYS = ['Answered late', 'Wrote a message', 'Not delivered', 'Reminder not sent', 'Handed over', 'Stopped']
 export function attentionTicks(nodes, settings = {}) {
   const names = [...outcomes(nodes), ...nodes.some(step => step.kind === 'handoff' && !step.outcome) ? ['Handed over'] : [], ...ALWAYS.filter(name => name !== 'Handed over'), 'Opted out']
   return [...new Set(names)].map(name => ({ name, attention: settings.attention?.[name] ?? (ALWAYS.includes(name) || ['orange', 'red'].includes(settings.colors?.[name])) }))

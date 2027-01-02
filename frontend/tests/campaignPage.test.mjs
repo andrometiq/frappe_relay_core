@@ -39,6 +39,8 @@ test('the message, the customers and the sending in one sentence each', () => {
 test('a person of the report in one line', () => {
   assert.equal(personLine({ said: [{ text: 'No' }, { text: 'Bill not received' }] }, 'result'), 'No: Bill not received')
   assert.equal(personLine({ outcome: 'Accepted by silence', late_answer: 'No' }, 'late'), 'Said No after “Accepted by silence”')
+  assert.equal(personLine({ outcome: 'Confirmed', said: [{ text: 'Yes' }], wrote: 'The amount differs' }, 'wrote'), 'Yes, then wrote “The amount differs”')
+  assert.equal(personLine({ outcome: 'Waiting', said: [], wrote: 'Please send the ledger' }, 'wrote'), 'Wrote “Please send the ledger”')
   assert.equal(personLine({ outcome: 'Not delivered', note: 'x' }, 'undelivered'), 'The message did not arrive')
 })
 test('a list in use keeps its rows in place and counts the new ones', () => {

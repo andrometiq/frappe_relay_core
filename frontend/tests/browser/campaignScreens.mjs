@@ -112,6 +112,13 @@ const checks = {
     await page.getByRole('dialog').getByRole('button', { name: 'Send again' }).dblclick(); const values = await sent('campaign_again.send'); await page.waitForTimeout(300); assert.equal(calls('campaign_again.send').length, 1); assert.deepEqual([values.row, values.expected], [7, 1])
     await page.getByRole('button', { name: /2 Not confirmed/ }).click(); await see('Not confirmed'); assert.equal((await sent('campaign_flow_report.report')).outcome, 'Not confirmed'); await done()
   },
+  async 'the report shows what people wrote and an answer that was changed'(width) {
+    const { page, desk, button, see, fits, shot, done } = await open(width, { hash: of(SENT) })
+    desk.wrote(); await page.reload(); await see('5 customers need your attention.')
+    await see('Yes, then wrote “The amount differs”'); await see('Wrote “From April”'); await see('No, then wrote “I pressed the wrong button”')
+    await button('Chitra Textiles').click(); await see('Changed the answer'); await see(/Yes to No/); await button('Farah Shop').click(); await see('Please send the ledger'); await fits('with what people wrote'); await shot('report-wrote')
+    await page.getByRole('button', { name: /^All 8/ }).click(); await see('No · changed from Yes to No · wrote “I pressed the wrong button”'); await fits('with all customers'); await shot('report-wrote-all'); await done()
+  },
   async 'live counts come by themselves and the list stays still while somebody works in it'(width) {
     const { page, desk, see, calls, phone, done } = await open(width, { hash: of(SENT), live: true })
     await see('Chitra Textiles'); const chat = page.getByRole('link', { name: 'Open chat' }).first(); await chat.focus()
