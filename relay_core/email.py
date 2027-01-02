@@ -360,6 +360,7 @@ def project(action,receipt):
         'provider_id':receipt['message_id'],'source_key':history_key,
         'business_doctype':business[0],'business_name':business[1],
         'ticket':payload.get('ticket') or source.get('ticket'),'automatic':messaging.is_automatic(payload),
+        'by_ai':messaging.is_by_ai(payload, action.owner),
         'conversation_key':conversation_key(source.channel,source.sender_endpoint,outgoing_context),
         'provider_message_key':provider_key(source.channel,source.sender_endpoint,receipt['message_id']),
         'provider_context':json.dumps(outgoing_context),

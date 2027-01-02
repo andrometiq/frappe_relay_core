@@ -106,6 +106,13 @@ def is_automatic(payload) -> int:
     return int(bool(payload.get('flow_run') or payload.get('campaign_poll')))
 
 
+def is_by_ai(payload, sender) -> int:
+    """1 for a message that the AI wrote while it answers customers by itself. What an AI sends on a colleague's word is the
+    colleague's answer."""
+    from relay_core.permissions import SCOPED_AGENT
+    return int(bool(payload.get('automation_run') or payload.get('handoff_notice')) or SCOPED_AGENT in frappe.get_roles(sender))
+
+
 def is_campaign_flow(payload):
     marker = payload.get('flow_run')
     return isinstance(marker, dict) and bool(marker.get('campaign'))
@@ -736,6 +743,7 @@ def finish(action, source, channel, context, content, result, *, commit=True):
             'provider_context': json.dumps(outgoing_context), 'source_key': action.request_key,
             'business_doctype':business[0], 'business_name':business[1],
             'ticket': stored.get('ticket') or source.get('ticket'), 'send_group': stored.get('send_group'), 'automatic': is_automatic(stored),
+            'by_ai': is_by_ai(stored, action.owner),
             'conversation_key': conversation_key(source.channel, source.sender_endpoint, context),
             'provider_message_key': provider_key(source.channel, source.sender_endpoint, provider_id) if provider_id else None})
         from relay_core.ticket_notifications import insert_message
