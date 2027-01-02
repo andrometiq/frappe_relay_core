@@ -190,7 +190,7 @@ def campaigns_send_again(name, expected_recipients, confirm, row=None, sure=Fals
 
 @tool('campaigns_answers', READ, obj({'name': NAME_FIELD, 'after': {'type': 'integer', 'minimum': 0},
                                       'outcome': {'type': 'string', 'maxLength': 80, 'description': 'Only people with this result, such '
-                                                  'as "Accepted by silence", "Waiting", "Not delivered", "Reminder not sent" or "Not sent".'},
+                                                  'as "Accepted by silence", "Waiting", "Not delivered", "Reminder not sent" or "Not sent" (the sending was stopped before).'},
                                       'variable': {'type': 'string', 'maxLength': 40, 'description': 'The question an answer belongs to; '
                                                    'use it together with answer.'},
                                       'answer': {'type': 'string', 'maxLength': 1000, 'description': 'Only people who gave this answer to the question.'},

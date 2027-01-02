@@ -34,7 +34,7 @@ def counts(doc) -> dict[str, int]:
         return {}
     wanted = groups(doc)
     place, values = group_sql(wanted)
-    found = dict(frappe.db.sql(f'SELECT {place} AS place, COUNT(*) FROM {reports.JOIN} WHERE r.campaign=%s GROUP BY 1 HAVING place IS NOT NULL',
+    found = dict(frappe.db.sql(f'SELECT {place} AS place, COUNT(*) FROM {reports.JOIN} WHERE {reports.IN_IT} GROUP BY 1 HAVING place IS NOT NULL',
                                (*values, doc.name)))
     order = [name for name in wanted if name not in (attention.LATE, NOT_DELIVERED)] + [attention.LATE, NOT_DELIVERED]
     return {name: int(found[name]) for name in order if found.get(name)}
@@ -85,11 +85,13 @@ def is_wanted(row, wanted) -> bool:
 
 def answer_messages(rows) -> dict[str, str]:
     """{message: recipient} of every answer the people gave in this campaign, and of the campaign's message in their chat."""
+    if not rows:  # An empty list in a filter finds every message without a key.
+        return {}
     runs = {run_name(row.recipient): row.recipient for row in rows}
-    found = {row.message: runs[row.run] for row in frappe.get_all('Relay Flow Event', filters={'run': ['in', list(runs) or ['']], 'message': ['is', 'set']},
+    found = {row.message: runs[row.run] for row in frappe.get_all('Relay Flow Event', filters={'run': ['in', list(runs)], 'message': ['is', 'set']},
              fields=['message', 'run'], order_by='creation asc', limit_page_length=0)}
     keys = {row.request_key: row.recipient for row in rows}
-    found.update({row.name: keys[row.source_key] for row in frappe.get_all('Relay Message', filters={'source_key': ['in', list(keys) or ['']]},
+    found.update({row.name: keys[row.source_key] for row in frappe.get_all('Relay Message', filters={'source_key': ['in', list(keys)]},
                   fields=['name', 'source_key'], limit_page_length=0)})
     return found
 
@@ -97,7 +99,9 @@ def answer_messages(rows) -> dict[str, str]:
 def tickets(rows) -> dict[str, dict]:
     """{recipient: ticket}: the newest ticket that holds one of these messages and that the user may read."""
     messages = answer_messages(rows)
-    links = frappe.get_all('Relay Ticket Message', filters={'parenttype': 'Relay Ticket', 'message': ['in', list(messages) or ['']]},
+    if not messages:
+        return {}
+    links = frappe.get_all('Relay Ticket Message', filters={'parenttype': 'Relay Ticket', 'message': ['in', list(messages)]},
                            fields=['parent', 'message'], limit_page_length=0)
     if not links:
         return {}

@@ -11,10 +11,12 @@ from relay_core.flows.campaign_runs import NOT_DELIVERED, RECIPIENT, RUN, STOP, 
 from relay_core.flows.contracts import definition
 
 WAITING, FINISHED, NOT_SENT = 'Waiting', 'Finished', 'Not sent'
+# Everybody of a campaign. Who was left out was never in the sending, so no result counts them.
+IN_IT = "r.campaign=%s AND r.status!='Skipped'"
 PAGE = 50
 CHUNK = 1000
 # What the report calls the state of a row: the run's outcome, else where the person or the message is.
-OUTCOME = (f"CASE WHEN f.outcome='{NOT_DELIVERED}' AND r.status IN ('Pending', 'Queued') THEN '{WAITING}' WHEN f.name IS NULL THEN CASE WHEN r.status IN ('Skipped', 'Cancelled') THEN '{NOT_SENT}' "
+OUTCOME = (f"CASE WHEN f.outcome='{NOT_DELIVERED}' AND r.status IN ('Pending', 'Queued') THEN '{WAITING}' WHEN f.name IS NULL THEN CASE WHEN r.status='Cancelled' THEN '{NOT_SENT}' "
            f"WHEN r.status IN ('Failed', 'Rejected') THEN '{NOT_DELIVERED}' ELSE '{WAITING}' END "
            f"WHEN f.status IN ('Waiting', 'Running') THEN '{WAITING}' ELSE COALESCE(NULLIF(f.outcome, ''), '{FINISHED}') END")
 # The sheet's name for a number the contacts only know as a number.
@@ -60,7 +62,7 @@ def summary(doc, snapshot: dict) -> dict:
                   'steps': {**{node['id']: step_title(node) for node in nodes}, STOP: 'Opt the number out'}})
     if not doc.started_at:
         return setup
-    outcomes = frappe.db.sql(f'SELECT {OUTCOME} AS outcome, COUNT(*) AS count FROM {JOIN} WHERE r.campaign=%s GROUP BY 1 '
+    outcomes = frappe.db.sql(f'SELECT {OUTCOME} AS outcome, COUNT(*) AS count FROM {JOIN} WHERE {IN_IT} GROUP BY 1 '
                              'ORDER BY 2 DESC, 1', doc.name, as_dict=True)
     asked = questions(nodes)
     for question in asked:
@@ -86,7 +88,7 @@ def answers(campaign: str, variable: str) -> list[dict]:
 def people(doc, nodes, outcome=None, variable=None, answer=None, query='', after=0, limit=PAGE, late=0, only=None, row=None):
     """Rows of the report after a sheet row, filtered; limit + 1 rows tell whether more follow. `only` is an SQL condition of
     this package with its values, `row` one sheet row."""
-    where, values = ['r.campaign=%s', 'r.sheet_row>%s'], [doc.name, frappe.utils.cint(after)]
+    where, values = [IN_IT, 'r.sheet_row>%s'], [doc.name, frappe.utils.cint(after)]
     if outcome:
         where.append(f'{OUTCOME}=%s')
         values.append(str(outcome))
