@@ -40,6 +40,8 @@ class TicketTests(unittest.TestCase):
         self.group_tickets = self.module.group_tickets
         self.can_take, self.module.can_take = self.module.can_take, Mock(return_value=False)
         self.enterContext(patch.object(relay_core.ticket_problems, 'frappe', self.f))
+        self.open_parts = self.enterContext(patch.object(relay_core.ticket_problems, 'open_parts', return_value=[]))
+        self.conversation_ticket = self.enterContext(patch.object(relay_core.ticket_problems, 'conversation_ticket', return_value=None))
         self.module.ticket_settings = Mock()
         self.module.ticket_chat = Mock()
         self.module.ticket_chat.open_chats.return_value = {}
@@ -1022,6 +1024,14 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual((ticket.ticket_status, ticket.ai_disabled, ticket.generation), ('Open', 1, 9))
         self.assertEqual(len(ticket.messages), 1)
 
+    def test_a_held_chat_with_several_tickets_leaves_a_new_message_unmatched(self):
+        ticket = self.module.ensure_episode(self.message, owner='Sim Agent')
+        ticket.ticket_status, ticket.ai_disabled = 'Closed', 1
+        self.open_parts.return_value = ['TKT-00002']
+        self.message.update(name='RELAY-MSG-0000000002', ticket=None, provider_message_key='Second source')
+        self.assertIs(self.module.ensure_episode(self.message, owner='Sim Agent'), ticket)
+        self.assertEqual((ticket.ticket_status, [row.message for row in ticket.messages]), ('Closed', ['RELAY-MSG-0000000001']))
+
     def test_released_scope_creates_new_episode_only_for_new_source(self):
         first = self.module.ensure_episode(self.message, owner='Sim Agent')
         first.active_scope_key = None
@@ -1329,6 +1339,21 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual((result['ticket_status'], self.doc.generation, self.doc.ai_disabled), ('Closed', 4, 0))
         self.doc.save.assert_called_once_with()
         self.doc.check_permission.assert_called_with('write')
+
+    def test_the_ai_stays_held_until_the_last_ticket_of_the_hand_over_closes(self):
+        self.open_parts.return_value = ['TKT-00002']
+        self.module.close_and_release(self.doc.name)
+        self.assertEqual((self.doc.ticket_status, self.doc.active_scope_key), ('Closed', 'Sim Scope'))
+        part = Record(name='TKT-00002', ticket_status='Closed')
+        self.conversation_ticket.return_value = self.doc.name
+        self.module.release_conversation(part)
+        self.assertEqual(self.doc.active_scope_key, 'Sim Scope', 'A third ticket is still open')
+        self.open_parts.return_value = []
+        self.module.release_conversation(Record(name='TKT-00002', ticket_status='Open'))
+        self.assertEqual(self.doc.active_scope_key, 'Sim Scope')
+        self.module.release_conversation(part)
+        self.assertIsNone(self.doc.active_scope_key)
+        self.doc.save.assert_called_with(ignore_permissions=True)
 
     def test_explicit_release_clears_scope_and_fences_old_workers(self):
         result = self.module.close_and_release(self.doc.name)

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from relay_core import ticket_chat, ticket_settings
 
 SCHEMA = """
-CREATE TABLE `tabRelay Ticket` (name, ticket_status, business_name, modified);
+CREATE TABLE `tabRelay Ticket` (name, ticket_status, business_name, modified, creation, ai_disabled DEFAULT 0, active_scope_key);
 CREATE TABLE `tabRelay Ticket Message` (parent, parenttype, idx, message);
 CREATE TABLE `tabRelay Message` (name, relay_contact, channel, direction, message_type, status, provider_id, sent_at, creation, automatic);
 CREATE TABLE `tabRelay Campaign Recipient` (provider_id);
@@ -53,17 +53,21 @@ class Site:
         self.session.user = user
         self.users.append(user)
 
-    def sql(self, query, values, as_dict=True):
+    def sql(self, query, values, as_dict=True, pluck=False):
         for key, value in values.items():
             if isinstance(value, tuple):
                 query = query.replace(f'%({key})s', '(' + ','.join(repr(item) for item in value) + ')')
         values = {key: str(value) for key, value in values.items() if not isinstance(value, tuple)}
-        return [Row(row) for row in self.data.execute(re.sub(r'%\((\w+)\)s', r':\1', query), values)]
+        rows = [Row(row) for row in self.data.execute(re.sub(r'%\((\w+)\)s', r':\1', query), values)]
+        return [next(iter(row.values())) for row in rows] if pluck else rows
 
     def ticket(self, name, *, chat='C1', status='Open', business='', channel='WA', modified='2027-01-10 09:00:00', at='2027-01-10 08:00:00'):
         first = self.message(chat, 'Incoming', at, channel=channel)
-        self.data.execute('INSERT INTO `tabRelay Ticket` VALUES (?,?,?,?)', (name, status, business, modified))
+        self.data.execute('INSERT INTO `tabRelay Ticket` (name, ticket_status, business_name, modified) VALUES (?,?,?,?)', (name, status, business, modified))
         self.data.execute("INSERT INTO `tabRelay Ticket Message` VALUES (?, 'Relay Ticket', 1, ?)", (name, first))
+
+    def link(self, ticket, message, idx=2):
+        self.data.execute("INSERT INTO `tabRelay Ticket Message` VALUES (?, 'Relay Ticket', ?, ?)", (ticket, idx, message))
 
     def message(self, chat, direction, at, *, channel='WA', kind='text', status='Delivered', provider_id='', automatic=0):
         name = f"M-{self.data.execute('SELECT COUNT(*) FROM `tabRelay Message`').fetchone()[0]:04}"
@@ -159,15 +163,78 @@ class WaitingTests(unittest.TestCase):
             self.assertEqual([row.reply for row in rows], ['needed', 'waiting', ''])
 
 
+class SeveralTicketsTests(unittest.TestCase):
+    """Two open tickets in one chat."""
+    FIRST, SECOND = '2027-01-10 08:00:00', '2027-01-10 08:05:00'
+
+    @contextmanager
+    def chat(self):
+        with site() as s:
+            s.ticket('T1', at=self.FIRST)
+            s.ticket('T2', at=self.SECOND)
+            yield s
+
+    def test_an_answer_of_one_ticket_leaves_the_other_waiting(self):
+        with self.chat() as s:
+            self.assertEqual(ticket_chat.open_chats(), {'T1': self.FIRST, 'T2': self.SECOND})
+            s.link('T2', s.message('C1', 'Outgoing', '2027-01-10 08:30:00'))
+            self.assertEqual(ticket_chat.open_chats(), {'T1': self.FIRST, 'T2': None})
+            s.message('C1', 'Outgoing', '2027-01-10 08:40:00')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None, 'T2': None}, 'An answer in the chat itself is for every ticket')
+
+    def test_a_message_of_one_ticket_waits_only_there(self):
+        with self.chat() as s:
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00')
+            s.link('T1', s.message('C1', 'Incoming', '2027-01-10 09:00:00'))
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 09:00:00', 'T2': None})
+
+    def test_an_unmatched_message_waits_in_every_open_ticket_until_anyone_answers(self):
+        with self.chat() as s:
+            s.message('C1', 'Outgoing', '2027-01-10 08:30:00')
+            s.message('C1', 'Incoming', '2027-01-10 09:00:00')
+            self.assertEqual(ticket_chat.open_chats(), {'T1': '2027-01-10 09:00:00', 'T2': '2027-01-10 09:00:00'})
+            s.link('T1', s.message('C1', 'Outgoing', '2027-01-10 09:10:00'))
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None, 'T2': None})
+
+    def test_one_message_with_two_problems_needs_two_answers(self):
+        with site() as s:
+            s.ticket('T1')
+            s.data.execute("INSERT INTO `tabRelay Ticket` (name, ticket_status, business_name) VALUES ('T2', 'Open', '')")
+            s.data.execute("INSERT INTO `tabRelay Ticket Message` SELECT 'T2', parenttype, idx, message FROM `tabRelay Ticket Message`")
+            s.link('T1', s.message('C1', 'Outgoing', '2027-01-10 08:30:00'))
+            self.assertEqual(ticket_chat.open_chats(), {'T1': None, 'T2': self.FIRST})
+
+    def test_a_ticket_reads_its_own_messages_and_names_the_others(self):
+        with self.chat() as s:
+            own = s.data.execute("SELECT message FROM `tabRelay Ticket Message` WHERE parent='T1'").fetchone()[0]
+            other = s.data.execute("SELECT message FROM `tabRelay Ticket Message` WHERE parent='T2'").fetchone()[0]
+            self.assertEqual(ticket_chat.of_other_tickets(Row(name='T1'), 'C1', 'WA'), [other])
+            loose = s.message('C1', 'Incoming', '2027-01-10 09:00:00')
+            s.data.execute("INSERT INTO `tabRelay Ticket` (name, ticket_status, active_scope_key) VALUES ('AI', 'Open', 'key')")
+            s.link('AI', own, 1)
+            ticket = Row(name='T1', ticket_status='Open', check_permission=Mock(), messages=[Row(message=own)])
+            s.get_doc.return_value = ticket
+            s.db.get_value.return_value = Row(relay_contact='C1', channel='WA')
+            s.get_all.side_effect = lambda doctype, **kw: [own, other] if doctype == 'Relay Ticket Message' else []
+            s.get_list = Mock(return_value=[Row(name='T2', subject='LR', ticket_status='Open')])
+            rows = [{'message': own, 'direction': 'Incoming'}, {'message': loose, 'direction': 'Incoming'}, {'message': 'M-9', 'direction': 'Outgoing'}]
+            with patch.object(ticket_chat, 'require_access'), patch('relay_core.api.validate_reference'), \
+                    patch.object(ticket_chat, 'messages', return_value=(rows, False)):
+                result = ticket_chat.read('T1')
+            self.assertEqual([row['unmatched'] for row in result['messages']], [False, True, False])
+            self.assertEqual(result['other_tickets'], [{'name': 'T2', 'subject': 'LR', 'ticket_status': 'Open'}])
+            self.assertEqual(s.get_list.call_args.kwargs['filters'], {'name': ['in', ['T2']]}, 'The AI record of the chat is no ticket')
+
+
 class ReopenTests(unittest.TestCase):
-    def reopen(self, s, *, closed='2027-01-09 10:00:00', conversation=None, ai=False, flow=False, **message):
+    def reopen(self, s, *, closed='2027-01-09 10:00:00', conversation=None, ai=False, flow=False, agent=False, **message):
         doc = Row(name='M-9', relay_contact='C1', channel='WA', direction='Incoming', message_type='text', **message)
         self.ticket = Row(name='T1', ticket_status='Done', assigned_to='asha@example.invalid', conversation_key=conversation, modified=closed,
                           flags=types.SimpleNamespace(), save=Mock())
         s.get_doc.return_value = self.ticket
         s.get_all.return_value = [Row(owner='bala@example.invalid', creation=closed, data='{"changed":[["ticket_status","Open","Done"]]}')]
         with patch('relay_core.ticket_tags.notify') as self.notify, patch('relay_core.ai_features.is_enabled', return_value=ai), \
-                patch.object(ticket_chat, 'answers_flow', return_value=flow):
+                patch('relay_core.ai.hand_over.handles_safely', return_value=agent), patch.object(ticket_chat, 'answers_flow', return_value=flow):
             return ticket_chat.reopen(doc)
 
     def test_a_new_message_opens_the_recently_closed_ticket_and_tells_its_owner(self):
@@ -196,6 +263,11 @@ class ReopenTests(unittest.TestCase):
             self.assertIsNone(self.reopen(s, conversation='key', ai=True))
             self.assertEqual(self.reopen(s, conversation='key', ai=False), 'T1')
             self.assertIsNone(self.reopen(s, business_name='CUST-2'))
+
+    def test_the_agent_that_answers_the_chat_decides_itself(self):
+        with site() as s:
+            s.ticket('T1', status='Done')
+            self.assertIsNone(self.reopen(s, agent=True))
 
     def test_an_answer_that_a_flow_takes_opens_nothing(self):
         with site() as s:

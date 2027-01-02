@@ -1,4 +1,5 @@
 """One ticket for one problem: its sentence, facts and tags, the split and which messages belong to it. No site data is touched."""
+import json
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -226,6 +227,126 @@ class SplitTests(Base):
         for _ in range(2):
             ticket_problems.add_messages('TKT-00001', self.names[:2])
         self.assertEqual([row.message for row in doc.messages], self.names[:2])
+
+
+class KeepTests(Base):
+    """An AI decides per problem: a new ticket, or the one that is about the same problem."""
+    TYPES = ['Order', 'Scheme', 'Other']
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(ticket_settings, 'type_names', return_value=self.TYPES))
+        self.enterContext(patch.object(ticket_settings, 'fallback_type', return_value='Other'))
+        self.enterContext(patch.object(ticket_settings, 'is_closed', side_effect=lambda doc: doc.ticket_status == 'Closed'))
+        self.enterContext(patch.object(ticket_problems, 'open_statuses', return_value=['Open']))
+        self.insert = self.enterContext(patch('relay_core.tickets.insert_once', side_effect=self.insert_once))
+        self.comment = self.enterContext(patch.object(ticket_problems, 'comment'))
+        self.again = self.enterContext(patch('relay_core.ticket_chat.may_open_again', return_value=True))
+        self.open_again = self.enterContext(patch('relay_core.ticket_chat.open_again', side_effect=lambda doc, message: doc.update(ticket_status='Open')))
+        self.enterContext(patch('relay_core.ticket_tags.message_business', return_value=(None, None)))
+        self.names, self.made, self.follower = [self.site.message(number) for number in (1, 2, 3)], {}, None
+        self.site.db.get_value = self.value
+
+    def insert_once(self, values, request_key):
+        if request_key not in self.made:
+            self.made[request_key] = {'name': f'TKT-{len(self.made) + 10:05}', 'ticket_status': 'Open'}
+        return dict(self.made[request_key])
+
+    def value(self, doctype, key, field, **kwargs):
+        if doctype == 'Relay Ticket':
+            return self.follower
+        found = self.site.get_value(doctype, key, [field] if isinstance(field, str) else field)
+        return found[field] if isinstance(field, str) else found
+
+    def keep(self, *messages, **values):
+        return ticket_problems.keep(list(messages), **{'subject': 'Order not received', 'need': 'Check the order of 20 boxes',
+                                                       'ticket_type': 'Order', 'request_key': 'run-000001', **values})
+
+    def test_two_problems_of_one_message_make_two_tickets_and_a_retry_none(self):
+        first = self.keep(self.names[0])
+        second = self.keep(self.names[0], subject='Scheme list', ticket_type='Scheme', request_key='run-000001-2')
+        self.assertNotEqual(first['name'], second['name'])
+        self.assertEqual(self.keep(self.names[0])['name'], first['name'])
+        self.assertEqual(len(self.made), 2)
+        self.assertEqual(first['result'], 'created')
+
+    def test_a_ticket_never_has_no_type_no_subject_or_too_much_text(self):
+        self.keep(self.names[0], subject='', need='n' * 300, facts=['f' * 500, '', 'two', 'three', 'four'], ticket_type='Invented', tags=['urgent', 'Unknown'])
+        values = self.insert.call_args.args[0]
+        self.assertEqual((values['ticket_type'], len(values['subject']), len(values['need'])), ('Other', 140, 200))
+        self.assertEqual(len(values['facts'].split('\n')), 3)
+
+    def test_a_follow_up_goes_into_its_ticket_once_and_brings_it_up_to_date(self):
+        doc = self.site.ticket(self.names[0], ticket_status='Open', ticket_type='Scheme', need='Old', tags=[], facts='Old fact\nnote: Ravi calls him\nnote: Stock is there')
+        for _ in range(2):
+            result = self.keep(self.names[1], ticket='TKT-00001', need='Tell when 20 boxes come', facts=['20 boxes', 'Asked twice', 'Since Monday'])
+        self.assertEqual((result['result'], [row.message for row in doc.messages]), ('added', self.names[:2]))
+        self.assertEqual((doc.need, doc.ticket_type), ('Tell when 20 boxes come', 'Scheme'), 'The type stays')
+        self.assertEqual(doc.facts.split('\n'), ['20 boxes', 'Asked twice', 'note: Stock is there'])
+        self.comment.assert_called_once()
+        self.insert.assert_not_called()
+
+    def test_the_type_of_last_resort_gives_way_to_a_better_one(self):
+        doc = self.site.ticket(self.names[0], ticket_status='Open', ticket_type='Other', tags=[])
+        self.keep(self.names[1], ticket='TKT-00001')
+        self.assertEqual(doc.ticket_type, 'Order')
+
+    def test_the_same_ask_after_closing_opens_the_ticket_again(self):
+        self.site.ticket(self.names[0], ticket_status='Closed', ticket_type='Order', tags=[])
+        self.assertEqual(self.keep(self.names[1], ticket='TKT-00001')['result'], 'reopened')
+        self.assertEqual(self.keep(self.names[1], ticket='TKT-00001')['result'], 'added')
+        self.open_again.assert_called_once()
+        self.insert.assert_not_called()
+
+    def test_after_the_reopen_days_one_new_ticket_follows_the_closed_one(self):
+        self.again.return_value = False
+        self.site.ticket(self.names[0], ticket_status='Closed', ticket_type='Order', tags=[])
+        made = self.keep(self.names[1], ticket='TKT-00001')
+        self.assertEqual((made['result'], made['came_from'], self.insert.call_args.args[0]['came_from']), ('followed', 'TKT-00001', 'TKT-00001'))
+        self.assertEqual([call.args[0] for call in self.comment.call_args_list], ['TKT-00001', made['name']])
+        self.follower = made['name']
+        self.site.ticket(self.names[1], name=made['name'], ticket_status='Open', ticket_type='Order', tags=[])
+        self.assertEqual(self.keep(self.names[2], ticket='TKT-00001', request_key='run-000002')['name'], made['name'])
+        self.assertEqual(len(self.made), 1)
+
+    def test_a_ticket_of_another_customer_or_without_write_access_is_refused(self):
+        self.site.ticket(self.site.message(9, contact='RELAY-CON-0000000002'), ticket_status='Open')
+        with self.assertRaises(ValueError):
+            self.keep(self.names[0], ticket='TKT-00001')
+        self.site.docs['TKT-00001'].check_permission.side_effect = PermissionError
+        with self.assertRaises(PermissionError):
+            self.keep(self.names[0], ticket='TKT-00001')
+        self.insert.assert_not_called()
+
+    def test_a_message_of_another_channel_is_noted_but_not_linked(self):
+        doc = self.site.ticket(self.names[0], ticket_status='Open', ticket_type='Order', tags=[])
+        other = self.site.message(4, channel='RELAY-CH-0000000002')
+        self.keep(other, ticket='TKT-00001', brief='Asked on the second number')
+        self.assertEqual(len(doc.messages), 1)
+        self.comment.assert_called_once_with('TKT-00001', 'Asked on the second number')
+
+    def run_of(self, *problems):
+        rows = [{'ticket': None, 'subject': f'Problem {index}', 'need': '', 'facts': [], 'ticket_type': 'Order', 'tags': [], **row} for index, row in enumerate(problems)]
+        return Doc(name='RUN-1', ticket='TKT-00001', decision=json.dumps({'handoff': True, 'problems': rows}))
+
+    def test_a_hand_over_files_every_problem_once(self):
+        message = self.site.docs[self.names[1]]
+        self.site.ticket(self.names[0], name='TKT-00005', ticket_status='Open', ticket_type='Scheme', tags=[])
+        with patch('relay_core.tickets.contact_tickets', return_value=['TKT-00001', 'TKT-00005']):
+            run = self.run_of({}, {'ticket': 'TKT-00005', 'need': 'Send the scheme'}, {}, {'ticket': 'TKT-99999'})
+            self.assertEqual(ticket_problems.own_problem(run, None)['subject'], 'Problem 0')
+            self.assertFalse(ticket_problems.only_follow_ups(run, message))
+            for _ in range(2):
+                ticket_problems.keep_others(run, message, 'owner@example.com')
+            self.assertEqual(sorted(self.made), ['RUN-1:2', 'RUN-1:3'], 'An unknown number is a new problem')
+            self.assertEqual({call.args[0]['came_from'] for call in self.insert.call_args_list}, {'TKT-00001'})
+            self.assertEqual(self.site.docs['TKT-00005'].need, 'Send the scheme')
+            self.made.clear()
+            follow = self.run_of({'ticket': 'TKT-00005'})
+            self.assertTrue(ticket_problems.only_follow_ups(follow, message))
+            ticket_problems.keep_others(follow, message, None)
+            self.assertEqual(self.made, {})
+        self.assertFalse(ticket_problems.only_follow_ups(Doc(decision=json.dumps({'handoff': True})), message), 'An older decision')
 
 
 if __name__ == '__main__':

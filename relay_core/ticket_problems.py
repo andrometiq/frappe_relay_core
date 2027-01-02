@@ -16,6 +16,9 @@ MAX_FACTS = 3
 FACT_LENGTH = 160
 MAX_TAGS = 10
 MAX_MESSAGES = 50
+# What an AI sees of a chat's tickets.
+SHOWN_DAYS = 30
+SHOWN_TICKETS = 12
 # The stored mark of a fact that comes from an internal note.
 NOTE = 'note: '
 
@@ -273,3 +276,200 @@ def link(doc, names):
     for name in added:
         doc.append('messages', {'message': name})
     return len(added)
+
+
+@frappe.whitelist(methods=['POST'])
+@retry_callback
+def keep(messages, subject='', need='', facts=None, ticket_type=None, tags=None, brief='', ticket=None, assigned_to='', *, request_key):
+    """Keep one problem of a customer, as an AI that answers the chat asks for it. `messages` are the ones about this problem.
+
+    `ticket` names the ticket of the chat that is about the same problem; without it the problem gets a new ticket. A closed
+    one opens again within the reopen days of the site; after them a new ticket follows it, and both name each other.
+    An unknown type becomes the type for everything else. Texts that are too long are cut, so no problem is lost.
+    Repeating a call never makes a second ticket: with the same request key, or with messages the ticket already has."""
+    require_access()
+    names = message_names(messages)
+    problem = clean({'subject': subject, 'need': need, 'facts': json_list(facts, 'Facts'), 'ticket_type': ticket_type,
+                     'tags': json_list(tags, 'Tags'), 'brief': brief})
+    if not ticket:
+        return {**new_ticket(names, problem, assigned_to=assigned_to, request_key=request_key), 'result': 'created', 'came_from': None}
+    doc = editable(ticket)
+    if chat_of(doc) != frappe.db.get_value('Relay Message', names[0], 'relay_contact'):
+        frappe.throw(f'{ticket} is not a ticket of this chat')
+    return continue_ticket(doc, names, problem, assigned_to=assigned_to, request_key=request_key)
+
+
+def clean(problem):
+    """A problem as an AI wrote it, within the limits of a ticket."""
+    text = lambda key, limit: line(problem.get(key), limit)
+    named = [line(value, FACT_LENGTH) for value in problem.get('facts') or [] if isinstance(value, str)]
+    brief = problem.get('brief') if isinstance(problem.get('brief'), str) else ''
+    kind = problem.get('ticket_type')
+    return {'subject': text('subject', 140) or text('need', 140) or line(brief, 140), 'need': text('need', NEED_LENGTH),
+            'facts': [value.removeprefix(NOTE) for value in named if value][:MAX_FACTS],
+            'ticket_type': kind if kind in ticket_settings.type_names() else ticket_settings.fallback_type(),
+            'tags': known_tags(problem.get('tags') or []), 'brief': brief.strip()[:4000]}
+
+
+def known_tags(labels):
+    """The tags with these labels that exist and are on."""
+    labels = [line(label) for label in labels if isinstance(label, str)]
+    return frappe.get_all(ticket_settings.DOCTYPES['tag'], filters={'label': ['in', labels], 'enabled': 1}, pluck='name')[:MAX_TAGS] if labels else []
+
+
+def chat_of(doc):
+    return frappe.db.get_value('Relay Message', doc.messages[0].message, 'relay_contact') if doc.messages else None
+
+
+def new_ticket(names, problem, *, assigned_to='', request_key=None, came_from=None):
+    from relay_core.ticket_tags import message_business
+    from relay_core.tickets import insert_once
+    business = message_business(names)
+    return insert_once({'doctype': 'Relay Ticket', 'subject': problem['subject'], 'brief': problem['brief'], 'need': problem['need'],
+                        'facts': '\n'.join(problem['facts']), 'ticket_type': problem['ticket_type'], 'assigned_to': assigned_to or None,
+                        'tags': [{'tag': tag} for tag in problem['tags']], 'messages': [{'message': name} for name in names],
+                        'business_doctype': business[0], 'business_name': business[1], 'came_from': came_from}, request_key)
+
+
+def continue_ticket(doc, names, problem, *, assigned_to='', request_key=None):
+    """The problem goes on in its ticket. The caller holds the ticket lock."""
+    from relay_core import ticket_chat
+    result = 'added'
+    if ticket_settings.is_closed(doc):
+        if not ticket_chat.may_open_again(doc):
+            return follow_ticket(doc, names, problem, assigned_to, request_key)
+        ticket_chat.open_again(doc, names[-1])
+        result = 'reopened'
+    if add_problem(doc, names, problem):
+        comment(doc.name, problem['brief'] or problem['need'])
+    return {'name': doc.name, 'ticket_status': doc.ticket_status, 'result': result, 'came_from': doc.get('came_from')}
+
+
+def follow_ticket(closed, names, problem, assigned_to, request_key):
+    """A new ticket for the problem of a ticket that stays closed, or the open one that follows it already."""
+    follower = frappe.db.get_value('Relay Ticket', {'came_from': closed.name, 'ticket_status': ['in', open_statuses()]}, 'name', for_update=True)
+    if follower:
+        return continue_ticket(editable(follower), names, problem)
+    made = new_ticket(names, problem, assigned_to=assigned_to, request_key=request_key, came_from=closed.name)
+    comment(closed.name, f'The customer asked again: {made["name"]}')
+    comment(made['name'], f'Same problem as the closed ticket {closed.name}')
+    return {**made, 'result': 'followed', 'came_from': closed.name}
+
+
+def open_statuses():
+    return [row['name'] for row in ticket_settings.status_names() if row['state'] == 'Open']
+
+
+def add_problem(doc, names, problem):
+    """Link the messages and refresh what the ticket says. Returns whether the ticket did not have the messages before."""
+    linked = {row.message for row in doc.messages}
+    chat = frappe.db.get_value('Relay Message', doc.messages[0].message, ['relay_contact', 'channel'], as_dict=True)
+    own = [name for name in names if name not in linked and belongs(name, doc, chat)]
+    room = len(own) if doc.get('conversation_key') else max(MAX_MESSAGES - len(linked), 0)
+    added = link(doc, own[:room])
+    describe(doc, problem)
+    doc.save()
+    return bool(added) or not linked.intersection(names)
+
+
+def belongs(name, doc, chat):
+    """Another channel or business record of the same customer is a chat of its own; the note still tells the team."""
+    from relay_core.business_access import reference
+    message = frappe.get_doc('Relay Message', name)
+    return ((message.relay_contact, message.channel) == (chat.relay_contact, chat.channel)
+            and (not doc.get('business_name') or reference(message) == (doc.business_doctype, doc.business_name)))
+
+
+def describe(doc, problem):
+    """Refresh need and facts, add tags and fill a missing type. The type a person chose stays, and so does the newest fact
+    from an internal note, which an AI that answers customers never sees."""
+    if problem['need']:
+        doc.need = problem['need']
+    if problem['facts']:
+        notes = [NOTE + fact['text'] for fact in read_facts(doc.get('facts')) if fact['note']][-1:]
+        doc.facts = '\n'.join(problem['facts'][:MAX_FACTS - len(notes)] + notes)
+    if problem['ticket_type'] and (not doc.get('ticket_type') or doc.ticket_type == ticket_settings.fallback_type()):
+        doc.ticket_type = problem['ticket_type']
+    tags = [row.tag for row in doc.get('tags') or []]
+    for tag in problem['tags']:
+        if tag not in tags and len(tags) < MAX_TAGS:
+            tags.append(tag)
+            doc.append('tags', {'tag': tag})
+
+
+# The AI's own conversation ticket (episode). It holds the AI while staff work, so it is the one the hand-over names; a second
+# problem of the same message gets a ticket that comes from it.
+
+def asked(run):
+    """The problems of a run's decision to hand the chat over."""
+    decision = json.loads((run.get('decision') if run else None) or '{}')
+    problems = decision.get('problems') if isinstance(decision, dict) and decision.get('handoff') else None
+    return [problem for problem in problems or [] if isinstance(problem, dict)]
+
+
+def own_problem(run, ticket):
+    """The problem that the conversation ticket itself takes: the first one without another ticket."""
+    return next((clean(problem) for problem in asked(run) if problem.get('ticket') in (None, '', ticket)), None)
+
+
+def only_follow_ups(run, message):
+    """Whether every problem of the decision goes on in a ticket of the chat, so the conversation needs no ticket of its own."""
+    problems = asked(run)
+    return bool(problems) and all(in_chat(problem.get('ticket'), message, run.get('ticket')) for problem in problems)
+
+
+def in_chat(name, message, episode):
+    from relay_core.tickets import contact_tickets
+    return bool(name) and name != episode and name in contact_tickets(message.relay_contact)
+
+
+def keep_others(run, message, owner):
+    """File the problems that the conversation ticket does not take. Repeating it adds nothing."""
+    taken = only_follow_ups(run, message)
+    for index, problem in enumerate(asked(run)):
+        if in_chat(problem.get('ticket'), message, run.ticket):
+            continue_ticket(editable(problem['ticket']), [message.name], clean(problem), assigned_to=owner, request_key=f'{run.name}:{index}')
+        elif taken or problem.get('ticket') not in (None, '', run.ticket):
+            new_ticket([message.name], clean(problem), assigned_to=owner, request_key=f'{run.name}:{index}', came_from=run.ticket)
+        else:
+            taken = True
+
+
+def for_ai(message):
+    """The open tickets of the message's chat and those closed in the last 30 days, for the AI to choose from."""
+    from relay_core import ticket_chat
+    since = frappe.utils.add_days(frappe.utils.now_datetime(), -SHOWN_DAYS)
+    names = [row.name for row in ticket_chat.chat_tickets(message, since)]
+    rows = frappe.get_all('Relay Ticket', filters=[['name', 'in', names or ['']]], order_by='creation desc', limit_page_length=0,
+                          fields=['name', 'subject', 'ticket_type', 'ticket_status', 'need', 'facts', 'brief', 'ai_disabled', 'active_scope_key'])
+    rows = [row for row in rows if row.ai_disabled or not row.active_scope_key]
+    opened = open_statuses()
+    rows.sort(key=lambda row: row.ticket_status not in opened)
+    return [{'ticket': row.name, 'subject': row.subject, 'type': row.ticket_type, 'closed': row.ticket_status not in opened,
+             'need': row.need or (row.brief or '')[:300], 'facts': [fact['text'] for fact in read_facts(row.facts) if not fact['note']]}
+            for row in rows[:SHOWN_TICKETS]]
+
+
+def open_parts(ticket):
+    """The open tickets that hold a problem of this conversation ticket: split from it, or sharing a message with it."""
+    return frappe.db.sql("""SELECT DISTINCT t.name FROM `tabRelay Ticket` t LEFT JOIN `tabRelay Ticket Message` l
+            ON l.parent=t.name AND l.parenttype='Relay Ticket'
+        WHERE t.name<>%(ticket)s AND t.ticket_status IN %(open)s AND (t.came_from=%(ticket)s OR l.message IN
+            (SELECT own.message FROM `tabRelay Ticket Message` own WHERE own.parent=%(ticket)s AND own.parenttype='Relay Ticket'))""",
+                         {'ticket': ticket, 'open': tuple(open_statuses()) or ('',)}, pluck=True)
+
+
+def conversation_ticket(ticket):
+    """The closed conversation ticket that still holds the AI because this ticket, a part of it, was open."""
+    rows = frappe.db.sql("""SELECT DISTINCT e.name FROM `tabRelay Ticket` e JOIN `tabRelay Ticket Status` s ON s.name=e.ticket_status
+            LEFT JOIN `tabRelay Ticket Message` l ON l.parent=e.name AND l.parenttype='Relay Ticket'
+        WHERE e.active_scope_key IS NOT NULL AND e.ai_disabled=1 AND s.state='Closed' AND e.name<>%(ticket)s AND (e.name=%(from)s OR l.message IN
+            (SELECT own.message FROM `tabRelay Ticket Message` own WHERE own.parent=%(ticket)s AND own.parenttype='Relay Ticket'))""",
+                         {'ticket': ticket.name, 'from': ticket.get('came_from') or ''}, pluck=True)
+    return rows[0] if rows else None
+
+
+def comment(name, text):
+    from relay_core.ticket_tags import insert_comment
+    if text.strip():
+        insert_comment(name, text[:4000], [])

@@ -44,6 +44,8 @@ def hold_episode(name, *, claim=False):
     doc.check_permission('write')
     if not doc.get('ai_disabled') or claim and doc.get('ownership_actor') != frappe.session.user:
         _ownership(doc)
+        if doc.get('active_scope_key') and not doc.get('ticket_type'):
+            doc.ticket_type = ticket_settings.fallback_type()  # It becomes staff work now.
         token = _episode_transition.set(doc)
         try:
             doc.save()
@@ -83,7 +85,8 @@ def resume_ai(name):
 @frappe.whitelist(methods=['POST'])
 @retry_callback
 def close_and_release(name):
-    """Move the ticket to the first Closed status; an active AI episode is released too."""
+    """Move the ticket to the first Closed status; an active AI episode is released too. While another ticket holds a problem
+    of the same hand-over, the AI stays held, and closing the last one releases it."""
     require_access()
     validate_reference(name, 'TKT')
     doc = frappe.get_doc('Relay Ticket', name, for_update=True)
@@ -93,14 +96,34 @@ def close_and_release(name):
         doc.save()
     else:
         _ownership(doc)
-        doc.active_scope_key = None
-        token = _episode_transition.set(doc)
-        try:
-            doc.save()
-        finally:
-            _episode_transition.reset(token)
+        if not ticket_problems.open_parts(doc.name):
+            doc.active_scope_key = None
+        _save_transition(doc)
+    release_conversation(doc)
     return {'name': doc.name, 'ticket_status': doc.ticket_status, 'ai_disabled': bool(doc.ai_disabled),
             'generation': doc.generation}
+
+
+def _save_transition(doc, **options):
+    token = _episode_transition.set(doc)
+    try:
+        doc.save(**options)
+    finally:
+        _episode_transition.reset(token)
+
+
+def release_conversation(doc):
+    """After the last open part of a hand-over is closed, let the AI answer the chat again."""
+    if not ticket_settings.is_closed(doc):
+        return
+    name = ticket_problems.conversation_ticket(doc)
+    if not name or ticket_problems.open_parts(name):
+        return
+    held = frappe.get_doc('Relay Ticket', name, for_update=True)
+    if held.get('active_scope_key') and ticket_settings.is_closed(held):
+        _ownership(held)
+        held.active_scope_key = None
+        _save_transition(held, ignore_permissions=True)
 
 
 def check_episode(run):
@@ -269,10 +292,17 @@ def enrich_episode(ticket, message, run=None, *, new=False):
     """Keep selected evidence and refine untouched fallback text using an existing decision."""
     if message.get('direction') != 'Incoming':
         return
-    if message.name not in {row.message for row in ticket.messages}:
+    parted = bool(not new and ticket.get('ai_disabled') and ticket_problems.open_parts(ticket.name))
+    # Staff hold the chat and it has several tickets: nobody knows yet which one this message is about.
+    if not parted and message.name not in {row.message for row in ticket.messages}:
         ticket.append('messages', {'message': message.name})
     title, brief = episode_description(message, run)
     ticket_type = decision_type(run)
+    problem = ticket_problems.own_problem(run, ticket.get('name'))
+    if problem:
+        title, brief = problem['subject'] or title, problem['brief'] or problem['need'] or brief
+        ticket_type = problem['ticket_type']
+        ticket_problems.describe(ticket, problem)
     if new:
         ticket.subject, ticket.brief = title, brief
         ticket.ticket_type = ticket.get('ticket_type') or ticket_type
@@ -353,7 +383,7 @@ def ensure_episode(message=None, *, owner=None, run=None, subject='Conversation 
                     ticket.active_scope_key = active_key
             if any(ticket.get(key) != value for key, value in scope.items()):
                 raise ValueError('Episode scope no longer matches the message')
-            if not linked and ticket_settings.is_closed(ticket):
+            if not linked and ticket_settings.is_closed(ticket) and not ticket_problems.open_parts(ticket.name):
                 ticket.ticket_status = ticket_settings.status_of('Open')
         else:
             if not episode_owner_allowed(owner, message):
@@ -677,6 +707,7 @@ def update_status(name, status):
     doc.check_permission('write')
     doc.ticket_status = status
     doc.save()
+    release_conversation(doc)
     return {'name': doc.name, 'ticket_status': doc.ticket_status}
 
 
